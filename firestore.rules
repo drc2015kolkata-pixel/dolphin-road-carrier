@@ -251,6 +251,7 @@ service cloud.firestore {
         isValidOptList(data, 'extraTaxInvoices', 50) &&
         isValidOptList(data, 'extraEwayBills', 50) &&
         isValidOptList(data, 'extraVehicles', 30) &&
+        isValidOptList(data, 'multiVehicleRows', 50) &&
         isValidOptNum(data, 'valueOfGoods') &&
         data.truckNo is string && data.truckNo.size() <= 30 &&
         isValidOptStr(data, 'fromState', 80) &&
@@ -271,6 +272,15 @@ service cloud.firestore {
         isValidOptStr(data, 'driverDlNo', 40) &&
         isValidOptStr(data, 'driverDlExpiry', 20) &&
         isValidOptStr(data, 'driverMobile', 30) &&
+        isValidOptStr(data, 'driverAadhaarNo', 24) &&
+        isValidOptBool(data, 'hasMultiDriver') &&
+        isValidOptList(data, 'extraDrivers', 30) &&
+        isValidOptBool(data, 'hasMultiKanta') &&
+        isValidOptStr(data, 'kantaSlipNo', 60) &&
+        isValidOptNum(data, 'kantaLoadedWt') &&
+        isValidOptNum(data, 'kantaUnloadedWt') &&
+        isValidOptNum(data, 'kantaShortageWt') &&
+        isValidOptList(data, 'kantaSlips', 50) &&
         isValidOptStr(data, 'deliveryModeCode', 10) &&
         isValidOptStr(data, 'gstPaidBy', 40) &&
         isValidOptStr(data, 'gstPaidByCode', 10) &&
@@ -309,10 +319,12 @@ service cloud.firestore {
           'returnLorryCharge', 'sttCharge', 'otherCharge', 'totalFreight', 'showFreightOnPrint', 'paidAmount', 'toPayAmount',
           'hasTaxInvoice', 'hasMultiEwayBill', 'hasMultiVehicle', 'taxInvNo', 'taxInvDate', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto',
           'ewayPlace', 'ewayPinCode',
-          'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles',
+          'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles', 'multiVehicleRows',
           'valueOfGoods', 'truckNo', 'fromState', 'fromDistrict', 'fromCity', 'fromPinCode', 'fromCountry',
           'toState', 'toDistrict', 'toCity', 'toPinCode', 'toCountry',
           'engineNo', 'chassisNo', 'ownerName', 'brokerName', 'driverName', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
+          'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+          'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
           'deliveryModeCode', 'gstPaidBy', 'gstPaidByCode', 'riskTakenBy', 'insuranceStatus', 'insuranceCo',
           'insurancePolicyNo', 'insurancePolicyDate', 'insuranceAmount', 'extraInsurances', 'multiInsurances',
           'billAdjustmentDetails', 'addlDetailsEnabled',
@@ -471,30 +483,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidLorryHire(data) {
-      return data.keys().hasAll(['cnNo', 'truckNo', 'hireAmount', 'advancePaid', 'balancePayable', 'podReceived', 'balancePaid', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly([
-          'id', 'cnNo', 'cnDate', 'financialYear', 'division', 'truckNo', 'ownerName', 'brokerName',
-          'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
-          'weightMt', 'ratePerUnit', 'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs', 'hasMultiAdvance', 'advances',
-          'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge',
-          'detentionCharge', 'detentionDays', 'detentionFromDate', 'detentionToDate', 'unloadingDate',
-          'shortageCharge', 'damageCharge', 'tdsRatePct', 'tdsAmount',
-          'receiptChallanNo', 'receiptChallanDate', 'balancePayable', 'balancePaidAmt',
-          'payInstallments', 'paymentDueAmt', 'advExDate', 'payTdsAmt',
-          'podReceived', 'podReceiveDate',
-          'podImageDataUrl', 'podFileName', 'podRemarks', 'balancePaid', 'balancePaidDate',
-          'paymentMode', 'paymentRef', 'remarks', 'branchCode', 'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
-        ]) &&
-        isValidOptStr(data, 'id', 128) &&
+    function isValidLorryHirePartA(data) {
+      return isValidOptStr(data, 'id', 128) &&
         data.cnNo is string && data.cnNo.size() >= 2 && data.cnNo.size() <= 40 &&
         isValidOptStr(data, 'cnDate', 20) &&
         isValidOptStr(data, 'financialYear', 16) &&
         isValidOptStr(data, 'division', 20) &&
         data.truckNo is string && data.truckNo.size() >= 1 && data.truckNo.size() <= 30 &&
+        isValidOptBool(data, 'hasMultiVehicle') &&
+        isValidOptList(data, 'extraVehicles', 30) &&
+        isValidOptList(data, 'multiVehicleRows', 50) &&
         isValidOptStr(data, 'ownerName', 140) &&
         isValidOptStr(data, 'brokerName', 140) &&
-        isValidOptStr(data, 'fromCity', 120) &&
+        isValidOptStr(data, 'driverName', 140) &&
+        isValidOptStr(data, 'driverMobile', 30) &&
+        isValidOptStr(data, 'driverDlNo', 40) &&
+        isValidOptStr(data, 'driverDlExpiry', 20) &&
+        isValidOptStr(data, 'driverAadhaarNo', 24) &&
+        isValidOptBool(data, 'hasMultiDriver') &&
+        isValidOptList(data, 'extraDrivers', 30) &&
+        isValidOptBool(data, 'hasTaxInvoice') &&
+        isValidOptStr(data, 'taxInvNo', 80) &&
+        isValidOptStr(data, 'taxInvDate', 20) &&
+        isValidOptNum(data, 'valueOfGoods') &&
+        isValidOptList(data, 'extraTaxInvoices', 50) &&
+        isValidOptBool(data, 'hasMultiEwayBill') &&
+        isValidOptStr(data, 'ewayBillNo', 60) &&
+        isValidOptStr(data, 'ewayBillDate', 20) &&
+        isValidOptStr(data, 'ewayBillValidUpto', 30) &&
+        isValidOptList(data, 'ewbExtensions', 100) &&
+        isValidOptList(data, 'extraEwayBills', 50) &&
+        isValidOptBool(data, 'hasMultiKanta') &&
+        isValidOptStr(data, 'kantaSlipNo', 60) &&
+        isValidOptNum(data, 'kantaLoadedWt') &&
+        isValidOptNum(data, 'kantaUnloadedWt') &&
+        isValidOptNum(data, 'kantaShortageWt') &&
+        isValidOptList(data, 'kantaSlips', 50);
+    }
+
+    function isValidLorryHirePartB(data) {
+      return isValidOptStr(data, 'fromCity', 120) &&
         isValidOptStr(data, 'fromPinCode', 20) &&
         isValidOptStr(data, 'fromCountry', 40) &&
         isValidOptStr(data, 'toCity', 120) &&
@@ -552,6 +580,29 @@ service cloud.firestore {
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidLorryHire(data) {
+      return data.keys().hasAll(['cnNo', 'truckNo', 'hireAmount', 'advancePaid', 'balancePayable', 'podReceived', 'balancePaid', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'cnNo', 'cnDate', 'financialYear', 'division', 'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows',
+          'ownerName', 'brokerName', 'driverName', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+          'hasTaxInvoice', 'taxInvNo', 'taxInvDate', 'valueOfGoods', 'extraTaxInvoices',
+          'hasMultiEwayBill', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto', 'ewbExtensions', 'extraEwayBills',
+          'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
+          'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
+          'weightMt', 'ratePerUnit', 'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs', 'hasMultiAdvance', 'advances',
+          'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge',
+          'detentionCharge', 'detentionDays', 'detentionFromDate', 'detentionToDate', 'unloadingDate',
+          'shortageCharge', 'damageCharge', 'tdsRatePct', 'tdsAmount',
+          'receiptChallanNo', 'receiptChallanDate', 'balancePayable', 'balancePaidAmt',
+          'payInstallments', 'paymentDueAmt', 'advExDate', 'payTdsAmt',
+          'podReceived', 'podReceiveDate',
+          'podImageDataUrl', 'podFileName', 'podRemarks', 'balancePaid', 'balancePaidDate',
+          'paymentMode', 'paymentRef', 'remarks', 'branchCode', 'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidLorryHirePartA(data) &&
+        isValidLorryHirePartB(data);
     }
 
     function isValidTransaction(data) {
@@ -1128,10 +1179,12 @@ service cloud.firestore {
             'returnLorryCharge', 'sttCharge', 'otherCharge', 'totalFreight', 'showFreightOnPrint', 'paidAmount', 'toPayAmount',
             'hasTaxInvoice', 'hasMultiEwayBill', 'hasMultiVehicle', 'taxInvNo', 'taxInvDate', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto',
             'ewayPlace', 'ewayPinCode',
-            'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles',
+            'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles', 'multiVehicleRows',
             'valueOfGoods', 'truckNo', 'fromState', 'fromDistrict', 'fromCity', 'fromPinCode', 'fromCountry',
             'toState', 'toDistrict', 'toCity', 'toPinCode', 'toCountry',
             'engineNo', 'chassisNo', 'ownerName', 'brokerName', 'driverName', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
+            'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+            'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
             'deliveryModeCode', 'gstPaidBy', 'gstPaidByCode', 'riskTakenBy', 'insuranceStatus', 'insuranceCo',
             'insurancePolicyNo', 'insurancePolicyDate', 'insuranceAmount', 'extraInsurances', 'multiInsurances',
             'billAdjustmentDetails', 'addlDetailsEnabled',
@@ -1212,7 +1265,12 @@ service cloud.firestore {
             'receiptChallanNo', 'receiptChallanDate', 'shortageDamagePkgs', 'deliveredPkgs', 'updatedAt'
           ])) ||
           (existing().balancePaid == false && incoming().diff(existing()).affectedKeys().hasOnly([
-            'truckNo', 'ownerName', 'brokerName', 'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
+            'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows', 'ownerName', 'brokerName',
+            'driverName', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+            'hasTaxInvoice', 'taxInvNo', 'taxInvDate', 'valueOfGoods', 'extraTaxInvoices',
+            'hasMultiEwayBill', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto', 'ewbExtensions', 'extraEwayBills',
+            'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
+            'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
             'weightMt', 'ratePerUnit', 'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs',
             'hasMultiAdvance', 'advances', 'hireAmount', 'advancePaid', 'extraAdvanceAmt',
             'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge', 'detentionCharge', 'detentionDays',

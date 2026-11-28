@@ -837,7 +837,7 @@ function buildInvoiceDoc(
 
     let curY = drawHeader(false, copyLabel);
     curY = drawTableHeader(curY);
-    const rowH = 6.5;
+    const rowH = orientation === 'p' ? 7.2 : 6.5;
     const maxContentY = ph - M - 10;
 
     rows.forEach((row, idx) => {
@@ -862,9 +862,9 @@ function buildInvoiceDoc(
       }
 
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.9);
+      doc.setFontSize(orientation === 'p' ? 7.2 : 6.9);
       doc.setTextColor(15, 23, 42);
-      const ty = curY + 4.5;
+      const ty = curY + (orientation === 'p' ? 4.9 : 4.5);
 
       const cnAndDate = `${String(row.cnNo || '-').slice(0, 14)} (${formatDateDDMMYYYY(row.cnDate)})`;
       const routeText = `${String(row.from || '-').slice(0, 12)} -> ${String(row.to || '-').slice(0, 12)}`;
@@ -889,8 +889,14 @@ function buildInvoiceDoc(
     });
 
     // Final Totals + Tax + Bank + Bottom-Right Stamp (NEVER split summary box across pages)
-    const SUMMARY_BLOCK_HEIGHT = 122;
-    if (curY + SUMMARY_BLOCK_HEIGHT > ph - M - 4) {
+    // In Portrait A4, anchor summary cleanly to bottom edge (ph - M) and extend table columns down to meet it
+    const summaryGridH = orientation === 'p' ? 56 : 54;
+    const wordsBarH = orientation === 'p' ? 7.5 : 7;
+    const bankBoxH = orientation === 'p' ? 28 : 27;
+    const remBoxH = orientation === 'p' ? 21 : 18.5;
+    const TOTAL_FOOTER_H = summaryGridH + wordsBarH + bankBoxH + remBoxH; // 112.5mm in Portrait
+    const SUMMARY_BLOCK_HEIGHT = TOTAL_FOOTER_H + 8;
+    if (curY + SUMMARY_BLOCK_HEIGHT > ph - M - 2) {
       doc.setFont('helvetica', 'italic');
       doc.setFontSize(7.2);
       doc.text('Totals & Stamp on next page...', M + cw - 2, ph - M - 3, { align: 'right' });
@@ -898,22 +904,36 @@ function buildInvoiceDoc(
       curY = drawHeader(true, copyLabel);
     }
 
-    const boxTop = curY + 5;
+    const boxTop =
+      orientation === 'p'
+        ? Math.max(curY + 6, ph - M - TOTAL_FOOTER_H)
+        : curY + 5;
+    if (orientation === 'p' && boxTop - 5.5 > curY) {
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.25);
+      for (let i = 1; i < colEdges.length - 1; i++) {
+        doc.line(colX(i), curY, colX(i), boxTop - 5.5);
+      }
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.35);
+      doc.line(M, boxTop - 5.5, M + cw, boxTop - 5.5);
+    }
+
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.35);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text('FREIGHT & GST TAX SUMMARY', pw / 2, boxTop - 1.2, { align: 'center' });
+    doc.text('FREIGHT & GST TAX SUMMARY', pw / 2, boxTop - 1.4, { align: 'center' });
 
     const taxColW = cw * 0.42;
     const amtColW = cw * 0.2;
     const descColStart = M + taxColW;
     const amtColStart = M + cw - amtColW;
 
-    doc.rect(M, boxTop, cw, 54);
-    doc.line(descColStart, boxTop, descColStart, boxTop + 54);
-    doc.line(amtColStart, boxTop, amtColStart, boxTop + 54);
+    doc.rect(M, boxTop, cw, summaryGridH);
+    doc.line(descColStart, boxTop, descColStart, boxTop + summaryGridH);
+    doc.line(amtColStart, boxTop, amtColStart, boxTop + summaryGridH);
     doc.line(M, boxTop + 6, M + cw, boxTop + 6);
 
     doc.setFontSize(7.3);
@@ -955,7 +975,7 @@ function buildInvoiceDoc(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.4);
     doc.setTextColor(13, 71, 161);
-    doc.text(`GST Paid By : ${gstPaidByLabel}`, M + 2, taxY + 39);
+    doc.text(`GST Paid By : ${gstPaidByLabel}`, M + 2, taxY + 39.5);
     doc.setTextColor(15, 23, 42);
 
     const allCharges = [
@@ -977,7 +997,7 @@ function buildInvoiceDoc(
     const visibleCharges = allCharges.filter(
       ([label, val]) => Math.abs(Number(val)) > 0 || label === 'FREIGHT CHARGES'
     );
-    const stepY = Math.min(5.2, 28 / Math.max(1, visibleCharges.length));
+    const stepY = Math.min(5.4, 29 / Math.max(1, visibleCharges.length));
     let cy = boxTop + 9.5;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(visibleCharges.length > 5 ? 6.8 : 7.6);
@@ -991,11 +1011,12 @@ function buildInvoiceDoc(
       cy += stepY;
     });
 
-    doc.line(descColStart, boxTop + 40, M + cw, boxTop + 40);
+    const gtLineY = boxTop + (orientation === 'p' ? 42 : 40);
+    doc.line(descColStart, gtLineY, M + cw, gtLineY);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.8);
-    doc.text('GRAND TOTAL :', descColStart + 4, boxTop + 46.5);
-    doc.text(formatINR(invoice.grandTotal || 0), M + cw - 3, boxTop + 46.5, { align: 'right' });
+    doc.text('GRAND TOTAL :', descColStart + 4, gtLineY + 6.5);
+    doc.text(formatINR(invoice.grandTotal || 0), M + cw - 3, gtLineY + 6.5, { align: 'right' });
     if (Number(invoice.advanceReceived || 0) > 0) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.8);
@@ -1003,21 +1024,21 @@ function buildInvoiceDoc(
       doc.text(
         `Adv Recd (${invoice.advanceMode || 'NEFT'}): Rs.${formatINR(invoice.advanceReceived)} | Net Due: Rs.${formatINR(netDue)}`,
         descColStart + 4,
-        boxTop + 51.5
+        gtLineY + 11.5
       );
     }
 
-    const wordsBarY = boxTop + 54;
-    doc.rect(M, wordsBarY, cw, 7);
+    const wordsBarY = boxTop + summaryGridH;
+    doc.rect(M, wordsBarY, cw, wordsBarH);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.3);
-    doc.text(amountToIndianWords(invoice.grandTotal || 0), M + 2, wordsBarY + 4.8);
+    doc.text(amountToIndianWords(invoice.grandTotal || 0), M + 2, wordsBarY + 5.0);
     doc.setFont('helvetica', 'bold');
-    doc.text(`TOTAL : Rs. ${formatINR(invoice.grandTotal || 0)}`, M + cw - 2, wordsBarY + 4.8, {
+    doc.text(`TOTAL : Rs. ${formatINR(invoice.grandTotal || 0)}`, M + cw - 2, wordsBarY + 5.0, {
       align: 'right',
     });
 
-    const bankBoxY = wordsBarY + 7;
+    const bankBoxY = wordsBarY + wordsBarH;
     const selectedBank = resolveInvoiceBankAccount(company, invoice.selectedBankId);
     const upiPayAddress =
       selectedBank.upiId ||
@@ -1033,43 +1054,43 @@ function buildInvoiceDoc(
     const splitStampX = M + cw - 46;
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.35);
-    doc.rect(M, bankBoxY, cw, 27);
-    doc.line(splitBankQrX, bankBoxY, splitBankQrX, bankBoxY + 27);
-    doc.line(splitStampX, bankBoxY, splitStampX, bankBoxY + 27);
+    doc.rect(M, bankBoxY, cw, bankBoxH);
+    doc.line(splitBankQrX, bankBoxY, splitBankQrX, bankBoxY + bankBoxH);
+    doc.line(splitStampX, bankBoxY, splitStampX, bankBoxY + bankBoxH);
 
     doc.setTextColor(0, 0, 0);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.1);
-    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 36)}`, M + 2, bankBoxY + 5);
+    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 36)}`, M + 2, bankBoxY + 5.2);
     doc.text(
       `Branch : ${String(selectedBank.branch || '').slice(0, 22)}${selectedBank.swift ? ` (SWIFT: ${selectedBank.swift})` : ''}`,
       M + 2,
-      bankBoxY + 9.8
+      bankBoxY + 10.2
     );
-    doc.text(`A/c No : ${String(selectedBank.accountNo || '').slice(0, 34)}`, M + 2, bankBoxY + 14.6);
+    doc.text(`A/c No : ${String(selectedBank.accountNo || '').slice(0, 34)}`, M + 2, bankBoxY + 15.2);
     doc.text(
       `IFSC   : ${selectedBank.ifsc}  |  A/c: ${String(selectedBank.accountName || '').slice(0, 18)}`,
       M + 2,
-      bankBoxY + 19.4
+      bankBoxY + 20.2
     );
     if (selectedBank.upiId) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.5);
-      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 38)}`, M + 2, bankBoxY + 24.2);
+      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 38)}`, M + 2, bankBoxY + 25.0);
     }
 
     // Scannable Vector UPI BANK QR cleanly framed beside Bank Details, well clear of Stamp & Authorised Signatory
     const qrBoxX = splitBankQrX + 7;
-    drawVectorUpiQr(doc, upiUri, qrBoxX, bankBoxY + 2.2, 18);
+    drawVectorUpiQr(doc, upiUri, qrBoxX, bankBoxY + 2.5, 18);
 
     // BOTTOM-RIGHT Company Stamp & Signature inside dedicated isolated panel
-    drawBottomRightStampAndSign(doc, assets, M + cw - 1.5, bankBoxY + 5, 28, 16);
+    drawBottomRightStampAndSign(doc, assets, M + cw - 1.5, bankBoxY + 5.5, 28, 16);
 
-    const remBoxY = bankBoxY + 27;
-    doc.rect(M, remBoxY, cw, 18.5);
+    const remBoxY = bankBoxY + bankBoxH;
+    doc.rect(M, remBoxY, cw, remBoxH);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.1);
-    doc.text('REMARKS, PAYMENT TERMS & STATUTORY LEGAL SHIELD :', M + 2, remBoxY + 4.3);
+    doc.text('REMARKS, PAYMENT TERMS & STATUTORY LEGAL SHIELD :', M + 2, remBoxY + 4.4);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(6.6);
     const combinedRem = [
@@ -1084,7 +1105,7 @@ function buildInvoiceDoc(
       .filter(Boolean)
       .join(' | ');
     const remLines = doc.splitTextToSize(combinedRem, cw - 4);
-    doc.text(remLines.slice(0, 3), M + 2, remBoxY + 8.5);
+    doc.text(remLines.slice(0, orientation === 'p' ? 4 : 3), M + 2, remBoxY + 8.8);
 
     // ANNEXURE inside same single combined PDF
     const annexRows =
@@ -1186,10 +1207,42 @@ function buildLR3CopyDoc(
   ] as const;
   const copiesToRender = singleCopyOnly ? ([copies[0]] as const) : copies;
 
-  const allVehicles = [
-    cn.truckNo,
-    ...(cn.extraVehicles || []).map((v) => String(v || '').trim()).filter(Boolean),
-  ].filter(Boolean);
+  const allVehicles = Array.from(
+    new Set(
+      [
+        cn.truckNo,
+        ...(cn.multiVehicleRows || []).map((r) => String(r?.truckNo || '').trim().toUpperCase()),
+        ...(cn.extraVehicles || []).map((v) => String(v || '').trim().toUpperCase()),
+      ].filter(Boolean)
+    )
+  );
+  const multiVehicleSummary = (cn.multiVehicleRows || [])
+    .filter((r) => String(r?.truckNo || '').trim())
+    .map(
+      (r) =>
+        `${String(r.truckNo).trim().toUpperCase()}${r.transshipmentPoint ? `@${r.transshipmentPoint}` : ''}${Number(r.hireAmount || 0) > 0 ? `(Rs.${formatINR(r.hireAmount)})` : ''}`
+    );
+  const allDriversList = [
+    ...(cn.driverName ? [{ name: cn.driverName, mobile: cn.driverMobile || '', dlNo: cn.driverDlNo || '' }] : []),
+    ...((cn.hasMultiDriver ? cn.extraDrivers : []) || []).filter((d) => String(d?.name || '').trim()),
+  ];
+  const kantaExtraLoaded = cn.hasMultiKanta
+    ? (cn.kantaSlips || []).reduce((s, r) => s + (Number(r.loadedWtMt) || 0), 0)
+    : 0;
+  const kantaExtraUnloaded = cn.hasMultiKanta
+    ? (cn.kantaSlips || []).reduce((s, r) => s + (Number(r.unloadedWtMt) || 0), 0)
+    : 0;
+  const kantaLoadedTotal = Math.round(((Number(cn.kantaLoadedWt) || 0) + kantaExtraLoaded) * 1000) / 1000;
+  const kantaUnloadedTotal =
+    Math.round(((Number(cn.kantaUnloadedWt) || 0) + kantaExtraUnloaded) * 1000) / 1000;
+  const kantaShortageTotal = Math.max(
+    0,
+    Math.round((kantaLoadedTotal - kantaUnloadedTotal) * 1000) / 1000
+  );
+  const kantaSummaryText =
+    cn.kantaSlipNo || kantaLoadedTotal > 0 || kantaUnloadedTotal > 0
+      ? `Kanta${cn.kantaSlipNo ? ` #${cn.kantaSlipNo}` : ''}: Loaded ${kantaLoadedTotal.toFixed(3)} / Unloaded ${kantaUnloadedTotal.toFixed(3)} / Short ${kantaShortageTotal.toFixed(3)} MT`
+      : '';
   const allInvoices = [
     ...(cn.hasTaxInvoice !== false && cn.taxInvNo
       ? [{ no: cn.taxInvNo, date: cn.taxInvDate || '', value: cn.valueOfGoods }]
@@ -1460,7 +1513,15 @@ function buildLR3CopyDoc(
       !hideFreight ? `Freight Words: ${amountToIndianWords(cn.totalFreight)}` : '',
       cn.remarks || '',
       extraGoodsSummary,
-      allVehicles.length > 1 ? `All Vehicles: ${allVehicles.join(', ')}` : '',
+      multiVehicleSummary.length > 0
+        ? `Transshipment Vehicles: ${multiVehicleSummary.join(', ')}`
+        : allVehicles.length > 1
+        ? `All Vehicles: ${allVehicles.join(', ')}`
+        : '',
+      allDriversList.length > 1
+        ? `Drivers: ${allDriversList.map((d) => `${d.name}${d.mobile ? `(${d.mobile})` : ''}`).join(', ')}`
+        : '',
+      kantaSummaryText,
       allEwbs.length > 1 ? `E-Way Bills: ${allEwbs.map((e) => e.no).join(', ')}` : '',
       allInvoices.length > 1 ? `Tax Invoices: ${allInvoices.map((i) => i.no).join(', ')}` : '',
     ]
@@ -1638,56 +1699,62 @@ function buildQuotationDoc(
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
   const cw = pw - SAFE_MARGIN * 2;
+  const qInX = SAFE_MARGIN + 3;
+  const qInRight = pw - SAFE_MARGIN - 3;
+  const qInnerW = cw - 6;
 
   drawCenteredWatermark(doc, assets, 'D.R.C QUOTATION');
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.55);
+  doc.rect(SAFE_MARGIN, SAFE_MARGIN, cw, ph - SAFE_MARGIN * 2);
 
   // TOP-LEFT Triangular DRC Logo
-  drawTopLeftLogo(doc, assets, SAFE_MARGIN, SAFE_MARGIN, 23, 23);
+  drawTopLeftLogo(doc, assets, qInX, SAFE_MARGIN + 3, 22, 22);
 
   doc.setFont('times', 'italic');
   doc.setFontSize(12);
   doc.setTextColor(120, 113, 60);
-  doc.text('Proforma Invoice', pw / 2, SAFE_MARGIN + 5, { align: 'center' });
+  doc.text('Proforma Invoice', pw / 2, SAFE_MARGIN + 7, { align: 'center' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
   doc.setTextColor(15, 23, 42);
-  doc.text('Rate Of Quotation', pw / 2, SAFE_MARGIN + 11.5, { align: 'center' });
+  doc.text('Rate Of Quotation', pw / 2, SAFE_MARGIN + 13.5, { align: 'center' });
 
   doc.setFontSize(8);
-  doc.text('SUPPLY OF TRANSPORT SERVICES · ORIGINAL / OFFICE COPY', pw / 2, SAFE_MARGIN + 16.5, { align: 'center' });
+  doc.text('SUPPLY OF TRANSPORT SERVICES · ORIGINAL / OFFICE COPY', pw / 2, SAFE_MARGIN + 18.5, { align: 'center' });
   doc.setFont('helvetica', 'normal');
-  doc.text(`Mail: ${company.email}`, pw / 2, SAFE_MARGIN + 21, { align: 'center' });
+  doc.text(`Mail: ${company.email}`, pw / 2, SAFE_MARGIN + 23, { align: 'center' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
-  doc.text(`M/S ${company.companyName || 'DOLPHIN ROAD CARRIER'}`, SAFE_MARGIN, SAFE_MARGIN + 31);
+  doc.text(`M/S ${company.companyName || 'DOLPHIN ROAD CARRIER'}`, qInX, SAFE_MARGIN + 32);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
-  doc.text(String(company.address || ''), SAFE_MARGIN, SAFE_MARGIN + 36);
-  doc.text(`GSTIN: ${company.gstin || ''}`, SAFE_MARGIN, SAFE_MARGIN + 40.5);
+  doc.text(String(company.address || ''), qInX, SAFE_MARGIN + 37);
+  doc.text(`GSTIN: ${company.gstin || ''}`, qInX, SAFE_MARGIN + 41.5);
 
-  doc.text(`M: ${company.phones || ''}`, pw - SAFE_MARGIN, SAFE_MARGIN + 31, { align: 'right' });
-  doc.text(`Date: ${formatDateDDMMYYYY(quote.quotationDate)}`, pw - SAFE_MARGIN, SAFE_MARGIN + 36, { align: 'right' });
-  doc.text(`Ref No: ${quote.quotationNo || '-'}`, pw - SAFE_MARGIN, SAFE_MARGIN + 40.5, { align: 'right' });
+  doc.text(`M: ${company.phones || ''}`, qInRight, SAFE_MARGIN + 32, { align: 'right' });
+  doc.text(`Date: ${formatDateDDMMYYYY(quote.quotationDate)}`, qInRight, SAFE_MARGIN + 37, { align: 'right' });
+  doc.text(`Ref No: ${quote.quotationNo || '-'}`, qInRight, SAFE_MARGIN + 41.5, { align: 'right' });
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.text(`Subject: ${quote.subject || 'To Vehicles Freight Rate Quotation'}`, pw / 2, SAFE_MARGIN + 48, {
+  doc.text(`Subject: ${quote.subject || 'To Vehicles Freight Rate Quotation'}`, pw / 2, SAFE_MARGIN + 49, {
     align: 'center',
   });
-  doc.line(SAFE_MARGIN, SAFE_MARGIN + 51, pw - SAFE_MARGIN, SAFE_MARGIN + 51);
+  doc.line(SAFE_MARGIN, SAFE_MARGIN + 52, pw - SAFE_MARGIN, SAFE_MARGIN + 52);
 
-  doc.text('Quotation For:', SAFE_MARGIN, SAFE_MARGIN + 57);
-  doc.text(`M/S ${quote.partyName || 'PARTY'}`, SAFE_MARGIN, SAFE_MARGIN + 62);
+  doc.text('Quotation For:', qInX, SAFE_MARGIN + 58);
+  doc.text(`M/S ${quote.partyName || 'PARTY'}`, qInX, SAFE_MARGIN + 63);
   doc.setFont('helvetica', 'normal');
-  doc.text(quote.partyAddress || '-', SAFE_MARGIN, SAFE_MARGIN + 67);
+  doc.text(quote.partyAddress || '-', qInX, SAFE_MARGIN + 68);
   doc.setFont('helvetica', 'bold');
-  doc.text(`GSTIN: ${quote.partyGstin || '-'}`, SAFE_MARGIN, SAFE_MARGIN + 73);
+  doc.text(`GSTIN: ${quote.partyGstin || '-'}`, qInX, SAFE_MARGIN + 74);
 
-  doc.text('Quotation Validity:', pw - SAFE_MARGIN, SAFE_MARGIN + 57, { align: 'right' });
+  doc.text('Quotation Validity:', qInRight, SAFE_MARGIN + 58, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.text(quote.validityText || '7 Days', pw - SAFE_MARGIN, SAFE_MARGIN + 62, { align: 'right' });
+  doc.text(quote.validityText || '7 Days', qInRight, SAFE_MARGIN + 63, { align: 'right' });
 
   const routeRows =
     quote.routeRates && quote.routeRates.length > 0
@@ -1705,53 +1772,57 @@ function buildQuotationDoc(
           },
         ];
 
-  let ty = SAFE_MARGIN + 77;
+  let ty = SAFE_MARGIN + 79;
   // Dynamic Multi-Row Route & Vehicle Rate Schedule
+  const rHdrH = orientation === 'p' ? 6.8 : 6.2;
   doc.setFillColor(13, 71, 161);
-  doc.rect(SAFE_MARGIN, ty, cw, 6.2, 'F');
+  doc.rect(qInX, ty, qInnerW, rHdrH, 'F');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.1);
   doc.setTextColor(255, 255, 255);
   const rcCols = [0, 0.06, 0.31, 0.48, 0.61, 0.74, 0.88, 1.0];
-  const rcX = (i: number) => SAFE_MARGIN + cw * rcCols[i];
-  doc.text('SL', rcX(0) + 1.5, ty + 4.3);
-  doc.text('ORIGIN -> DESTINATION', rcX(1) + 1.5, ty + 4.3);
-  doc.text('VEHICLE TYPE', rcX(2) + 1.5, ty + 4.3);
-  doc.text('CAPACITY', rcX(3) + 1.5, ty + 4.3);
-  doc.text('FREIGHT (Rs)', rcX(5) - 1.5, ty + 4.3, { align: 'right' });
-  doc.text('DETENTION/EXT', rcX(5) + 1.5, ty + 4.3);
-  doc.text('REMARKS', rcX(6) + 1.5, ty + 4.3);
-  ty += 6.2;
+  const rcX = (i: number) => qInX + qInnerW * rcCols[i];
+  doc.text('SL', rcX(0) + 1.5, ty + 4.5);
+  doc.text('ORIGIN -> DESTINATION', rcX(1) + 1.5, ty + 4.5);
+  doc.text('VEHICLE TYPE', rcX(2) + 1.5, ty + 4.5);
+  doc.text('CAPACITY', rcX(3) + 1.5, ty + 4.5);
+  doc.text('FREIGHT (Rs)', rcX(5) - 1.5, ty + 4.5, { align: 'right' });
+  doc.text('DETENTION/EXT', rcX(5) + 1.5, ty + 4.5);
+  doc.text('REMARKS', rcX(6) + 1.5, ty + 4.5);
+  ty += rHdrH;
 
   doc.setTextColor(15, 23, 42);
-  const rRowH = 5.6;
+  const rRowH = orientation === 'p' ? 6.6 : 5.6;
   routeRows.forEach((rr, idx) => {
-    if (ty + rRowH > ph - 26) {
+    if (ty + rRowH > ph - SAFE_MARGIN - 18) {
       doc.addPage();
       drawCenteredWatermark(doc, assets, 'D.R.C QUOTATION');
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.55);
+      doc.rect(SAFE_MARGIN, SAFE_MARGIN, cw, ph - SAFE_MARGIN * 2);
       ty = SAFE_MARGIN + 10;
     }
     doc.setDrawColor(100, 116, 139);
     doc.setLineWidth(0.25);
-    doc.rect(SAFE_MARGIN, ty, cw, rRowH);
+    doc.rect(qInX, ty, qInnerW, rRowH);
     for (let ci = 1; ci < rcCols.length - 1; ci++) {
       doc.line(rcX(ci), ty, rcX(ci), ty + rRowH);
     }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7);
-    doc.text(String(rr.slNo || idx + 1), rcX(0) + 1.5, ty + 3.9);
+    doc.setFontSize(7.1);
+    doc.text(String(rr.slNo || idx + 1), rcX(0) + 1.5, ty + rRowH - 2.1);
     doc.setFont('helvetica', 'normal');
-    doc.text(`${(rr.origin || '-').slice(0, 16)} -> ${(rr.destination || '-').slice(0, 16)}`, rcX(1) + 1.5, ty + 3.9);
-    doc.text(String(rr.vehicleType || '-').slice(0, 18), rcX(2) + 1.5, ty + 3.9);
-    doc.text(String(rr.loadCapacity || '-').slice(0, 14), rcX(3) + 1.5, ty + 3.9);
+    doc.text(`${(rr.origin || '-').slice(0, 16)} -> ${(rr.destination || '-').slice(0, 16)}`, rcX(1) + 1.5, ty + rRowH - 2.1);
+    doc.text(String(rr.vehicleType || '-').slice(0, 18), rcX(2) + 1.5, ty + rRowH - 2.1);
+    doc.text(String(rr.loadCapacity || '-').slice(0, 14), rcX(3) + 1.5, ty + rRowH - 2.1);
     doc.setFont('helvetica', 'bold');
-    doc.text(`Rs. ${formatINR(Number(rr.freightRate || 0))}`, rcX(5) - 1.5, ty + 3.9, { align: 'right' });
+    doc.text(`Rs. ${formatINR(Number(rr.freightRate || 0))}`, rcX(5) - 1.5, ty + rRowH - 2.1, { align: 'right' });
     doc.setFont('helvetica', 'normal');
-    doc.text(String(rr.detentionExtra || '-').slice(0, 15), rcX(5) + 1.5, ty + 3.9);
-    doc.text(String(rr.remarks || '-').slice(0, 14), rcX(6) + 1.5, ty + 3.9);
+    doc.text(String(rr.detentionExtra || '-').slice(0, 15), rcX(5) + 1.5, ty + rRowH - 2.1);
+    doc.text(String(rr.remarks || '-').slice(0, 14), rcX(6) + 1.5, ty + rRowH - 2.1);
     ty += rRowH;
   });
-  ty += 2.5;
+  ty += 3.5;
 
   const qSubtotal =
     routeRows.reduce((s, r) => s + (Number(r.freightRate) || 0), 0) ||
@@ -1808,66 +1879,75 @@ function buildQuotationDoc(
     ],
   ];
 
-  const labelW = cw * 0.26;
-  const valW = cw - labelW;
-  const rowH = orientation === 'l' ? 4.8 : 5.2;
+  const labelW = qInnerW * 0.26;
+  const valW = qInnerW - labelW;
+  const rowH = orientation === 'l' ? 4.8 : 6.2;
   doc.setLineWidth(0.3);
 
   rows.forEach(([k, v]) => {
-    if (ty + rowH > ph - 18) {
+    if (ty + rowH > ph - SAFE_MARGIN - 14) {
       doc.addPage();
       drawCenteredWatermark(doc, assets, 'D.R.C QUOTATION');
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.55);
+      doc.rect(SAFE_MARGIN, SAFE_MARGIN, cw, ph - SAFE_MARGIN * 2);
       ty = SAFE_MARGIN + 10;
     }
-    doc.rect(SAFE_MARGIN, ty, labelW, rowH);
-    doc.rect(SAFE_MARGIN + labelW, ty, valW, rowH);
+    doc.rect(qInX, ty, labelW, rowH);
+    doc.rect(qInX + labelW, ty, valW, rowH);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.6);
-    doc.text(String(k ?? ''), SAFE_MARGIN + 2.5, ty + rowH - 1.6);
+    doc.text(String(k ?? ''), qInX + 2.5, ty + rowH - 2.0);
     doc.setFont('helvetica', k === 'Total Quoted Amount' ? 'bold' : 'normal');
     const valStr = String(v ?? '-');
     doc.setFontSize(valStr.length > 82 ? 6.6 : 7.5);
-    doc.text(valStr, SAFE_MARGIN + labelW + 3, ty + rowH - 1.6);
+    doc.text(valStr, qInX + labelW + 3, ty + rowH - 2.0);
     ty += rowH;
   });
 
-  ty += 3;
-  if (ty + 74 > ph - 10) {
+  ty += 4;
+  if (ty + 84 > ph - SAFE_MARGIN - 4) {
     doc.addPage();
     drawCenteredWatermark(doc, assets, 'D.R.C QUOTATION');
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.55);
+    doc.rect(SAFE_MARGIN, SAFE_MARGIN, cw, ph - SAFE_MARGIN * 2);
     ty = SAFE_MARGIN + 10;
+  }
+  if (orientation === 'p' && ty < ph - SAFE_MARGIN - 88) {
+    ty = ph - SAFE_MARGIN - 88;
   }
 
   const qBank = resolveInvoiceBankAccount(company);
-  doc.rect(SAFE_MARGIN, ty, cw * 0.52, 26);
+  doc.rect(qInX, ty, qInnerW * 0.52, 27);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.text('Bank Details', SAFE_MARGIN + 2.5, ty + 5);
+  doc.text('Bank Details', qInX + 2.5, ty + 5.2);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
-  doc.text(`A/C Name   : ${company.companyName}`, SAFE_MARGIN + 2.5, ty + 10.2);
-  doc.text(`Bank Name  : ${qBank.bankName}`, SAFE_MARGIN + 2.5, ty + 15);
-  doc.text(`A/C No     : ${qBank.accountNo}`, SAFE_MARGIN + 2.5, ty + 19.8);
-  doc.text(`IFSC Code  : ${qBank.ifsc} (${qBank.branch})`, SAFE_MARGIN + 2.5, ty + 24.4);
+  doc.text(`A/C Name   : ${company.companyName}`, qInX + 2.5, ty + 10.5);
+  doc.text(`Bank Name  : ${qBank.bankName}`, qInX + 2.5, ty + 15.3);
+  doc.text(`A/C No     : ${qBank.accountNo}`, qInX + 2.5, ty + 20.1);
+  doc.text(`IFSC Code  : ${qBank.ifsc} (${qBank.branch})`, qInX + 2.5, ty + 24.8);
 
   // BOTTOM-RIGHT Company Stamp & Signature
-  drawBottomRightStampAndSign(doc, assets, pw - SAFE_MARGIN, ty + 4.5, 29, 17);
+  drawBottomRightStampAndSign(doc, assets, qInRight, ty + 5, 29, 17);
 
   // Strict Email-Only Official Quotation Acceptance Box
-  const accY = ty + 29;
-  const accH = 34;
+  const accY = ty + 30;
+  const accH = 36;
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.4);
-  doc.rect(SAFE_MARGIN, accY, cw, accH);
+  doc.rect(qInX, accY, qInnerW, accH);
   doc.setFillColor(241, 245, 249);
-  doc.rect(SAFE_MARGIN, accY, cw, 6.2, 'FD');
+  doc.rect(qInX, accY, qInnerW, 6.4, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.1);
   doc.setTextColor(15, 76, 129);
   doc.text(
     'OFFICIAL QUOTATION ACCEPTANCE FORM (RETURN ACCEPTED ONLY VIA OFFICIAL EMAIL)',
     pw / 2,
-    accY + 4.3,
+    accY + 4.4,
     { align: 'center' }
   );
 
@@ -1875,41 +1955,41 @@ function buildQuotationDoc(
   doc.setTextColor(180, 25, 25);
   doc.text(
     `STRICT RULE: Signed & stamped acceptance must be emailed ONLY to ${company.email || 'drc.kolkata1@gmail.com'} — Acceptance via WhatsApp / SMS is NOT valid.`,
-    SAFE_MARGIN + 2.5,
-    accY + 11.2
+    qInX + 2.5,
+    accY + 11.4
   );
 
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.8);
-  doc.text('Payment Responsible / Guarantor :', SAFE_MARGIN + 2.5, accY + 17.5);
+  doc.text('Payment Responsible / Guarantor :', qInX + 2.5, accY + 18);
   doc.setFont('helvetica', 'normal');
   doc.text(
     quote.guarantorName
       ? `${quote.guarantorName}${quote.guarantorPhone ? `   |   Mob: ${quote.guarantorPhone}` : ''}`
       : '________________________________________________',
-    SAFE_MARGIN + 2.5,
-    accY + 22.5
+    qInX + 2.5,
+    accY + 23.2
   );
-  doc.text('Acceptance Date : ____ / ____ / 20____', SAFE_MARGIN + 2.5, accY + 29.5);
+  doc.text('Acceptance Date : ____ / ____ / 20____', qInX + 2.5, accY + 30.8);
 
-  const stampBoxW = cw * 0.36;
-  const stampBoxX = SAFE_MARGIN + cw - stampBoxW - 2.5;
+  const stampBoxW = qInnerW * 0.36;
+  const stampBoxX = qInX + qInnerW - stampBoxW - 2.5;
   doc.setDrawColor(100, 116, 139);
-  doc.rect(stampBoxX, accY + 13.5, stampBoxW, 18.5);
+  doc.rect(stampBoxX, accY + 14, stampBoxW, 19.5);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7);
-  doc.text('Customer Stamp & Signature (Signatory)', stampBoxX + stampBoxW / 2, accY + 30.2, {
+  doc.text('Customer Stamp & Signature (Signatory)', stampBoxX + stampBoxW / 2, accY + 31.6, {
     align: 'center',
   });
 
-  const ny = accY + accH + 4;
+  const ny = accY + accH + 4.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(6.9);
   doc.setTextColor(15, 23, 42);
-  const legalLines = doc.splitTextToSize(`Notice: ${LEGAL_SHIELD_NOTICE}`, cw);
+  const legalLines = doc.splitTextToSize(`Notice: ${LEGAL_SHIELD_NOTICE}`, qInnerW);
   const customTermLines = company.quotationCustomTerms
-    ? doc.splitTextToSize(company.quotationCustomTerms, cw)
+    ? doc.splitTextToSize(company.quotationCustomTerms, qInnerW)
     : [];
   const notices = [
     ...legalLines,
@@ -1917,8 +1997,8 @@ function buildQuotationDoc(
     'Detention beyond free time (Rs.1000/day) & Border Pass borne separately. Balance within agreed credit period (max 45d MSMED).',
   ];
   notices.forEach((line, idx) => {
-    if (ny + idx * 4 < ph - 8) {
-      doc.text(line, SAFE_MARGIN, ny + idx * 4);
+    if (ny + idx * 4 < ph - SAFE_MARGIN - 2) {
+      doc.text(line, qInX, ny + idx * 4);
     }
   });
 
@@ -1955,24 +2035,24 @@ function buildQuotationDoc(
   );
   doc.line(SAFE_MARGIN, SAFE_MARGIN + 26.5, pw - SAFE_MARGIN, SAFE_MARGIN + 26.5);
 
-  let by = SAFE_MARGIN + 33;
+  let by = SAFE_MARGIN + 34;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
+  doc.setFontSize(9);
   doc.text(`EXECUTED BY CONSIGNOR / BILLING PARTY / PAYMENT GUARANTOR:`, SAFE_MARGIN + 4, by);
-  by += 5.5;
+  by += 6;
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.4);
   doc.text(`M/S: ${quote.partyName || 'PARTY'}   |   GSTIN: ${quote.partyGstin || '-'}`, SAFE_MARGIN + 4, by);
-  by += 5;
+  by += 5.5;
   doc.text(`Address: ${quote.partyAddress || '-'}`, SAFE_MARGIN + 4, by);
-  by += 5;
+  by += 5.5;
   doc.text(
     `Authorised Payment Guarantor: ${quote.guarantorName || 'Authorised Signatory'}${quote.guarantorPhone ? ` (Mob: ${quote.guarantorPhone})` : ''}   |   Route: ${quote.destination || '-'}   |   Agreed Freight: Rs. ${formatINR(quote.freight || 0)}`,
     SAFE_MARGIN + 4,
     by
   );
 
-  by += 8;
+  by += 10;
   const bondClauses: Array<[string, string]> = [
     [
       '1. IRREVOCABLE & UNCONDITIONAL PAYMENT GUARANTEE:',
@@ -1998,21 +2078,29 @@ function buildQuotationDoc(
 
   bondClauses.forEach(([heading, body]) => {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
+    doc.setFontSize(8.5);
     doc.setTextColor(13, 71, 161);
     doc.text(heading, SAFE_MARGIN + 4, by);
-    by += 4.3;
+    by += 4.8;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.7);
+    doc.setFontSize(8.1);
     doc.setTextColor(15, 23, 42);
     const wrapped = doc.splitTextToSize(body, cw - 8);
     doc.text(wrapped, SAFE_MARGIN + 4, by);
-    by += wrapped.length * 3.9 + 3.2;
+    by += wrapped.length * (orientation === 'p' ? 4.6 : 3.9) + (orientation === 'p' ? 5.0 : 3.2);
   });
 
-  // Dual Signature & Stamp Boxes at bottom of Page 2
-  const sigBoxY = Math.max(by + 4, ph - SAFE_MARGIN - 42);
-  const sigBoxH = 34;
+  // Dual Signature & Stamp Boxes anchored cleanly at bottom of Page 2
+  const sigBoxH = orientation === 'p' ? 38 : 34;
+  const sigBoxY =
+    orientation === 'p'
+      ? Math.max(by + 8, ph - SAFE_MARGIN - 45)
+      : Math.max(by + 4, ph - SAFE_MARGIN - 42);
+  if (orientation === 'p' && sigBoxY - by > 10) {
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.line(SAFE_MARGIN + 4, sigBoxY - 5, pw - SAFE_MARGIN - 4, sigBoxY - 5);
+  }
   const sigBoxW = (cw - 14) / 2;
   const leftSigX = SAFE_MARGIN + 4;
   const rightSigX = SAFE_MARGIN + cw - 4 - sigBoxW;
@@ -2021,36 +2109,36 @@ function buildQuotationDoc(
   doc.setLineWidth(0.4);
   doc.rect(leftSigX, sigBoxY, sigBoxW, sigBoxH);
   doc.setFillColor(248, 250, 252);
-  doc.rect(leftSigX, sigBoxY, sigBoxW, 6, 'FD');
+  doc.rect(leftSigX, sigBoxY, sigBoxW, 6.2, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.4);
   doc.setTextColor(15, 23, 42);
-  doc.text('AUTHORIZED PARTY / GUARANTOR SIGN & STAMP', leftSigX + sigBoxW / 2, sigBoxY + 4.2, {
+  doc.text('AUTHORIZED PARTY / GUARANTOR SIGN & STAMP', leftSigX + sigBoxW / 2, sigBoxY + 4.3, {
     align: 'center',
   });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7);
-  doc.text(`M/S: ${String(quote.partyName || '').slice(0, 32)}`, leftSigX + 2.5, sigBoxY + 11);
-  doc.text(`Guarantor: ${String(quote.guarantorName || '____________________').slice(0, 26)}`, leftSigX + 2.5, sigBoxY + 16);
-  doc.text('Date & Place: _______________________', leftSigX + 2.5, sigBoxY + 28);
+  doc.setFontSize(7.2);
+  doc.text(`M/S: ${String(quote.partyName || '').slice(0, 32)}`, leftSigX + 2.5, sigBoxY + 12);
+  doc.text(`Guarantor: ${String(quote.guarantorName || '____________________').slice(0, 26)}`, leftSigX + 2.5, sigBoxY + 17.5);
+  doc.text('Date & Place: _______________________', leftSigX + 2.5, sigBoxY + sigBoxH - 8);
   doc.setFont('helvetica', 'bold');
-  doc.text('Signatory Signature & Company Seal / Stamp', leftSigX + sigBoxW / 2, sigBoxY + 32.2, {
+  doc.text('Signatory Signature & Company Seal / Stamp', leftSigX + sigBoxW / 2, sigBoxY + sigBoxH - 2, {
     align: 'center',
   });
 
   doc.rect(rightSigX, sigBoxY, sigBoxW, sigBoxH);
   doc.setFillColor(241, 245, 249);
-  doc.rect(rightSigX, sigBoxY, sigBoxW, 6, 'FD');
+  doc.rect(rightSigX, sigBoxY, sigBoxW, 6.2, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.4);
   doc.setTextColor(13, 71, 161);
-  doc.text(`FOR ${(company.companyName || 'DOLPHIN ROAD CARRIER').slice(0, 28)}`, rightSigX + sigBoxW / 2, sigBoxY + 4.2, {
+  doc.text(`FOR ${(company.companyName || 'DOLPHIN ROAD CARRIER').slice(0, 28)}`, rightSigX + sigBoxW / 2, sigBoxY + 4.3, {
     align: 'center',
   });
-  drawBottomRightStampAndSign(doc, assets, rightSigX + sigBoxW - 3, sigBoxY + 8, 28, 16);
+  drawBottomRightStampAndSign(doc, assets, rightSigX + sigBoxW - 3, sigBoxY + 9.5, 28, 16);
   doc.setTextColor(15, 23, 42);
-  doc.setFontSize(7);
-  doc.text('Authorised Signatory & Carrier Stamp', rightSigX + sigBoxW / 2, sigBoxY + 32.2, {
+  doc.setFontSize(7.2);
+  doc.text('Authorised Signatory & Carrier Stamp', rightSigX + sigBoxW / 2, sigBoxY + sigBoxH - 2, {
     align: 'center',
   });
 
@@ -2085,13 +2173,19 @@ function buildDeclaration194CDoc(
     compress: true,
   });
   const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
   const cw = pw - SAFE_MARGIN * 2;
+  const dInX = SAFE_MARGIN + 4;
+  const dInnerW = cw - 8;
   const fy = decl.financialYear || getDynamicFinancialYear(decl.declarationDate);
 
   drawCenteredWatermark(doc, assets, company.companyName || 'DOLPHIN ROAD CARRIER');
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.55);
+  doc.rect(SAFE_MARGIN, SAFE_MARGIN, cw, ph - SAFE_MARGIN * 2);
 
   // TOP-LEFT Royal Blue Dolphin Ring + D.R.C Logo
-  drawTopLeftLogo(doc, assets, SAFE_MARGIN, SAFE_MARGIN, 23, 23);
+  drawTopLeftLogo(doc, assets, dInX, SAFE_MARGIN + 4, 22, 22);
 
   doc.setFont('times', 'bolditalic');
   doc.setFontSize(18);
@@ -2100,50 +2194,62 @@ function buildDeclaration194CDoc(
     decl.division && decl.division !== 'FTL'
       ? ` (${String(decl.division).toUpperCase()} DIVISION)`
       : '';
-  doc.text(`${company.companyName || 'DOLPHIN ROAD CARRIER'}${divLabel}`, SAFE_MARGIN + 27, SAFE_MARGIN + 8);
+  doc.text(`${company.companyName || 'DOLPHIN ROAD CARRIER'}${divLabel}`, dInX + 26, SAFE_MARGIN + 10);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
-  doc.text(company.address || '', SAFE_MARGIN + 27, SAFE_MARGIN + 13.5);
-  doc.text(`E-mail:- ${company.email || ''}   |   Mob: ${company.phones || ''}`, SAFE_MARGIN + 27, SAFE_MARGIN + 18.5);
+  doc.text(company.address || '', dInX + 26, SAFE_MARGIN + 15.5);
+  doc.text(`E-mail:- ${company.email || ''}   |   Mob: ${company.phones || ''}`, dInX + 26, SAFE_MARGIN + 20.5);
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineWidth(0.35);
+  doc.line(SAFE_MARGIN, SAFE_MARGIN + 28.5, pw - SAFE_MARGIN, SAFE_MARGIN + 28.5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('DECLARATION UNDER SECTION 194C(6) & SECTION 194C(7) OF THE INCOME-TAX ACT, 1961', pw / 2, SAFE_MARGIN + 32, {
+  doc.setFontSize(10.2);
+  doc.setTextColor(13, 71, 161);
+  doc.text('DECLARATION UNDER SECTION 194C(6) & SECTION 194C(7) OF THE INCOME-TAX ACT, 1961', pw / 2, SAFE_MARGIN + 34.5, {
     align: 'center',
   });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.3);
+  doc.setFontSize(8.4);
+  doc.setTextColor(15, 23, 42);
   doc.text(
     `Carrier PAN: ${company.pan || 'DOTPS3540M'}   |   Carrier GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'}   |   Financial Year: ${fy}`,
     pw / 2,
-    SAFE_MARGIN + 37,
+    SAFE_MARGIN + 39.5,
     { align: 'center' }
   );
 
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+  doc.rect(dInX, SAFE_MARGIN + 43.5, dInnerW, 25, 'FD');
+
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.text('To,', SAFE_MARGIN, SAFE_MARGIN + 43);
+  doc.text('To,', dInX + 3, SAFE_MARGIN + 48.5);
   doc.setFont('times', 'bolditalic');
-  doc.setFontSize(10.5);
-  doc.text((decl.partyName || 'PARTY').toUpperCase(), SAFE_MARGIN + 2, SAFE_MARGIN + 49);
+  doc.setFontSize(10.8);
+  doc.text((decl.partyName || 'PARTY').toUpperCase(), dInX + 3, SAFE_MARGIN + 54);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  const addrLines = doc.splitTextToSize(decl.partyAddress || '-', cw * 0.8);
-  doc.text(addrLines.slice(0, 2), SAFE_MARGIN + 2, SAFE_MARGIN + 54);
-  doc.text(`GSTIN :- ${decl.partyGstin || '-'}`, SAFE_MARGIN + 2, SAFE_MARGIN + 64);
+  const addrLines = doc.splitTextToSize(decl.partyAddress || '-', dInnerW - 6);
+  doc.text(addrLines.slice(0, 2), dInX + 3, SAFE_MARGIN + 59);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`GSTIN :- ${decl.partyGstin || '-'}`, dInX + 3, SAFE_MARGIN + 66.5);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('DECLARATION', pw / 2, SAFE_MARGIN + 75, { align: 'center' });
+  doc.setFontSize(11.5);
+  doc.text('DECLARATION', pw / 2, SAFE_MARGIN + 77.5, { align: 'center' });
+  doc.line(pw / 2 - 16, SAFE_MARGIN + 78.8, pw / 2 + 16, SAFE_MARGIN + 78.8);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(orientation === 'p' ? 10 : 9.5);
   const intro = doc.splitTextToSize(
     `I, Subhajit Saha, Proprietor of M/S ${company.companyName} (Carrier PAN: ${company.pan || 'DOTPS3540M'}, GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'}) do hereby make this statutory declaration under Sub-section (6) & Sub-section (7) of Section 194C of the Income Tax Act 1961 for receiving payments from the payer without deduction of tax at source :-`,
-    cw - 4
+    dInnerW
   );
-  doc.text(intro, SAFE_MARGIN + 2, SAFE_MARGIN + 84);
+  doc.text(intro, dInX, SAFE_MARGIN + 86.5);
 
   const clauses = [
     '1. That we are authorized to make this declaration in the capacity of proprietor.',
@@ -2154,38 +2260,50 @@ function buildDeclaration194CDoc(
     ...(company.declarationCustomTerms ? [`6. ${company.declarationCustomTerms}`] : []),
   ];
 
-  let cy = SAFE_MARGIN + 100;
+  let cy = SAFE_MARGIN + 104;
   clauses.forEach((c) => {
-    const wrapped = doc.splitTextToSize(c, cw - 8);
-    doc.text(wrapped, SAFE_MARGIN + 4, cy);
-    cy += wrapped.length * 4.7 + 2.0;
+    const wrapped = doc.splitTextToSize(c, dInnerW - 4);
+    doc.text(wrapped, dInX + 2, cy);
+    cy += wrapped.length * (orientation === 'p' ? 5.2 : 4.7) + (orientation === 'p' ? 3.2 : 2.0);
   });
 
+  cy += orientation === 'p' ? 4 : 0;
   doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
   doc.text('VERIFICATION', pw / 2, cy + 4, { align: 'center' });
-  doc.line(pw / 2 - 14, cy + 5, pw / 2 + 14, cy + 5);
+  doc.line(pw / 2 - 14, cy + 5.2, pw / 2 + 14, cy + 5.2);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.2);
+  doc.setFontSize(orientation === 'p' ? 9.6 : 9.2);
   const verif = doc.splitTextToSize(
     'I THE ABOVE NAMED DECLARANT DO HEREBY VERIFY THAT THE CONTENTS OF PARAGRAPHS ONE TO FIVE ABOVE ARE TRUE OF MY OWN KNOWLEDGE AND BELIEF AND NO PART OF IT IS FALSE AND NOTHING MATERIAL HAS BEEN CONCEALED IN IT.',
-    cw - 4
+    dInnerW
   );
-  doc.text(verif, SAFE_MARGIN + 2, cy + 12);
+  doc.text(verif, dInX, cy + 12.5);
 
-  const footerY = cy + 28;
-  doc.setFontSize(9.2);
-  doc.text(`Place : ${decl.place || 'Kolkata'}`, SAFE_MARGIN + 2, footerY);
-  doc.text(`Date  : ${formatDateDDMMYYYY(decl.declarationDate)}`, SAFE_MARGIN + 2, footerY + 5.5);
+  const footerY =
+    orientation === 'p'
+      ? Math.max(cy + 28, ph - SAFE_MARGIN - 60)
+      : cy + 28;
+  if (orientation === 'p' && footerY - (cy + 24) > 8) {
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.line(dInX, footerY - 6, pw - dInX, footerY - 6);
+  }
+
+  doc.setFontSize(9.4);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Place : ${decl.place || 'Kolkata'}`, dInX, footerY);
+  doc.text(`Date  : ${formatDateDDMMYYYY(decl.declarationDate)}`, dInX, footerY + 5.8);
   doc.setFont('helvetica', 'italic');
-  doc.setFontSize(8);
+  doc.setFontSize(8.2);
   doc.setTextColor(71, 85, 105);
-  doc.text('Enclosed: Proprietor PAN Card Copy (u/s 194C(6))', SAFE_MARGIN + 2, footerY + 11.5);
+  doc.text('Enclosed: Proprietor PAN Card Copy (u/s 194C(6))', dInX, footerY + 11.8);
   doc.setTextColor(15, 23, 42);
 
   // Embedded Proprietor PAN Card Image on the bottom-left below Place/Date
-  const panBoxX = SAFE_MARGIN + 2;
-  const panBoxY = footerY + 15;
+  const panBoxX = dInX;
+  const panBoxY = footerY + 15.5;
   if (assets.panCropDataUrl) {
     doc.addImage(
       assets.panCropDataUrl,
@@ -2209,10 +2327,10 @@ function buildDeclaration194CDoc(
   // Bottom-Right Declarant Details + Proprietor Signature & Round Seal
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text('DECLARANT DETAILS', pw - SAFE_MARGIN - 32, footerY, { align: 'center' });
-  doc.text('SUBHAJIT SAHA (Proprietor)', pw - SAFE_MARGIN - 32, footerY + 5.5, { align: 'center' });
-  doc.text(`PAN NO : ${company.pan}`, pw - SAFE_MARGIN - 32, footerY + 11, { align: 'center' });
-  drawBottomRightStampAndSign(doc, assets, pw - SAFE_MARGIN - 2, footerY + 18, 34, 21);
+  doc.text('DECLARANT DETAILS', pw - dInX - 28, footerY, { align: 'center' });
+  doc.text('SUBHAJIT SAHA (Proprietor)', pw - dInX - 28, footerY + 5.8, { align: 'center' });
+  doc.text(`PAN NO : ${company.pan}`, pw - dInX - 28, footerY + 11.4, { align: 'center' });
+  drawBottomRightStampAndSign(doc, assets, pw - dInX, footerY + 18.5, 34, 21);
 
   stampAllPageNumbers(doc);
 

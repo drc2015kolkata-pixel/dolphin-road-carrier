@@ -206,6 +206,29 @@ export interface EwbExtensionLog {
   reason?: string;
 }
 
+export interface MultiVehicleDetailRow {
+  truckNo: string;
+  transshipmentPoint?: string;
+  hireAmount?: number;
+}
+
+export interface MultiDriverRow {
+  name: string;
+  mobile?: string;
+  dlNo?: string;
+  dlExpiry?: string;
+  aadhaarNo?: string;
+}
+
+export interface KantaSlipRow {
+  slipNo: string;
+  slipDate?: string;
+  loadedWtMt: number;
+  unloadedWtMt: number;
+  shortageWtMt?: number;
+  remarks?: string;
+}
+
 export interface PayInstallmentRow {
   slot: number;
   date: string;
@@ -317,6 +340,7 @@ export interface ConsignmentNote {
   extraTaxInvoices?: ExtraTaxInvoice[];
   extraEwayBills?: ExtraEwayBill[];
   extraVehicles?: string[];
+  multiVehicleRows?: MultiVehicleDetailRow[];
   valueOfGoods?: number;
   truckNo: string;
   fromState?: string;
@@ -337,6 +361,15 @@ export interface ConsignmentNote {
   driverDlNo?: string;
   driverDlExpiry?: string;
   driverMobile?: string;
+  driverAadhaarNo?: string;
+  hasMultiDriver?: boolean;
+  extraDrivers?: MultiDriverRow[];
+  hasMultiKanta?: boolean;
+  kantaSlipNo?: string;
+  kantaLoadedWt?: number;
+  kantaUnloadedWt?: number;
+  kantaShortageWt?: number;
+  kantaSlips?: KantaSlipRow[];
   deliveryModeCode?: 'P' | 'G' | 'D' | string;
   deliveryType?: 'Door Delivery' | 'Port Delivery' | 'Party Delivery' | 'Godown Delivery' | string;
   freightMode?: 'To Pay' | 'Paid' | 'To Be Billed' | string;
@@ -548,6 +581,33 @@ export interface LorryHire {
   bookedPkgs?: number;
   deliveredPkgs?: number;
   shortageDamagePkgs?: number;
+  hasMultiVehicle?: boolean;
+  extraVehicles?: string[];
+  multiVehicleRows?: MultiVehicleDetailRow[];
+  driverName?: string;
+  driverMobile?: string;
+  driverDlNo?: string;
+  driverDlExpiry?: string;
+  driverAadhaarNo?: string;
+  hasMultiDriver?: boolean;
+  extraDrivers?: MultiDriverRow[];
+  hasTaxInvoice?: boolean;
+  taxInvNo?: string;
+  taxInvDate?: string;
+  valueOfGoods?: number;
+  extraTaxInvoices?: ExtraTaxInvoice[];
+  hasMultiEwayBill?: boolean;
+  ewayBillNo?: string;
+  ewayBillDate?: string;
+  ewayBillValidUpto?: string;
+  ewbExtensions?: EwbExtensionLog[];
+  extraEwayBills?: ExtraEwayBill[];
+  hasMultiKanta?: boolean;
+  kantaSlipNo?: string;
+  kantaLoadedWt?: number;
+  kantaUnloadedWt?: number;
+  kantaShortageWt?: number;
+  kantaSlips?: KantaSlipRow[];
   hasMultiAdvance?: boolean;
   advances?: LorryAdvanceRow[];
   hireAmount: number;
