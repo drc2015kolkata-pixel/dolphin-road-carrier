@@ -9,10 +9,13 @@ import {
   Eye,
   FileText,
   Lock,
+  Mail,
+  MessageCircle,
+  PlusCircle,
   Printer,
   Save,
+  Scale,
   ScanLine,
-  Share2,
   Truck,
   Users,
 } from 'lucide-react';
@@ -44,11 +47,13 @@ import {
 import {
   formatDateDDMMYYYY,
   formatINR,
+  makeSafeDocId,
   normalizeFyLabel,
   roundPaise,
   todayISO,
 } from '../lib/formatters';
 import { saveSettingsDocument, upsertDocument } from '../lib/firestoreStore';
+import { buildAutomaticNarration } from '../lib/paymentNarration';
 import {
   downloadPdfDirect,
   GeneratedPdfResult,
@@ -138,6 +143,16 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
   const [directorySortAlpha, setDirectorySortAlpha] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showDirectEntry, setShowDirectEntry] = useState(false);
+  const [directEntryKind, setDirectEntryKind] = useState<
+    'Opening' | 'Bill' | 'Credit Note' | 'Debit Note' | 'Receipt'
+  >('Receipt');
+  const [directEntryDate, setDirectEntryDate] = useState(todayISO());
+  const [directEntryDocNo, setDirectEntryDocNo] = useState('');
+  const [directEntryAgainstBill, setDirectEntryAgainstBill] = useState('');
+  const [directEntryAmount, setDirectEntryAmount] = useState('');
+  const [directEntryMode, setDirectEntryMode] = useState('NEFT');
+  const [directEntryNote, setDirectEntryNote] = useState('');
 
   useEffect(() => {
     if (initialRole) setActiveRole(initialRole);
@@ -471,6 +486,192 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
     return pdf;
   };
 
+  const matchedContact = useMemo(() => {
+    const clean = selectedName.trim().toLowerCase();
+    if (!clean) return { phone: undefined as string | undefined, email: undefined as string | undefined };
+    const dirItem = sortedDirectory.find((d) => d.name.trim().toLowerCase() === clean);
+    const partyRec = parties.find(
+      (p) => (selectedEntityId && p.id === selectedEntityId) || p.name.trim().toLowerCase() === clean
+    );
+    const driverRec = drivers.find((d) => d.name.trim().toLowerCase() === clean);
+    const vehRec = vehicles.find((v) => v.truckNo.trim().toUpperCase() === selectedName.trim().toUpperCase());
+    return {
+      phone: partyRec?.phone || driverRec?.phone || vehRec?.ownerPhone || dirItem?.phone,
+      email: partyRec?.email,
+    };
+  }, [selectedName, selectedEntityId, sortedDirectory, parties, drivers, vehicles]);
+
+  const handleZeroWriteOff = async () => {
+    if (activeRole !== 'party' || !statement || statement.closingBalance <= 0) return;
+    setSaving(true);
+    setStatusMsg('');
+    try {
+      const txId = makeSafeDocId('wo');
+      const txCode = `WO-${Date.now().toString().slice(-6)}`;
+      const isDrClosing = statement.closingSide === 'Dr';
+      const amt = roundPaise(statement.closingBalance);
+      await upsertDocument(
+        'transactions',
+        txId,
+        {
+          id: txId,
+          txCode,
+          txDate: todayISO(),
+          financialYear: normalizeFyLabel(activeFy),
+          txType: isDrClosing ? 'Income' : 'Expense',
+          ledgerAccount: 'Rebate / Round-off / Write-Off',
+          partyName: statement.accountName,
+          amount: amt,
+          narration: `Being Zero Adjustment / Write-Off of Rs.${formatINR(amt)} (${statement.closingSide}) to settle ${statement.accountName} closing balance to Rs.0.00.`,
+          paymentMode: 'Journal Adjustment',
+          referenceNo: txCode,
+          ownerUid,
+        },
+        true
+      );
+      setStatusMsg(`Posted Zero Adjustment Write-Off (${txCode}) for ₹${formatINR(amt)} — Closing Balance is now ₹0.00.`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to post Zero Adjustment Write-Off.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveDirectPartyEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (activeRole !== 'party' || !selectedName.trim()) return;
+    const amt = roundPaise(Math.max(0, Number(directEntryAmount || 0)));
+    if (amt <= 0 && directEntryKind !== 'Opening') {
+      setStatusMsg('Enter a valid amount greater than ₹0.');
+      return;
+    }
+    setSaving(true);
+    setStatusMsg('');
+    try {
+      const fyNorm = normalizeFyLabel(activeFy);
+      if (directEntryKind === 'Opening') {
+        const existingMap = { ...(company.fyOpeningBalances || {}) };
+        const existingFy = { ...(existingMap[fyNorm] || {}) };
+        const storeKey = selectedEntityId || selectedName.trim();
+        existingFy[storeKey] = {
+          amount: amt,
+          balanceType: openSideInput,
+        };
+        existingMap[fyNorm] = existingFy;
+        await saveSettingsDocument(
+          'company',
+          { fyOpeningBalances: existingMap, ownerUid },
+          Boolean(hasCustomSettings)
+        );
+        setOpenBalInput(String(amt));
+        setStatusMsg(`Updated FY Opening Balance to ₹${formatINR(amt)} ${openSideInput} for ${selectedName}.`);
+      } else if (directEntryKind === 'Receipt') {
+        const txId = makeSafeDocId('rec');
+        const txCode = (directEntryDocNo.trim() || `REC-${Date.now().toString().slice(-6)}`).slice(0, 32);
+        const autoNarr =
+          directEntryNote.trim() ||
+          buildAutomaticNarration({
+            txType: 'Income',
+            partyName: selectedName.trim(),
+            amount: amt,
+            txDate: directEntryDate || todayISO(),
+            ledgerAccount: 'Party Freight Receipt',
+            paymentMode: directEntryMode,
+            referenceNo: txCode,
+            linkedInvoiceNo: directEntryAgainstBill.trim() || undefined,
+          });
+        await upsertDocument(
+          'transactions',
+          txId,
+          {
+            id: txId,
+            txCode,
+            txDate: directEntryDate || todayISO(),
+            financialYear: fyNorm,
+            txType: 'Income',
+            ledgerAccount: 'Party Freight Receipt',
+            partyName: selectedName.trim(),
+            amount: amt,
+            narration: autoNarr.slice(0, 300),
+            paymentMode: directEntryMode || 'NEFT',
+            referenceNo: txCode,
+            linkedInvoiceNo: directEntryAgainstBill.trim().slice(0, 40),
+            ownerUid,
+          },
+          true
+        );
+        setStatusMsg(`Saved Direct Payment Receipt ${txCode} (₹${formatINR(amt)}) to ${selectedName} Ledger.`);
+      } else {
+        const invId = makeSafeDocId('inv');
+        const prefix = directEntryKind === 'Credit Note' ? 'CRN' : directEntryKind === 'Debit Note' ? 'DBN' : 'DRC';
+        const invNo = (directEntryDocNo.trim() || `${prefix}-${Date.now().toString().slice(-5)}`).slice(0, 40);
+        const partyObj = parties.find(
+          (p) => (selectedEntityId && p.id === selectedEntityId) || p.name.trim().toLowerCase() === selectedName.trim().toLowerCase()
+        );
+        const docKindVal =
+          directEntryKind === 'Credit Note'
+            ? 'Credit Note'
+            : directEntryKind === 'Debit Note'
+              ? 'Debit Note'
+              : 'Tax Invoice';
+        const autoNarr =
+          directEntryNote.trim() ||
+          `Being ${docKindVal} ${invNo} of Rs.${formatINR(amt)} recorded for ${selectedName.trim()}${directEntryAgainstBill.trim() ? ` against Bill ${directEntryAgainstBill.trim()}` : ''}.`;
+        await upsertDocument(
+          'invoices',
+          invId,
+          {
+            id: invId,
+            invoiceNo: invNo,
+            invoiceDate: directEntryDate || todayISO(),
+            financialYear: fyNorm,
+            docKind: docKindVal,
+            againstInvoiceNo: directEntryAgainstBill.trim().slice(0, 40),
+            finalized: true,
+            narrationText: autoNarr.slice(0, 500),
+            partyName: selectedName.trim().slice(0, 180),
+            partyAddress: (partyObj?.address || '').slice(0, 350),
+            partyGstin: (partyObj?.gstin || '').slice(0, 24),
+            partyStateCode: (partyObj?.stateCode || partyObj?.gstin?.slice(0, 2) || '19').slice(0, 10),
+            partyStateName: (partyObj?.stateName || 'West Bengal').slice(0, 80),
+            partyPan: (partyObj?.pan || '').slice(0, 15),
+            freightCharges: amt,
+            grossBillAmount: amt,
+            grandTotal: amt,
+            paidAmount: 0,
+            status: 'Unpaid',
+            creditDebitReason: (directEntryNote.trim() || docKindVal).slice(0, 300),
+            consignmentRows: [
+              {
+                cnNo: directEntryAgainstBill.trim() || invNo,
+                cnDate: directEntryDate || todayISO(),
+                fromCity: '-',
+                toCity: '-',
+                truckNo: '-',
+                particulars: directEntryNote.trim() || `${docKindVal} Direct Entry`,
+                weight: 0,
+                rate: amt,
+                totalFreight: amt,
+              },
+            ],
+            ownerUid,
+          },
+          true
+        );
+        setStatusMsg(`Saved ${docKindVal} ${invNo} (₹${formatINR(amt)}) to ${selectedName} Ledger.`);
+      }
+      setDirectEntryDocNo('');
+      setDirectEntryAgainstBill('');
+      setDirectEntryAmount('');
+      setDirectEntryNote('');
+      setShowDirectEntry(false);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Failed to save Direct Ledger Entry.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const ledgerColumns = useMemo<
     Array<TableColumn<NonNullable<typeof statement>['rows'][number]>>
   >(
@@ -518,6 +719,17 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
         align: 'right',
         cellClassName: 'font-mono-num text-xs font-bold text-emerald-700 whitespace-nowrap',
         render: (r) => (r.credit > 0 ? formatINR(r.credit) : '-'),
+      },
+      {
+        key: 'balance',
+        header: 'Balance',
+        align: 'right',
+        cellClassName: 'font-mono-num text-xs font-extrabold whitespace-nowrap',
+        render: (r) => (
+          <span className={r.runningSide === 'Dr' ? 'text-amber-800' : 'text-emerald-800'}>
+            ₹{formatINR(r.runningBalance)} {r.runningSide}
+          </span>
+        ),
       },
       ...(onRectifyVoucher
         ? [
@@ -825,6 +1037,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                     const res = await sharePdfDirect({
                       pdf,
                       channel: 'whatsapp',
+                      phone: matchedContact.phone,
                       partyName: statement.accountName,
                       docNo: `${statement.role.toUpperCase()}-${statement.fy}`,
                       docLabel: 'Tally Ledger Statement',
@@ -834,9 +1047,53 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-green-600 hover:bg-green-700 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  <Share2 className="w-3.5 h-3.5" />
-                  Share
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  WhatsApp
                 </button>
+                <button
+                  type="button"
+                  disabled={!statement}
+                  onClick={async () => {
+                    const pdf = await generateStatementPdf();
+                    if (!pdf || !statement) return;
+                    const res = await sharePdfDirect({
+                      pdf,
+                      channel: 'email',
+                      email: matchedContact.email,
+                      partyName: statement.accountName,
+                      docNo: `${statement.role.toUpperCase()}-${statement.fy}`,
+                      docLabel: 'Tally Ledger Statement',
+                      company,
+                    });
+                    setStatusMsg(res.message);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-sky-600 hover:bg-sky-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  Email
+                </button>
+                {activeRole === 'party' && statement && statement.closingBalance > 0 && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleZeroWriteOff()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                    title="Post Round-off / Rebate / Shortage Adjustment Voucher to bring Closing Balance to ₹0.00"
+                  >
+                    <Scale className="w-3.5 h-3.5" />
+                    Zero Adj / Write-Off
+                  </button>
+                )}
+                {activeRole === 'party' && selectedName.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDirectEntry((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    + Direct Entry
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={!statement}
@@ -932,6 +1189,128 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                 )}
               </div>
             </div>
+
+            {activeRole === 'party' && showDirectEntry && selectedName.trim() && (
+              <form
+                onSubmit={(e) => void handleSaveDirectPartyEntry(e)}
+                className="p-3 bg-indigo-50/90 border-b border-indigo-200 grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs items-end"
+              >
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">Entry Type</label>
+                  <select
+                    value={directEntryKind}
+                    onChange={(e) =>
+                      setDirectEntryKind(
+                        e.target.value as 'Opening' | 'Bill' | 'Credit Note' | 'Debit Note' | 'Receipt'
+                      )
+                    }
+                    className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-semibold"
+                  >
+                    <option value="Receipt">Payment Receipt</option>
+                    <option value="Bill">Direct Bill (Sales)</option>
+                    <option value="Credit Note">Credit Note</option>
+                    <option value="Debit Note">Debit Note</option>
+                    <option value="Opening">Opening Balance</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">Date</label>
+                  <input
+                    type="date"
+                    value={directEntryDate}
+                    onChange={(e) => setDirectEntryDate(e.target.value)}
+                    disabled={directEntryKind === 'Opening'}
+                    className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">Voucher / Bill No</label>
+                  <input
+                    type="text"
+                    value={directEntryDocNo}
+                    onChange={(e) => setDirectEntryDocNo(e.target.value.toUpperCase())}
+                    placeholder={directEntryKind === 'Opening' ? 'Auto' : 'Auto / Bill No'}
+                    disabled={directEntryKind === 'Opening'}
+                    className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-mono-num uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">Ref Bill / CN</label>
+                  <input
+                    type="text"
+                    value={directEntryAgainstBill}
+                    onChange={(e) => setDirectEntryAgainstBill(e.target.value.toUpperCase())}
+                    placeholder="Optional Ref Bill"
+                    disabled={directEntryKind === 'Opening'}
+                    className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-mono-num uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">Amount (₹) *</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    required
+                    value={directEntryAmount}
+                    onChange={(e) => setDirectEntryAmount(e.target.value)}
+                    placeholder="0.00"
+                    className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-mono-num font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-900 mb-0.5">
+                    {directEntryKind === 'Receipt' ? 'Mode' : 'Reason / Narration'}
+                  </label>
+                  {directEntryKind === 'Receipt' ? (
+                    <select
+                      value={directEntryMode}
+                      onChange={(e) => setDirectEntryMode(e.target.value)}
+                      className="w-full px-2 py-1 rounded border border-indigo-300 bg-white font-semibold"
+                    >
+                      <option value="NEFT">NEFT</option>
+                      <option value="RTGS">RTGS</option>
+                      <option value="UPI">UPI</option>
+                      <option value="Cheque">Cheque</option>
+                      <option value="Cash">Cash</option>
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={directEntryNote}
+                      onChange={(e) => setDirectEntryNote(e.target.value)}
+                      placeholder="Narration / Remark"
+                      className="w-full px-2 py-1 rounded border border-indigo-300 bg-white"
+                    />
+                  )}
+                </div>
+                <div className="col-span-2 sm:col-span-6 flex items-center justify-between gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={directEntryNote}
+                    onChange={(e) => setDirectEntryNote(e.target.value)}
+                    placeholder="Optional narration (leave blank for automatic Tally narration)..."
+                    className="flex-1 px-2.5 py-1 rounded border border-indigo-200 bg-white text-[11px]"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowDirectEntry(false)}
+                      className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={saving}
+                      className="px-3 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      {saving ? 'Saving...' : 'Save Direct Entry'}
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {statusMsg && (
               <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-900 text-xs font-semibold">

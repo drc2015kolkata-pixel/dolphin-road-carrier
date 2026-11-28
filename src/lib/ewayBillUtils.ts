@@ -161,11 +161,16 @@ export function parseQrOrEwbPayload(rawInput: string): ParsedQrPayload {
     };
   }
 
+  const cleanToken = raw.trim();
+  const isBarcodeToken = /^[A-Za-z0-9][A-Za-z0-9\-\/]{1,31}$/.test(cleanToken) && !vehMatch;
   return {
     kind: 'generic',
     raw,
+    docNo: isBarcodeToken ? cleanToken : undefined,
     vehicleNo: vehMatch ? vehMatch[1].replace(/\s+/g, '').toUpperCase() : undefined,
-    summary: `Scanned QR: ${raw.slice(0, 90)}`,
+    summary: isBarcodeToken
+      ? `Barcode / CN: ${cleanToken}`
+      : `Scanned QR: ${raw.slice(0, 90)}`,
   };
 }
 

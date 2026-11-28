@@ -107,12 +107,21 @@ export interface Party {
   secondOwnerName?: string;
   deedNo?: string;
   deedDate?: string;
+  additionalOwners?: OwnerPartnerRow[];
   openingBalance: number;
   currentBalance: number;
   balanceType: 'Dr' | 'Cr';
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface OwnerPartnerRow {
+  ownerName: string;
+  deedNo?: string;
+  deedDate?: string;
+  pan?: string;
+  phone?: string;
 }
 
 export interface Vehicle {
@@ -202,6 +211,7 @@ export interface PayInstallmentRow {
   date: string;
   refNo: string;
   amount: number;
+  bankMode?: string;
 }
 
 export interface BankApiConfig {
@@ -741,7 +751,10 @@ export interface StaffCommissionEntry {
   amount: number;
   paymentMode?: string;
   advanceDate?: string;
+  advanceAmount?: number;
   monthlyPaidDate?: string;
+  monthlyPaidAmount?: number;
+  payCategory?: 'Commission' | 'Salary' | string;
   settledZeroFlag?: boolean;
   remarks?: string;
   multiAdvances?: StaffMultiAdvanceLog[];

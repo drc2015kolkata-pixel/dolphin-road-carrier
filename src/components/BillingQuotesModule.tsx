@@ -6633,8 +6633,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               prev ? `${prev} | EWB: ${parsed.ewbNo}` : `EWB: ${parsed.ewbNo}`
             );
           }
-          if (parsed.cnNo) {
-            setScanMsg(`QR Decoded CN ${parsed.cnNo}${parsed.ewbNo ? ` / EWB ${parsed.ewbNo}` : ''}.`);
+          if (parsed.docNo) {
+            setScanMsg(`QR Decoded CN ${parsed.docNo}${parsed.ewbNo ? ` / EWB ${parsed.ewbNo}` : ''}.`);
           }
         }}
       />

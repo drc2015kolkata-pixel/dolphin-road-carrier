@@ -11,7 +11,14 @@ import {
   TransactionRecord,
   Vehicle,
 } from '../types/erp';
-import { getDynamicFinancialYear, normalizeFyLabel, roundPaise, todayISO } from './formatters';
+import {
+  formatDateDDMMYYYY,
+  formatINR,
+  getDynamicFinancialYear,
+  normalizeFyLabel,
+  roundPaise,
+  todayISO,
+} from './formatters';
 
 export type LedgerRoleType = 'party' | 'broker' | 'owner' | 'driver' | 'vehicle' | 'staff';
 
@@ -311,7 +318,11 @@ export function computeTallyRoleLedger(params: {
           id: `inv_${inv.id}`,
           date: inv.invoiceDate || todayISO(),
           particulars: `Freight & GST Credit Note${inv.againstInvoiceNo ? ` (Ref: ${inv.againstInvoiceNo})` : ''}`,
-          narration: inv.narrationText || inv.creditDebitReason || inv.remarks || `Credit Note ${inv.invoiceNo}`,
+          narration:
+            inv.narrationText ||
+            inv.creditDebitReason ||
+            inv.remarks ||
+            `Being Credit Note ${inv.invoiceNo} of Rs.${formatINR(grand)} issued to ${accountName}${inv.againstInvoiceNo ? ` against Bill ${inv.againstInvoiceNo}` : ''}.`,
           voucherType: 'Credit Note',
           voucherNo: inv.invoiceNo,
           debit: 0,
@@ -326,7 +337,13 @@ export function computeTallyRoleLedger(params: {
             kind === 'Debit Note'
               ? `Supplementary Debit Note${inv.againstInvoiceNo ? ` (Ref: ${inv.againstInvoiceNo})` : ''}`
               : `Freight Sales Bill (${inv.consignmentRows?.length || 0} CN)`,
-          narration: inv.narrationText || inv.creditDebitReason || inv.remarks || `Bill ${inv.invoiceNo}`,
+          narration:
+            inv.narrationText ||
+            inv.creditDebitReason ||
+            inv.remarks ||
+            (kind === 'Debit Note'
+              ? `Being Debit Note ${inv.invoiceNo} of Rs.${formatINR(grand)} debited to ${accountName}${inv.againstInvoiceNo ? ` against Bill ${inv.againstInvoiceNo}` : ''}.`
+              : `Being freight Sales Bill ${inv.invoiceNo} of Rs.${formatINR(grand)} raised to ${accountName} (${inv.consignmentRows?.length || 0} CN) dated ${formatDateDDMMYYYY(inv.invoiceDate || todayISO())}.`),
           voucherType: vType,
           voucherNo: inv.invoiceNo,
           debit: grand,
@@ -343,15 +360,16 @@ export function computeTallyRoleLedger(params: {
           (br) => br.matchedInvoiceNo === inv.invoiceNo && br.appliedToInvoice
         );
         if (!coveredByBr) {
+          const recAmt = paidAmt > 0 ? paidAmt : advAmt;
           rawItems.push({
             id: `inv_pay_${inv.id}`,
             date: inv.invoiceDate || todayISO(),
             particulars: `${inv.fullPaymentMode || inv.advanceMode || 'NEFT'} Bill Receipt (${inv.invoiceNo})`,
-            narration: `Receipt recorded on ${inv.invoiceNo}`,
+            narration: `Being ${inv.fullPaymentMode || inv.advanceMode || 'NEFT'} receipt of Rs.${formatINR(recAmt)} recorded against Bill ${inv.invoiceNo}.`,
             voucherType: 'Receipt',
             voucherNo: `REC-${inv.invoiceNo}`,
             debit: 0,
-            credit: paidAmt > 0 ? paidAmt : advAmt,
+            credit: recAmt,
           });
           totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + paidAmt);
         }
@@ -372,7 +390,10 @@ export function computeTallyRoleLedger(params: {
           id: `br_${br.id}`,
           date: br.receiptDate || todayISO(),
           particulars: `Bank Receipt (${br.bankAccountName || 'Bank'}) · ${br.paymentMode || 'NEFT'}`,
-          narration: br.narration || br.description || `Ref: ${br.utrNo || br.referenceNo || '-'}`,
+          narration:
+            br.narration ||
+            br.description ||
+            `Being ${br.paymentMode || 'NEFT'} receipt of Rs.${formatINR(cr)} from ${accountName} (Ref: ${br.utrNo || br.referenceNo || '-'}) in ${br.bankAccountName || 'Bank'}.`,
           voucherType: 'Receipt',
           voucherNo: br.utrNo || br.referenceNo || `BR-${br.id.slice(-5)}`,
           debit: 0,
@@ -385,7 +406,7 @@ export function computeTallyRoleLedger(params: {
           id: `br_tds_${br.id}`,
           date: br.receiptDate || todayISO(),
           particulars: `TDS u/s 194C Deducted (${br.tdsRatePct || 0}%)`,
-          narration: `TDS credit on ${br.matchedInvoiceNo || br.referenceNo || br.partyName}`,
+          narration: `Being Sec 194C TDS of Rs.${formatINR(tds)} deducted on ${br.matchedInvoiceNo || br.referenceNo || br.partyName}.`,
           voucherType: 'Journal',
           voucherNo: `TDS-${br.referenceNo || br.id.slice(-5)}`,
           debit: 0,
@@ -406,7 +427,11 @@ export function computeTallyRoleLedger(params: {
         id: `tx_${tx.id}`,
         date: tx.txDate || todayISO(),
         particulars: `${tx.ledgerAccount || tx.txType} (${tx.paymentMode || 'Cash'})`,
-        narration: tx.narration || tx.referenceNo || tx.txCode,
+        narration:
+          tx.narration ||
+          (isReceipt
+            ? `Being amount Rs.${formatINR(amt)} received from ${accountName} via ${tx.paymentMode || 'Cash'}${tx.referenceNo ? ` (Ref: ${tx.referenceNo})` : ''}.`
+            : `Being payment Rs.${formatINR(amt)} paid to ${accountName} via ${tx.paymentMode || 'Cash'}${tx.referenceNo ? ` (Ref: ${tx.referenceNo})` : ''}.`),
         voucherType: isReceipt ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isReceipt ? 0 : amt,
@@ -419,7 +444,7 @@ export function computeTallyRoleLedger(params: {
           id: `tx_tds_${tx.id}`,
           date: tx.txDate || todayISO(),
           particulars: 'TDS Deduction Journal',
-          narration: `TDS on ${tx.txCode}`,
+          narration: `Being TDS Rs.${formatINR(tds)} accounted on ${tx.txCode}.`,
           voucherType: 'Journal',
           voucherNo: `TDS-${tx.txCode}`,
           debit: isReceipt ? 0 : tds,
@@ -475,7 +500,7 @@ export function computeTallyRoleLedger(params: {
         id: `lh_hire_${lh.id}`,
         date: lh.cnDate || todayISO(),
         particulars: `Lorry Hire Payable · ${lh.truckNo} (${lh.fromCity || ''} → ${lh.toCity || ''})`,
-        narration: `CN ${lh.cnNo}${lh.ownerName ? ` · Owner: ${lh.ownerName}` : ''}${lh.brokerName ? ` · Broker: ${lh.brokerName}` : ''}`,
+        narration: `Being lorry hire payable Rs.${formatINR(hireBase)} for CN ${lh.cnNo} (${lh.truckNo})${lh.ownerName ? ` · Owner: ${lh.ownerName}` : ''}${lh.brokerName ? ` · Broker: ${lh.brokerName}` : ''}.`,
         voucherType: 'Journal',
         voucherNo: lh.receiptChallanNo || `LH-${lh.cnNo}`,
         debit: 0,
@@ -488,7 +513,7 @@ export function computeTallyRoleLedger(params: {
           id: `lh_ded_${lh.id}`,
           date: lh.unloadingDate || lh.cnDate || todayISO(),
           particulars: `Shortage / Damage Recovery (${lh.cnNo})`,
-          narration: `Shortage ₹${lh.shortageCharge || 0}, Damage ₹${lh.damageCharge || 0}`,
+          narration: `Being shortage/damage deduction of Rs.${formatINR(deductions)} recovered on CN ${lh.cnNo}.`,
           voucherType: 'Debit Note',
           voucherNo: `SHD-${lh.cnNo}`,
           debit: deductions,
@@ -501,7 +526,7 @@ export function computeTallyRoleLedger(params: {
           id: `lh_tds_${lh.id}`,
           date: lh.cnDate || todayISO(),
           particulars: `TDS Deducted (${lh.tdsRatePct || 0}%)`,
-          narration: `TDS against Lorry Hire ${lh.cnNo}`,
+          narration: `Being TDS Rs.${formatINR(tds)} deducted against Lorry Hire ${lh.cnNo}.`,
           voucherType: 'Journal',
           voucherNo: `TDS-${lh.cnNo}`,
           debit: tds,
@@ -520,7 +545,7 @@ export function computeTallyRoleLedger(params: {
             id: `lh_adv_${lh.id}_${idx}`,
             date: adv.advanceDate || lh.cnDate || todayISO(),
             particulars: `Lorry Advance Paid (${adv.mode || 'Bank'}) · ${lh.truckNo}`,
-            narration: `${adv.payeeType || 'Payee'}: ${adv.accountName || accountName}${adv.refNo ? ` · Ref: ${adv.refNo}` : ''}`,
+            narration: `Being advance Rs.${formatINR(amt)} paid to ${adv.accountName || accountName} via ${adv.mode || 'Bank'} against CN ${lh.cnNo}${adv.refNo ? ` (Ref: ${adv.refNo})` : ''}.`,
             voucherType: 'Payment',
             voucherNo: adv.refNo || `ADV-${lh.cnNo}-${idx + 1}`,
             debit: amt,
@@ -537,7 +562,7 @@ export function computeTallyRoleLedger(params: {
             id: `lh_adv_flat_${lh.id}`,
             date: lh.advExDate || lh.cnDate || todayISO(),
             particulars: `Lorry Advance Paid · ${lh.truckNo}`,
-            narration: `Advance paid against CN ${lh.cnNo}`,
+            narration: `Being lorry advance Rs.${formatINR(advTotal)} paid against CN ${lh.cnNo}.`,
             voucherType: 'Payment',
             voucherNo: `ADV-${lh.cnNo}`,
             debit: advTotal,
@@ -553,11 +578,12 @@ export function computeTallyRoleLedger(params: {
         installments.forEach((inst, idx) => {
           const amt = roundPaise(Number(inst.amount || 0));
           if (amt <= 0) return;
+          const modeLabel = inst.bankMode || lh.paymentMode || 'NEFT';
           rawItems.push({
             id: `lh_inst_${lh.id}_${idx}`,
             date: inst.date || lh.balancePaidDate || lh.cnDate || todayISO(),
-            particulars: `Balance Hire Paid (${lh.paymentMode || 'NEFT'})`,
-            narration: `Installment #${inst.slot || idx + 1} · Ref: ${inst.refNo || '-'} (${lh.cnNo})`,
+            particulars: `Balance Hire Paid (${modeLabel})`,
+            narration: `Being ${modeLabel} installment #${inst.slot || idx + 1} of Rs.${formatINR(amt)} paid against CN ${lh.cnNo}${inst.refNo ? ` (Ref: ${inst.refNo})` : ''}.`,
             voucherType: 'Payment',
             voucherNo: inst.refNo || `BAL-${lh.cnNo}-${idx + 1}`,
             debit: amt,
@@ -572,7 +598,7 @@ export function computeTallyRoleLedger(params: {
             id: `lh_bal_${lh.id}`,
             date: lh.balancePaidDate || lh.podReceiveDate || lh.cnDate || todayISO(),
             particulars: `Final Balance Settled (${lh.paymentMode || 'NEFT'})`,
-            narration: `POD Settled for CN ${lh.cnNo}${lh.paymentRef ? ` · Ref: ${lh.paymentRef}` : ''}`,
+            narration: `Being POD balance Rs.${formatINR(finalBalAmt)} settled for CN ${lh.cnNo}${lh.paymentRef ? ` (Ref: ${lh.paymentRef})` : ''}.`,
             voucherType: 'Payment',
             voucherNo: lh.paymentRef || `FIN-${lh.cnNo}`,
             debit: finalBalAmt,
@@ -592,7 +618,9 @@ export function computeTallyRoleLedger(params: {
         id: `tx_rel_${tx.id}`,
         date: tx.txDate || todayISO(),
         particulars: `${tx.ledgerAccount || tx.txType} (${tx.paymentMode})`,
-        narration: tx.narration || tx.referenceNo || tx.txCode,
+        narration:
+          tx.narration ||
+          `Being ${isReceipt ? 'receipt' : 'payment'} Rs.${formatINR(amt)} for ${accountName} via ${tx.paymentMode}${tx.referenceNo ? ` (Ref: ${tx.referenceNo})` : ''}.`,
         voucherType: isReceipt ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isReceipt ? 0 : amt,
@@ -621,7 +649,7 @@ export function computeTallyRoleLedger(params: {
             id: `drv_adv_${cn.id}_${idx}`,
             date: adv.advanceDate || cn.cnDate || todayISO(),
             particulars: `Driver Trip Kharcha / Advance (${cn.truckNo})`,
-            narration: `CN ${cn.cnNo} (${cn.fromCity} → ${cn.toCity}) · ${adv.mode || 'Cash'}`,
+            narration: `Being driver advance Rs.${formatINR(amt)} paid via ${adv.mode || 'Cash'} for CN ${cn.cnNo} (${cn.fromCity} → ${cn.toCity}).`,
             voucherType: 'Payment',
             voucherNo: adv.refNo || `DRV-${cn.cnNo}`,
             debit: amt,
@@ -634,7 +662,7 @@ export function computeTallyRoleLedger(params: {
           id: `drv_trip_${cn.id}`,
           date: cn.cnDate || todayISO(),
           particulars: `Trip Assignment · ${cn.truckNo} (${cn.fromCity} → ${cn.toCity})`,
-          narration: `CN ${cn.cnNo} · Consignor: ${cn.consignorName}`,
+          narration: `Being trip CN ${cn.cnNo} assigned on ${cn.truckNo} for ${cn.consignorName}.`,
           voucherType: 'Journal',
           voucherNo: cn.cnNo,
           debit: 0,
@@ -653,7 +681,9 @@ export function computeTallyRoleLedger(params: {
         id: `drv_tx_${tx.id}`,
         date: tx.txDate || todayISO(),
         particulars: `${tx.ledgerAccount} (${tx.paymentMode})`,
-        narration: tx.narration || tx.referenceNo || tx.txCode,
+        narration:
+          tx.narration ||
+          `Being driver ${isIncome ? 'recovery' : 'kharcha/advance'} Rs.${formatINR(amt)} via ${tx.paymentMode}.`,
         voucherType: isIncome ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isIncome ? 0 : amt,
@@ -670,31 +700,71 @@ export function computeTallyRoleLedger(params: {
       if (sc.challanNo) challanTrips.add(sc.challanNo);
       const amt = roundPaise(Number(sc.amount || 0));
       const misc = roundPaise(Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0));
+      const advExtra = roundPaise(Number(sc.advanceAmount || 0));
+      const monthlyPaidExtra = roundPaise(Number(sc.monthlyPaidAmount || 0));
+      const payCat = sc.payCategory === 'Salary' ? 'Salary' : 'Commission';
+
       if (sc.entryType === 'Commission') {
         const commCredit = roundPaise(amt + misc);
-        rawItems.push({
-          id: `sc_${sc.id}`,
-          date: sc.entryDate || todayISO(),
-          particulars: `Booking Commission Earned (${sc.wheelType || 'Truck'}) · ${sc.truckNo || ''}`,
-          narration: `Challan ${sc.challanNo || '-'} (${sc.remarks || 'Commission'})`,
-          voucherType: 'Journal',
-          voucherNo: sc.challanNo || `COM-${sc.id.slice(-5)}`,
-          debit: 0,
-          credit: commCredit,
-        });
-        totalGrossAmount = roundPaise(totalGrossAmount + commCredit);
+        if (commCredit > 0) {
+          rawItems.push({
+            id: `sc_${sc.id}`,
+            date: sc.entryDate || todayISO(),
+            particulars: `Booking ${payCat} Earned (${sc.wheelType || 'Truck'}) · ${sc.truckNo || ''}`,
+            narration: `Being ${payCat.toLowerCase()} Rs.${formatINR(commCredit)} earned on Challan ${sc.challanNo || '-'} (${sc.truckNo || 'Truck'})${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
+            voucherType: 'Journal',
+            voucherNo: sc.challanNo || `COM-${sc.id.slice(-5)}`,
+            debit: 0,
+            credit: commCredit,
+          });
+          totalGrossAmount = roundPaise(totalGrossAmount + commCredit);
+        }
+        if (advExtra > 0) {
+          rawItems.push({
+            id: `sc_adv_${sc.id}`,
+            date: sc.advanceDate || sc.entryDate || todayISO(),
+            particulars: `Staff Advance Paid (${sc.paymentMode || 'Cash'})`,
+            narration: `Being staff advance Rs.${formatINR(advExtra)} paid to ${sc.staffName} against Challan ${sc.challanNo || '-'}.`,
+            voucherType: 'Payment',
+            voucherNo: sc.challanNo ? `ADV-${sc.challanNo}` : `SADV-${sc.id.slice(-5)}`,
+            debit: advExtra,
+            credit: 0,
+          });
+          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + advExtra);
+        }
+        if (monthlyPaidExtra > 0) {
+          rawItems.push({
+            id: `sc_mpay_${sc.id}`,
+            date: sc.monthlyPaidDate || sc.entryDate || todayISO(),
+            particulars: `Monthly ${payCat} Settled (${sc.paymentMode || 'Bank'})`,
+            narration: `Being monthly ${payCat.toLowerCase()} Rs.${formatINR(monthlyPaidExtra)} settled to ${sc.staffName}${sc.challanNo ? ` (Ref: ${sc.challanNo})` : ''}.`,
+            voucherType: 'Payment',
+            voucherNo: sc.challanNo ? `PAY-${sc.challanNo}` : `SPAY-${sc.id.slice(-5)}`,
+            debit: monthlyPaidExtra,
+            credit: 0,
+          });
+          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + monthlyPaidExtra);
+        }
       } else {
-        rawItems.push({
-          id: `sc_${sc.id}`,
-          date: sc.entryDate || todayISO(),
-          particulars: `${sc.entryType} (${sc.paymentMode || 'Cash'})`,
-          narration: `Challan ${sc.challanNo || '-'} ${sc.remarks || ''}`.trim(),
-          voucherType: 'Payment',
-          voucherNo: sc.challanNo || `STF-${sc.id.slice(-5)}`,
-          debit: amt,
-          credit: 0,
-        });
-        totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
+        const effAmt =
+          amt > 0
+            ? amt
+            : sc.entryType === 'Advance Taken'
+              ? advExtra
+              : monthlyPaidExtra;
+        if (effAmt > 0) {
+          rawItems.push({
+            id: `sc_${sc.id}`,
+            date: sc.entryType === 'Advance Taken' ? sc.advanceDate || sc.entryDate || todayISO() : sc.monthlyPaidDate || sc.entryDate || todayISO(),
+            particulars: `${sc.entryType} (${payCat} · ${sc.paymentMode || 'Cash'})`,
+            narration: `Being ${sc.entryType.toLowerCase()} (${payCat}) Rs.${formatINR(effAmt)} for ${sc.staffName}${sc.challanNo ? ` against Challan ${sc.challanNo}` : ''}${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
+            voucherType: 'Payment',
+            voucherNo: sc.challanNo || `STF-${sc.id.slice(-5)}`,
+            debit: effAmt,
+            credit: 0,
+          });
+          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + effAmt);
+        }
       }
     });
     tripCount = Math.max(
@@ -711,7 +781,9 @@ export function computeTallyRoleLedger(params: {
         id: `stf_tx_${tx.id}`,
         date: tx.txDate || todayISO(),
         particulars: `${tx.ledgerAccount} (${tx.paymentMode})`,
-        narration: tx.narration || tx.txCode,
+        narration:
+          tx.narration ||
+          `Being staff ${isReceipt ? 'recovery' : 'payment'} Rs.${formatINR(amt)} via ${tx.paymentMode}.`,
         voucherType: isReceipt ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isReceipt ? 0 : amt,
@@ -984,16 +1056,28 @@ export function computeStaffMonthlySummary(
     }
     const amt = roundPaise(Number(sc.amount || 0));
     const misc = roundPaise(Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0));
+    const advExtra = roundPaise(Number(sc.advanceAmount || 0));
+    const monthlyPaidExtra = roundPaise(Number(sc.monthlyPaidAmount || 0));
     if (sc.entryType === 'Commission') {
       const addAmt = roundPaise(amt + misc);
       bucket.commission = roundPaise(bucket.commission + addAmt);
       yearlyCommission = roundPaise(yearlyCommission + addAmt);
+      if (advExtra > 0) {
+        bucket.advance = roundPaise(bucket.advance + advExtra);
+        yearlyAdvance = roundPaise(yearlyAdvance + advExtra);
+      }
+      if (monthlyPaidExtra > 0) {
+        bucket.paid = roundPaise(bucket.paid + monthlyPaidExtra);
+        yearlyPaid = roundPaise(yearlyPaid + monthlyPaidExtra);
+      }
     } else if (sc.entryType === 'Advance Taken') {
-      bucket.advance = roundPaise(bucket.advance + amt);
-      yearlyAdvance = roundPaise(yearlyAdvance + amt);
+      const effAdv = amt > 0 ? amt : advExtra;
+      bucket.advance = roundPaise(bucket.advance + effAdv);
+      yearlyAdvance = roundPaise(yearlyAdvance + effAdv);
     } else {
-      bucket.paid = roundPaise(bucket.paid + amt);
-      yearlyPaid = roundPaise(yearlyPaid + amt);
+      const effPaid = amt > 0 ? amt : monthlyPaidExtra;
+      bucket.paid = roundPaise(bucket.paid + effPaid);
+      yearlyPaid = roundPaise(yearlyPaid + effPaid);
     }
     map.set(monthKey, bucket);
   });
@@ -1076,22 +1160,52 @@ export function computeStaffDualLedgers(params: {
   let totalPaidSettled = 0;
 
   staffCommissions
-    .filter((sc) => matchesEntityName(sc.staffName, staffName) && sc.entryType !== 'Commission')
+    .filter((sc) => matchesEntityName(sc.staffName, staffName))
     .forEach((sc) => {
-      const dt = sc.entryDate || todayISO();
       const amt = roundPaise(Number(sc.amount || 0));
-      if (amt <= 0) return;
-      const isAdvance = sc.entryType === 'Advance Taken';
-      advRaw.push({
-        id: sc.id,
-        date: dt,
-        particulars: isAdvance ? `Advance Given (${sc.paymentMode || 'Cash'})` : `Salary / Advance Settled (${sc.paymentMode || 'Bank'})`,
-        narration: `${sc.challanNo ? `Ref ${sc.challanNo} · ` : ''}${sc.remarks || sc.entryType}`.trim(),
-        voucherType: isAdvance ? 'Payment' : 'Receipt',
-        voucherNo: sc.challanNo || `STF-${sc.id.slice(-5)}`,
-        debit: isAdvance ? amt : 0,
-        credit: isAdvance ? 0 : amt,
-      });
+      const advExtra = roundPaise(Number(sc.advanceAmount || 0));
+      const monthlyPaidExtra = roundPaise(Number(sc.monthlyPaidAmount || 0));
+      const isSalary = sc.payCategory === 'Salary';
+      if (sc.entryType === 'Commission') {
+        if (advExtra > 0) {
+          advRaw.push({
+            id: `${sc.id}_adv`,
+            date: sc.advanceDate || sc.entryDate || todayISO(),
+            particulars: `Advance Given (${sc.paymentMode || 'Cash'})`,
+            narration: `${sc.challanNo ? `Ref ${sc.challanNo} · ` : ''}${sc.remarks || 'Staff Advance'}`.trim(),
+            voucherType: 'Payment',
+            voucherNo: sc.challanNo ? `ADV-${sc.challanNo}` : `SADV-${sc.id.slice(-5)}`,
+            debit: advExtra,
+            credit: 0,
+          });
+        }
+        if (monthlyPaidExtra > 0 && isSalary) {
+          advRaw.push({
+            id: `${sc.id}_sal`,
+            date: sc.monthlyPaidDate || sc.entryDate || todayISO(),
+            particulars: `Monthly Salary Settled (${sc.paymentMode || 'Bank'})`,
+            narration: `${sc.challanNo ? `Ref ${sc.challanNo} · ` : ''}${sc.remarks || 'Salary Paid'}`.trim(),
+            voucherType: 'Receipt',
+            voucherNo: sc.challanNo ? `SAL-${sc.challanNo}` : `SAL-${sc.id.slice(-5)}`,
+            debit: 0,
+            credit: monthlyPaidExtra,
+          });
+        }
+      } else {
+        const isAdvance = sc.entryType === 'Advance Taken';
+        const effAmt = amt > 0 ? amt : isAdvance ? advExtra : monthlyPaidExtra;
+        if (effAmt <= 0) return;
+        advRaw.push({
+          id: sc.id,
+          date: isAdvance ? sc.advanceDate || sc.entryDate || todayISO() : sc.monthlyPaidDate || sc.entryDate || todayISO(),
+          particulars: isAdvance ? `Advance Given (${sc.paymentMode || 'Cash'})` : `${isSalary ? 'Salary' : 'Commission'} / Advance Settled (${sc.paymentMode || 'Bank'})`,
+          narration: `${sc.challanNo ? `Ref ${sc.challanNo} · ` : ''}${sc.remarks || sc.entryType}`.trim(),
+          voucherType: isAdvance ? 'Payment' : 'Receipt',
+          voucherNo: sc.challanNo || `STF-${sc.id.slice(-5)}`,
+          debit: isAdvance ? effAmt : 0,
+          credit: isAdvance ? 0 : effAmt,
+        });
+      }
     });
 
   transactions.forEach((tx) => {
@@ -1181,7 +1295,12 @@ export function computeStaffDualLedgers(params: {
         sc.entryType === 'Commission'
           ? roundPaise(Number(sc.amount || 0) + Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0))
           : 0;
-      const paidSettled = sc.entryType === 'Paid' ? roundPaise(Number(sc.amount || 0)) : 0;
+      const paidSettled =
+        sc.entryType === 'Paid'
+          ? roundPaise(Number(sc.amount || 0) > 0 ? Number(sc.amount || 0) : Number(sc.monthlyPaidAmount || 0))
+          : sc.payCategory !== 'Salary'
+            ? roundPaise(Number(sc.monthlyPaidAmount || 0))
+            : 0;
       runningCommBal = roundPaise(runningCommBal + earned - paidSettled);
       return {
         id: sc.id,
@@ -1192,7 +1311,7 @@ export function computeStaffDualLedgers(params: {
         earned,
         paidSettled,
         balanceDue: runningCommBal,
-        remarks: sc.remarks || sc.entryType,
+        remarks: sc.remarks || sc.payCategory || sc.entryType,
       };
     });
 
@@ -1210,9 +1329,12 @@ export function computeStaffDualLedgers(params: {
       if (d < sIso || d > eIso) return;
       if (sc.entryType === 'Commission') {
         earned = roundPaise(earned + Number(sc.amount || 0) + Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0));
+        if (sc.payCategory !== 'Salary' && Number(sc.monthlyPaidAmount || 0) > 0) {
+          paid = roundPaise(paid + Number(sc.monthlyPaidAmount || 0));
+        }
         if (sc.challanNo) trips.add(sc.challanNo);
       } else if (sc.entryType === 'Paid') {
-        paid = roundPaise(paid + Number(sc.amount || 0));
+        paid = roundPaise(paid + (Number(sc.amount || 0) > 0 ? Number(sc.amount || 0) : Number(sc.monthlyPaidAmount || 0)));
       }
     });
     return { earned, paid, balanceDue: roundPaise(earned - paid), trips: trips.size };

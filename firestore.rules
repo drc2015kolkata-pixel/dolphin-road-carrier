@@ -97,7 +97,7 @@ service cloud.firestore {
           'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
           'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
           'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
-          'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate',
+          'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners',
           'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
@@ -127,6 +127,7 @@ service cloud.firestore {
         isValidOptStr(data, 'secondOwnerName', 180) &&
         isValidOptStr(data, 'deedNo', 60) &&
         isValidOptStr(data, 'deedDate', 20) &&
+        isValidOptList(data, 'additionalOwners', 20) &&
         (data.openingBalance is int || data.openingBalance is float) &&
         (data.currentBalance is int || data.currentBalance is float) &&
         data.balanceType in ['Dr', 'Cr'] &&
@@ -527,7 +528,7 @@ service cloud.firestore {
         isValidOptStr(data, 'receiptChallanDate', 20) &&
         (data.balancePayable is int || data.balancePayable is float) &&
         isValidOptNum(data, 'balancePaidAmt') &&
-        isValidOptList(data, 'payInstallments', 12) &&
+        isValidOptList(data, 'payInstallments', 100) &&
         isValidOptNum(data, 'paymentDueAmt') &&
         isValidOptStr(data, 'advExDate', 20) &&
         isValidOptNum(data, 'payTdsAmt') &&
@@ -627,7 +628,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'id', 'entryDate', 'financialYear', 'division', 'staffName', 'staffBankAccount', 'staffUpiId', 'challanNo', 'truckNo',
           'wheelType', 'entryType', 'commissionRate', 'challanAmt', 'travellingAmt', 'miscAmt', 'amount', 'paymentMode',
-          'advanceDate', 'monthlyPaidDate', 'settledZeroFlag', 'remarks',
+          'advanceDate', 'advanceAmount', 'monthlyPaidDate', 'monthlyPaidAmount', 'payCategory', 'settledZeroFlag', 'remarks',
           'multiAdvances', 'multiPaidReturns', 'multiBalanceDates',
           'branchCode', 'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
@@ -649,7 +650,10 @@ service cloud.firestore {
         (data.amount is int || data.amount is float) &&
         isValidOptStr(data, 'paymentMode', 40) &&
         isValidOptStr(data, 'advanceDate', 20) &&
+        isValidOptNum(data, 'advanceAmount') &&
         isValidOptStr(data, 'monthlyPaidDate', 20) &&
+        isValidOptNum(data, 'monthlyPaidAmount') &&
+        isValidOptStr(data, 'payCategory', 40) &&
         isValidOptBool(data, 'settledZeroFlag') &&
         isValidOptStr(data, 'remarks', 300) &&
         isValidOptList(data, 'multiAdvances', 50) &&
@@ -1058,7 +1062,7 @@ service cloud.firestore {
             'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
             'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
             'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
-            'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate',
+            'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners',
             'openingBalance', 'currentBalance', 'balanceType', 'updatedAt'
           ])
         );
@@ -1278,7 +1282,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'entryDate', 'financialYear', 'division', 'staffName', 'staffBankAccount', 'staffUpiId', 'challanNo', 'truckNo',
             'wheelType', 'entryType', 'commissionRate', 'challanAmt', 'travellingAmt', 'miscAmt', 'amount', 'paymentMode',
-            'advanceDate', 'monthlyPaidDate', 'settledZeroFlag', 'remarks',
+            'advanceDate', 'advanceAmount', 'monthlyPaidDate', 'monthlyPaidAmount', 'payCategory', 'settledZeroFlag', 'remarks',
             'multiAdvances', 'multiPaidReturns', 'multiBalanceDates', 'updatedAt'
           ])
         );

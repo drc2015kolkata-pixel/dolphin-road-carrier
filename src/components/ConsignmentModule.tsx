@@ -295,6 +295,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   const [ewayPlace, setEwayPlace] = useState('');
   const [ewayPinCode, setEwayPinCode] = useState('');
   const [ewbQrModalOpen, setEwbQrModalOpen] = useState(false);
+  const [lrBarcodeModalOpen, setLrBarcodeModalOpen] = useState(false);
   const [ewbTrackerMsg, setEwbTrackerMsg] = useState<string | null>(null);
   const [extraTaxInvoices, setExtraTaxInvoices] = useState<ExtraTaxInvoice[]>([]);
   const [extraEwayBills, setExtraEwayBills] = useState<ExtraEwayBill[]>([]);
@@ -773,7 +774,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       return;
     }
     try {
-      const stream = await openCameraStreamWithFallback();
+      const { stream } = await openCameraStreamWithFallback();
       liveStreamRef.current = stream;
       setLiveCameraOpen(true);
       setTimeout(() => {
@@ -2047,35 +2048,52 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                 if (e.key === 'Enter') {
                   e.preventDefault();
                   const q = directCnSearch.trim().toLowerCase();
-                  const match = consignments.find(
-                    (c) =>
-                      (c.cnNo || '').toLowerCase() === q ||
-                      (c.cnNo || '').toLowerCase().includes(q)
-                  );
+                  if (!q) return;
+                  const match =
+                    consignments.find(
+                      (c) =>
+                        (c.cnNo || '').toLowerCase() === q ||
+                        (c.refCnNo || '').toLowerCase() === q
+                    ) ||
+                    consignments.find(
+                      (c) =>
+                        (c.cnNo || '').toLowerCase().includes(q) ||
+                        (c.refCnNo || '').toLowerCase().includes(q)
+                    );
                   if (match) {
                     handleLoadForEdit(match);
+                    setDirectCnSearch(match.cnNo);
                     setValidationError(null);
-                  } else if (q) {
+                    setShareStatusMsg(`Barcode / CN Match Loaded: ${match.cnNo}`);
+                  } else {
                     setValidationError(`No saved Consignment Note matching "${directCnSearch}".`);
                   }
                 }
               }}
-              placeholder="Enter C/N No (e.g. KOL-147/26-27)"
-              className="px-2.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-xs w-52"
+              placeholder="Enter or scan C/N barcode (e.g. KOL-147/26-27)"
+              className="px-2.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-xs w-56"
             />
             <button
               type="button"
               onClick={() => {
                 const q = directCnSearch.trim().toLowerCase();
                 if (!q) return;
-                const match = consignments.find(
-                  (c) =>
-                    (c.cnNo || '').toLowerCase() === q ||
-                    (c.cnNo || '').toLowerCase().includes(q)
-                );
+                const match =
+                  consignments.find(
+                    (c) =>
+                      (c.cnNo || '').toLowerCase() === q ||
+                      (c.refCnNo || '').toLowerCase() === q
+                  ) ||
+                  consignments.find(
+                    (c) =>
+                      (c.cnNo || '').toLowerCase().includes(q) ||
+                      (c.refCnNo || '').toLowerCase().includes(q)
+                  );
                 if (match) {
                   handleLoadForEdit(match);
+                  setDirectCnSearch(match.cnNo);
                   setValidationError(null);
+                  setShareStatusMsg(`Barcode / CN Match Loaded: ${match.cnNo}`);
                 } else {
                   setValidationError(`No saved Consignment Note matching "${directCnSearch}".`);
                 }
@@ -2084,6 +2102,15 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
             >
               <Search className="w-3 h-3" />
               Load CN
+            </button>
+            <button
+              type="button"
+              onClick={() => setLrBarcodeModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+              title="Scan LR 1D Barcode or QR to auto-load existing Consignment Note"
+            >
+              <QrCode className="w-3 h-3" />
+              Scan LR Barcode
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -3969,6 +3996,41 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
             handleSelectVehicle(parsed.vehicleNo);
           }
           setEwbTrackerMsg(`QR Decoded: ${parsed.summary}`);
+        }}
+      />
+      <CameraPodQrScannerModal
+        open={lrBarcodeModalOpen}
+        mode="qr"
+        title="LR Barcode / QR Scanner — Instant C/N Lookup"
+        onClose={() => setLrBarcodeModalOpen(false)}
+        onQrDecoded={(parsed: ParsedQrPayload) => {
+          const candidate = (parsed.docNo || parsed.raw || '').trim();
+          if (!candidate) return;
+          const q = candidate.toLowerCase();
+          const normalizedDigits = q.replace(/[^a-z0-9]/g, '');
+          const match =
+            consignments.find(
+              (c) =>
+                (c.cnNo || '').trim().toLowerCase() === q ||
+                (c.refCnNo || '').trim().toLowerCase() === q
+            ) ||
+            consignments.find(
+              (c) =>
+                (c.cnNo || '').toLowerCase().includes(q) ||
+                (c.refCnNo || '').toLowerCase().includes(q) ||
+                (normalizedDigits.length >= 3 &&
+                  (c.cnNo || '').toLowerCase().replace(/[^a-z0-9]/g, '') === normalizedDigits)
+            );
+          if (match) {
+            handleLoadForEdit(match);
+            setDirectCnSearch(match.cnNo);
+            setValidationError(null);
+            setShareStatusMsg(`Barcode Lookup Loaded LR ${match.cnNo} (${match.billingPartyName || match.consignorName}).`);
+            setLrBarcodeModalOpen(false);
+          } else {
+            setDirectCnSearch(candidate.toUpperCase());
+            setValidationError(`Scanned barcode "${candidate}" matched no saved LR/CN.`);
+          }
         }}
       />
     </div>

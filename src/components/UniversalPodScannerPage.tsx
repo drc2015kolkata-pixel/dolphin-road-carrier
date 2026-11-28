@@ -269,8 +269,8 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
       }
       matchedCn = consignments.find((c) => {
         const invHit =
-          (c.partyInvoiceNo || '').toUpperCase() === q ||
-          (c.partyInvoiceNo || '').toUpperCase().includes(q) ||
+          (c.taxInvNo || '').toUpperCase() === q ||
+          (c.taxInvNo || '').toUpperCase().includes(q) ||
           (c.extraTaxInvoices || []).some((ti) => (ti.no || '').toUpperCase().includes(q));
         const ewbHit =
           (c.ewayBillNo || '').toUpperCase() === q ||
@@ -512,12 +512,9 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
             brokerName: matchedCnObj?.brokerName || '',
             fromCity: matchedCnObj?.fromCity || '',
             toCity: matchedCnObj?.toCity || '',
-            hireAmount: Number(matchedCnObj?.lorryHire || 0),
-            advancePaid: Number(matchedCnObj?.advancePaid || 0),
-            balancePayable: Math.max(
-              0,
-              Number(matchedCnObj?.lorryHire || 0) - Number(matchedCnObj?.advancePaid || 0)
-            ),
+            hireAmount: Number(matchedCnObj?.totalFreight || 0),
+            advancePaid: 0,
+            balancePayable: Number(matchedCnObj?.totalFreight || 0),
             podReceived: true,
             podReceiveDate: podDate,
             podFileName: pdf.fileName,
@@ -1081,10 +1078,10 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
             setLookupMode('invEwb');
             setLookupInvEwbInput(parsed.ewbNo);
           }
-          if (parsed.cnNo) {
-            setCnNo(parsed.cnNo);
+          if (parsed.docNo) {
+            setCnNo(parsed.docNo);
           }
-          setStatusMsg(`QR Decoded${parsed.ewbNo ? ` · EWB: ${parsed.ewbNo}` : ''}${parsed.cnNo ? ` · CN: ${parsed.cnNo}` : ''}`);
+          setStatusMsg(`QR Decoded${parsed.ewbNo ? ` · EWB: ${parsed.ewbNo}` : ''}${parsed.docNo ? ` · CN: ${parsed.docNo}` : ''}`);
         }}
       />
     </div>

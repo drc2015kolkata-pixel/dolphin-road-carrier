@@ -266,6 +266,13 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const [oSecondOwner, setOSecondOwner] = useState('');
   const [oDeedNo, setODeedNo] = useState('');
   const [oDeedDate, setODeedDate] = useState('');
+  const [oAdditionalOwners, setOAdditionalOwners] = useState<Array<{
+    ownerName: string;
+    deedNo: string;
+    deedDate: string;
+    pan: string;
+    phone: string;
+  }>>([]);
   const [oPhone, setOPhone] = useState('');
   const [oAddr, setOAddr] = useState('');
   const [oPinCode, setOPinCode] = useState('');
@@ -531,6 +538,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setOSecondOwner('');
     setODeedNo('');
     setODeedDate('');
+    setOAdditionalOwners([]);
     setOPhone('');
     setOAddr('');
     setOPinCode('');
@@ -555,6 +563,17 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setOSecondOwner(o.secondOwnerName || '');
     setODeedNo(o.deedNo || '');
     setODeedDate(o.deedDate || '');
+    setOAdditionalOwners(
+      Array.isArray(o.additionalOwners)
+        ? o.additionalOwners.map((ao) => ({
+            ownerName: ao.ownerName || '',
+            deedNo: ao.deedNo || '',
+            deedDate: ao.deedDate || '',
+            pan: ao.pan || '',
+            phone: ao.phone || '',
+          }))
+        : []
+    );
     setOPhone(o.phone || '');
     setOAddr(o.address || '');
     setOPinCode(o.pinCode || '');
@@ -793,6 +812,16 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         secondOwnerName: oSecondOwner.trim(),
         deedNo: oDeedNo.trim().toUpperCase(),
         deedDate: oDeedDate,
+        additionalOwners: oAdditionalOwners
+          .filter((ao) => ao.ownerName.trim() || ao.deedNo.trim())
+          .slice(0, 20)
+          .map((ao) => ({
+            ownerName: ao.ownerName.trim(),
+            deedNo: ao.deedNo.trim().toUpperCase(),
+            deedDate: ao.deedDate || '',
+            pan: ao.pan.trim().toUpperCase(),
+            phone: ao.phone.trim(),
+          })),
         partyType: 'TruckOwner',
         phone: oPhone.trim(),
         address: oAddr.trim(),
@@ -1071,6 +1100,10 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         { label: '1st Owner Name', value: first },
         { label: '2nd Owner Name', value: second || '-' },
         { label: 'Deed No / Date', value: `${deedNoVal || '-'}${deedDtVal ? ` (${formatDateDDMMYYYY(deedDtVal)})` : ''}` },
+        ...(o?.additionalOwners || ( !o ? oAdditionalOwners : [] )).filter((x) => x.ownerName).map((ao, idx) => ({
+          label: `Co-Owner ${idx + 3}`,
+          value: `${ao.ownerName}${ao.deedNo ? ` · Deed: ${ao.deedNo}` : ''}${ao.pan ? ` · PAN: ${ao.pan}` : ''}`,
+        })),
         { label: 'Mobile / Phone', value: phone || '-' },
         { label: 'Address / City', value: (o ? o.address : oAddr) || '-' },
         { label: 'PIN Code / Country', value: `${(o ? o.pinCode : oPinCode) || '-'} (${(o ? o.country : oCountry) || 'India'})` },
@@ -1915,13 +1948,13 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       'l'
     );
 
-    if (action === 'preview' && onPreviewPdf) {
-      onPreviewPdf(pdf, 'Reports_Ledgers');
+    if (action === 'preview') {
+      if (onPreviewPdf) onPreviewPdf(pdf, 'Reports_Ledgers');
     } else if (action === 'print') {
       printPdfDirect(pdf);
     } else if (action === 'download') {
       downloadPdfDirect(pdf);
-    } else {
+    } else if (action === 'whatsapp' || action === 'email') {
       const res = await sharePdfDirect({
         pdf,
         channel: action,
@@ -3596,6 +3629,94 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                   onChange={(e) => setODeedDate(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
                 />
+              </div>
+              <div className="md:col-span-4 rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-[#0D47A1]">
+                    Additional Co-Owners / Deed / Agreement Holders ({oAdditionalOwners.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOAdditionalOwners((prev) =>
+                        prev.length < 20
+                          ? [...prev, { ownerName: '', deedNo: '', deedDate: '', pan: '', phone: '' }]
+                          : prev
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    + Add 2nd / Multi-Owner / Agreement Holder
+                  </button>
+                </div>
+                {oAdditionalOwners.map((ao, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center bg-white p-2 rounded border border-slate-200">
+                    <input
+                      type="text"
+                      value={ao.ownerName}
+                      onChange={(e) =>
+                        setOAdditionalOwners((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, ownerName: e.target.value } : x))
+                        )
+                      }
+                      placeholder={`Co-Owner ${idx + 3} / Agreement Holder Name`}
+                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 text-xs"
+                    />
+                    <input
+                      type="text"
+                      value={ao.deedNo}
+                      onChange={(e) =>
+                        setOAdditionalOwners((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, deedNo: e.target.value.toUpperCase() } : x))
+                        )
+                      }
+                      placeholder="Deed / Agreement No"
+                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num uppercase"
+                    />
+                    <input
+                      type="date"
+                      value={ao.deedDate}
+                      onChange={(e) =>
+                        setOAdditionalOwners((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, deedDate: e.target.value } : x))
+                        )
+                      }
+                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num"
+                    />
+                    <input
+                      type="text"
+                      value={ao.pan}
+                      onChange={(e) =>
+                        setOAdditionalOwners((prev) =>
+                          prev.map((x, i) => (i === idx ? { ...x, pan: e.target.value.toUpperCase() } : x))
+                        )
+                      }
+                      placeholder="PAN No"
+                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num uppercase"
+                    />
+                    <div className="flex gap-1">
+                      <input
+                        type="text"
+                        value={ao.phone}
+                        onChange={(e) =>
+                          setOAdditionalOwners((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, phone: e.target.value } : x))
+                          )
+                        }
+                        placeholder="Phone"
+                        className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-300 text-xs font-mono-num"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setOAdditionalOwners((prev) => prev.filter((_, i) => i !== idx))}
+                        className="px-2 py-1 rounded bg-red-50 border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer"
+                        title="Remove Co-Owner"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Phone</label>

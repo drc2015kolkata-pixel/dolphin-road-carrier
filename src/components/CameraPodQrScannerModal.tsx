@@ -15,8 +15,43 @@ interface CameraPodQrScannerModalProps {
   onQrDecoded?: (parsed: ParsedQrPayload) => void;
 }
 
+interface BarcodeDetectorCtorLike {
+  new (opts?: { formats?: string[] }): BarcodeDetectorLike;
+  getSupportedFormats?: () => Promise<string[]>;
+}
+
 interface BarcodeDetectorLike {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+}
+
+const REQUESTED_BARCODE_FORMATS = [
+  'qr_code',
+  'code_128',
+  'code_39',
+  'ean_13',
+  'ean_8',
+  'upc_a',
+  'codabar',
+  'itf',
+];
+
+async function createSafeBarcodeDetector(): Promise<BarcodeDetectorLike | null> {
+  if (typeof window === 'undefined' || !('BarcodeDetector' in window)) return null;
+  const DetectorCtor = (window as unknown as { BarcodeDetector: BarcodeDetectorCtorLike }).BarcodeDetector;
+  try {
+    if (typeof DetectorCtor.getSupportedFormats === 'function') {
+      const supported = await DetectorCtor.getSupportedFormats();
+      const filtered = REQUESTED_BARCODE_FORMATS.filter((f) => supported.includes(f));
+      if (filtered.length > 0) return new DetectorCtor({ formats: filtered });
+    }
+    return new DetectorCtor({ formats: ['qr_code', 'code_128', 'code_39'] });
+  } catch {
+    try {
+      return new DetectorCtor();
+    } catch {
+      return null;
+    }
+  }
 }
 
 function compressCanvasToPodDataUrl(canvas: HTMLCanvasElement, maxChars = 420000): string {
@@ -100,24 +135,25 @@ export const CameraPodQrScannerModal: React.FC<CameraPodQrScannerModalProps> = (
       setCameraActive(true);
 
       if ((mode === 'qr' || mode === 'both') && 'BarcodeDetector' in window) {
-        const DetectorCtor = (window as unknown as { BarcodeDetector: new (opts?: { formats?: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
-        const detector = new DetectorCtor({ formats: ['qr_code', 'code_128', 'code_39'] });
-        scanTimerRef.current = window.setInterval(async () => {
-          const vid = videoRef.current;
-          if (!vid || vid.readyState < 2) return;
-          try {
-            const barcodes = await detector.detect(vid);
-            const firstRaw = barcodes.find((b) => Boolean(b.rawValue))?.rawValue;
-            if (firstRaw) {
-              handleDecodedRaw(firstRaw);
-              if (mode === 'qr') {
-                stopCamera();
+        const detector = await createSafeBarcodeDetector();
+        if (detector) {
+          scanTimerRef.current = window.setInterval(async () => {
+            const vid = videoRef.current;
+            if (!vid || vid.readyState < 2) return;
+            try {
+              const barcodes = await detector.detect(vid);
+              const firstRaw = barcodes.find((b) => Boolean(b.rawValue))?.rawValue;
+              if (firstRaw) {
+                handleDecodedRaw(firstRaw);
+                if (mode === 'qr') {
+                  stopCamera();
+                }
               }
+            } catch {
+              // ignore transient frame decode failures
             }
-          } catch {
-            // ignore transient frame decode failures
-          }
-        }, 450);
+          }, 400);
+        }
       }
     } catch (err) {
       setCameraError(
@@ -178,8 +214,8 @@ export const CameraPodQrScannerModal: React.FC<CameraPodQrScannerModalProps> = (
         const img = new Image();
         img.onload = async () => {
           try {
-            const DetectorCtor = (window as unknown as { BarcodeDetector: new (opts?: { formats?: string[] }) => BarcodeDetectorLike }).BarcodeDetector;
-            const detector = new DetectorCtor({ formats: ['qr_code', 'code_128'] });
+            const detector = await createSafeBarcodeDetector();
+            if (!detector) return;
             const found = await detector.detect(img);
             if (found[0]?.rawValue) {
               handleDecodedRaw(found[0].rawValue);
@@ -344,13 +380,19 @@ export const CameraPodQrScannerModal: React.FC<CameraPodQrScannerModalProps> = (
             <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
               <div className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
                 <QrCode className="w-3.5 h-3.5 text-emerald-700" />
-                Hardware QR Scanner / NIC E-Way Bill Payload Decoder
+                Hardware Barcode / QR Scanner &amp; NIC E-Way Bill Decoder
               </div>
               <div className="flex gap-2">
                 <input
                   value={manualQrInput}
                   onChange={(e) => setManualQrInput(e.target.value)}
-                  placeholder="Scan with USB QR reader or paste DRC|LR|... / EWB No / JSON QR string"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && manualQrInput.trim()) {
+                      e.preventDefault();
+                      handleDecodedRaw(manualQrInput);
+                    }
+                  }}
+                  placeholder="Scan with USB Barcode/QR scanner or type CN No / DRC|LR|... / EWB No"
                   className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
                 />
                 <button
@@ -359,7 +401,7 @@ export const CameraPodQrScannerModal: React.FC<CameraPodQrScannerModalProps> = (
                   disabled={!manualQrInput.trim()}
                   className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
                 >
-                  Decode QR
+                  Decode Barcode / QR
                 </button>
               </div>
               {decodedResult && (

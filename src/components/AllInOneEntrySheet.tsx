@@ -4,10 +4,8 @@ import {
   ArrowLeft,
   Camera,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   ClipboardList,
   Edit3,
   Eye,
@@ -115,7 +113,6 @@ import { DEFAULT_WHEEL_RATES, WHEEL_TYPES } from './StaffCommissionModule';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import {
   GeneratedPdfResult,
-  generateFoxproStatementPDF,
   generateLogisticsDocketPDF,
   generateLR3CopyPDF,
   printPdfDirect,
@@ -123,11 +120,8 @@ import {
 import { compressComplianceFileToDataUrl } from '../lib/kycVaultStorage';
 import { validateIndianGstin, validateSafeUploadFile } from '../lib/gstinValidator';
 import { GstinInputField } from './GstinInputField';
-import {
-  buildWhatsAppShareHref,
-  sharePdfDirect,
-  triggerExternalShareLink,
-} from '../lib/shareUtils';
+import { buildAutomaticNarration } from '../lib/paymentNarration';
+import { sharePdfDirect } from '../lib/shareUtils';
 import { SupportedCountry } from '../lib/postalPinLookup';
 import { VoiceDraftFields } from '../lib/voicePilot';
 import { PinCountryInputs, useAutoPinLookup } from './CityPinCountryAutoFill';
@@ -212,29 +206,34 @@ const DEFAULT_ADV_ROW = (): LorryAdvanceRow => ({
   amount: 0,
 });
 
-const EMPTY_PAY_12 = (): PayInstallmentRow[] =>
-  Array.from({ length: 12 }, (_, idx) => ({
+const DEFAULT_STARTER_PAY_ROWS = (): PayInstallmentRow[] =>
+  Array.from({ length: 4 }, (_, idx) => ({
     slot: idx + 1,
     date: '',
     refNo: '',
     amount: 0,
+    bankMode: 'PUNJAB NATIONAL BANK',
   }));
 
-function mergePay12Rows(existing?: PayInstallmentRow[]): PayInstallmentRow[] {
-  const base = EMPTY_PAY_12();
-  if (!Array.isArray(existing)) return base;
-  existing.forEach((row, idx) => {
-    const slotIdx = row.slot >= 1 && row.slot <= 12 ? row.slot - 1 : idx;
-    if (slotIdx >= 0 && slotIdx < 12) {
-      base[slotIdx] = {
-        slot: slotIdx + 1,
-        date: row.date || '',
-        refNo: row.refNo || '',
-        amount: Number(row.amount || 0),
-      };
-    }
-  });
-  return base;
+function mergePayRows(existing?: PayInstallmentRow[]): PayInstallmentRow[] {
+  if (!Array.isArray(existing) || existing.length === 0) return DEFAULT_STARTER_PAY_ROWS();
+  const mapped = existing.map((row, idx) => ({
+    slot: Number(row.slot) > 0 ? Number(row.slot) : idx + 1,
+    date: row.date || '',
+    refNo: row.refNo || '',
+    amount: Number(row.amount || 0),
+    bankMode: row.bankMode || 'PUNJAB NATIONAL BANK',
+  }));
+  while (mapped.length < 4) {
+    mapped.push({
+      slot: mapped.length + 1,
+      date: '',
+      refNo: '',
+      amount: 0,
+      bankMode: 'PUNJAB NATIONAL BANK',
+    });
+  }
+  return mapped;
 }
 
 function diffDaysInclusive(fromDate: string, toDate: string): number {
@@ -561,13 +560,16 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [bankUpiEditUnlocked, setBankUpiEditUnlocked] = useState(false);
   const [staffEntryType, setStaffEntryType] = useState<'Commission' | 'Advance Taken' | 'Paid'>('Commission');
   const [wheelType, setWheelType] = useState<string>('10-Wheeler');
-  const [staffAmount, setStaffAmount] = useState(() => String(DEFAULT_WHEEL_RATES['10-Wheeler']));
+  const [staffAmount, setStaffAmount] = useState('0');
   const [challanAmt, setChallanAmt] = useState('0');
   const [travellingAmt, setTravellingAmt] = useState('0');
   const [miscAmt, setMiscAmt] = useState('0');
   const [staffPayMode, setStaffPayMode] = useState('Cash');
   const [staffAdvanceDate, setStaffAdvanceDate] = useState('');
+  const [staffAdvanceAmt, setStaffAdvanceAmt] = useState('0');
   const [staffMonthlyPaidDate, setStaffMonthlyPaidDate] = useState('');
+  const [staffMonthlyPaidAmt, setStaffMonthlyPaidAmt] = useState('0');
+  const [staffPayCategory, setStaffPayCategory] = useState<'Commission' | 'Salary'>('Commission');
   const [staffSettledZero, setStaffSettledZero] = useState(false);
   const [staffRemarks, setStaffRemarks] = useState('');
   const [showMultiLogs, setShowMultiLogs] = useState(false);
@@ -579,12 +581,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     ...DEFAULT_WHEEL_RATES,
     ...(company.dropdownMaster?.wheelCommissionRates || {}),
   }));
-  const [staffChartFilter, setStaffChartFilter] = useState<'ALL' | 'Commission' | 'Advance Taken' | 'Paid'>('ALL');
-  const [staffChartExpanded, setStaffChartExpanded] = useState(true);
 
-  // BAND 3: PAY 1 TO PAY 12 INSTALLMENT TRACKER + ADV EX DATE + TDS + SAVE [Y/N]
-  const [payInstallments, setPayInstallments] = useState<PayInstallmentRow[]>(EMPTY_PAY_12);
-  const [showAllPay12, setShowAllPay12] = useState(false);
+  // BAND 3: DYNAMIC UNLIMITED PAY INSTALLMENTS + ADV EX DATE + TDS + SAVE [Y/N]
+  const [payInstallments, setPayInstallments] = useState<PayInstallmentRow[]>(DEFAULT_STARTER_PAY_ROWS);
   const [advExDate, setAdvExDate] = useState('');
   const [payTdsOverride, setPayTdsOverride] = useState('');
   const [saveConfirmYN, setSaveConfirmYN] = useState<'Y' | 'N'>('Y');
@@ -1159,16 +1158,20 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setDetentionChargeOverride(null);
     setHasMultiAdvance(false);
     setHireAdvances([DEFAULT_ADV_ROW()]);
-    setPayInstallments(EMPTY_PAY_12());
+    setPayInstallments(DEFAULT_STARTER_PAY_ROWS());
     setAdvExDate('');
     setPayTdsOverride('');
     setPodReceived(false);
     setPodRemarks('');
+    setStaffAmount('0');
     setChallanAmt('0');
     setTravellingAmt('0');
     setMiscAmt('0');
     setStaffAdvanceDate('');
+    setStaffAdvanceAmt('0');
     setStaffMonthlyPaidDate('');
+    setStaffMonthlyPaidAmt('0');
+    setStaffPayCategory('Commission');
     setStaffSettledZero(false);
     setStaffRemarks('');
     setMultiAdvances([]);
@@ -1518,11 +1521,13 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             }));
           const activePay12 = payInstallments
             .filter((p) => Number(p.amount || 0) > 0 || p.date || p.refNo)
-            .map((p) => ({
-              slot: p.slot,
+            .slice(0, 100)
+            .map((p, idx) => ({
+              slot: p.slot || idx + 1,
               date: p.date || '',
               refNo: p.refNo || '',
               amount: Number(p.amount || 0),
+              bankMode: p.bankMode || 'PUNJAB NATIONAL BANK',
             }));
           const lhPayload: Record<string, unknown> = {
             cnNo: docNo.trim(),
@@ -1578,11 +1583,61 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           await upsertDocument('lorry_hires', lhId, lhPayload, !editingHireId);
         }
 
+        // Auto-generate numbered Receipt Vouchers crediting Billing Party Account Ledger for active payment installments
+        const paidInstallments = payInstallments.filter((p) => Number(p.amount || 0) > 0);
+        const receiptPartyName = (billingPartyName.trim() || consignorName.trim() || 'Account Party').trim();
+        for (let idx = 0; idx < paidInstallments.length; idx += 1) {
+          const p = paidInstallments[idx];
+          const amt = Number(p.amount || 0);
+          const slotNo = p.slot || idx + 1;
+          const cleanCn = docNo.trim().replace(/[^A-Za-z0-9]/g, '').slice(-8) || 'LR';
+          const txDocId = makeSafeDocId(`rcpt_${cleanCn}_p${slotNo}`);
+          const txCode = `RCPT-${cleanCn}-${slotNo}`;
+          const modeLabel = p.bankMode || 'PUNJAB NATIONAL BANK';
+          const autoNarration = buildAutomaticNarration({
+            txType: 'Income',
+            partyName: receiptPartyName,
+            amount: amt,
+            txDate: p.date || docDate,
+            paymentMode: modeLabel,
+            referenceNo: p.refNo || undefined,
+            linkedCnNo: docNo.trim(),
+            bankAccountName: modeLabel,
+          });
+          await upsertDocument(
+            'transactions',
+            txDocId,
+            {
+              id: txDocId,
+              txCode,
+              txDate: p.date || docDate,
+              financialYear: fyNorm,
+              txType: 'Income',
+              ledgerAccount: modeLabel,
+              partyName: receiptPartyName,
+              amount: amt,
+              narration: autoNarration,
+              paymentMode: modeLabel,
+              referenceNo: p.refNo || '',
+              linkedCnNo: docNo.trim(),
+              branchCode: activeBranchCode,
+              createdByStaff: activeStaffCode,
+              ownerUid,
+            },
+            true
+          );
+        }
+
         // 3. Save Band 2 (Staff Details)
         if (
           includeStaffSection &&
           staffName.trim() &&
-          (Number(staffAmount || 0) > 0 || Number(challanAmt || 0) > 0 || Number(travellingAmt || 0) > 0 || Number(miscAmt || 0) > 0)
+          (Number(staffAmount || 0) > 0 ||
+            Number(challanAmt || 0) > 0 ||
+            Number(travellingAmt || 0) > 0 ||
+            Number(miscAmt || 0) > 0 ||
+            Number(staffAdvanceAmt || 0) > 0 ||
+            Number(staffMonthlyPaidAmt || 0) > 0)
         ) {
           const scId = editingStaffId || makeSafeDocId('comm');
           const scPayload: Record<string, unknown> = {
@@ -1603,8 +1658,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             amount: Number(staffAmount || 0),
             paymentMode: staffPayMode,
             advanceDate: staffAdvanceDate || '',
+            advanceAmount: Number(staffAdvanceAmt || 0),
             monthlyPaidDate: staffMonthlyPaidDate || '',
-            settledZeroFlag: Boolean(staffSettledZero || staffMonthlyPaidDate),
+            monthlyPaidAmount: Number(staffMonthlyPaidAmt || 0),
+            payCategory: staffPayCategory,
+            settledZeroFlag: Boolean(staffSettledZero || staffMonthlyPaidDate || Number(staffMonthlyPaidAmt || 0) > 0),
             remarks: staffRemarks.trim(),
             multiAdvances: multiAdvances.slice(0, 50),
             multiPaidReturns: multiPaidReturns.slice(0, 50),
@@ -1744,7 +1802,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       wheelRates,
       staffPayMode,
       staffAdvanceDate,
+      staffAdvanceAmt,
       staffMonthlyPaidDate,
+      staffMonthlyPaidAmt,
+      staffPayCategory,
       staffSettledZero,
       staffRemarks,
       multiAdvances,
@@ -2012,76 +2073,6 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     return filteredRegisterRows.slice(start, start + REGISTER_PAGE_SIZE);
   }, [filteredRegisterRows, safeRegisterPage]);
 
-  // Band 2 Live Staff Chart Metrics (Date-Wise + Monthly + Yearly FY)
-  const staffChartStats = useMemo(() => {
-    const activeMonth = (docDate || todayISO()).slice(0, 7);
-    const activeDay = docDate || todayISO();
-    const list = staffCommissions.filter(
-      (s) =>
-        (!s.financialYear || normalizeFyLabel(s.financialYear) === normalizeFyLabel(activeFy)) &&
-        (staffChartFilter === 'ALL' ? true : s.entryType === staffChartFilter)
-    );
-    const sumRow = (s: StaffCommissionEntry) =>
-      Number(s.amount || 0) + Number(s.challanAmt || 0) + Number(s.travellingAmt || 0) + Number(s.miscAmt || 0);
-
-    const dayTotal = list.filter((s) => s.entryDate === activeDay).reduce((acc, s) => acc + sumRow(s), 0);
-    const monthTotal = list.filter((s) => (s.entryDate || '').startsWith(activeMonth)).reduce((acc, s) => acc + sumRow(s), 0);
-    const fyTotal = list.reduce((acc, s) => acc + sumRow(s), 0);
-
-    return {
-      rows: [...list].sort((a, b) => (b.entryDate || '').localeCompare(a.entryDate || '')),
-      dayTotal,
-      monthTotal,
-      fyTotal,
-      activeDay,
-      activeMonth,
-    };
-  }, [staffCommissions, activeFy, staffChartFilter, docDate]);
-
-  const buildStaffChartPdf = async (): Promise<GeneratedPdfResult> => {
-    return generateFoxproStatementPDF(
-      {
-        title: `STAFF DETAILS & COMMISSION CHART (${staffChartFilter})`,
-        subtitle: `FY: ${activeFy}  |  Day (${formatDateDDMMYYYY(staffChartStats.activeDay)}): Rs. ${formatINR(staffChartStats.dayTotal)}  |  Month: Rs. ${formatINR(staffChartStats.monthTotal)}`,
-        fileName: `Staff_Chart_${activeFy.replace(/\s+/g, '_')}.pdf`,
-        orientation: 'l',
-        summaryLines: [
-          { label: 'Date-Wise Total', value: `Rs. ${formatINR(staffChartStats.dayTotal)}` },
-          { label: 'Monthly Total', value: `Rs. ${formatINR(staffChartStats.monthTotal)}` },
-          { label: 'Yearly FY Total', value: `Rs. ${formatINR(staffChartStats.fyTotal)}` },
-        ],
-        columns: [
-          { label: 'DATE', widthPct: 10 },
-          { label: 'STAFF NAME', widthPct: 18 },
-          { label: 'CHALLAN / TRUCK', widthPct: 15 },
-          { label: 'TYPE / WHEELS', widthPct: 16 },
-          { label: 'RUPEES', widthPct: 10, align: 'right' },
-          { label: 'CHAL+TRV+MISC', widthPct: 15, align: 'right' },
-          { label: 'PAID STAMP', widthPct: 16 },
-        ],
-        rows: staffChartStats.rows.slice(0, 150).map((s) => {
-          const extras = Number(s.challanAmt || 0) + Number(s.travellingAmt || 0) + Number(s.miscAmt || 0);
-          const paidTag = s.settledZeroFlag || s.monthlyPaidDate ? `PAID (${s.monthlyPaidDate || 'Zero Due'})` : 'OPEN';
-          return {
-            line1: [
-              formatDateDDMMYYYY(s.entryDate),
-              s.staffName,
-              `${s.challanNo || '-'} / ${s.truckNo || '-'}`,
-              `${s.entryType} (${s.wheelType})`,
-              formatINR(s.amount),
-              formatINR(extras),
-              paidTag,
-            ],
-          };
-        }),
-        totalsLabel: 'YEARLY FY TOTAL :',
-        totalsLine1: ['', '', '', '', formatINR(staffChartStats.fyTotal), '', ''],
-        totalAmountForWords: staffChartStats.fyTotal,
-      },
-      company
-    );
-  };
-
   const loadRowForEdit = (row: UnifiedRegisterRow) => {
     resetFormToBlank();
     if (row.cnRecord) {
@@ -2236,7 +2227,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setHireRemarks(lh.remarks || '');
       setHasMultiAdvance(Boolean(lh.hasMultiAdvance || (lh.advances?.length || 0) > 1));
       setHireAdvances(lh.advances?.length ? lh.advances : [DEFAULT_ADV_ROW()]);
-      setPayInstallments(mergePay12Rows(lh.payInstallments));
+      setPayInstallments(mergePayRows(lh.payInstallments));
       setAdvExDate(lh.advExDate || '');
       setPayTdsOverride(lh.payTdsAmt ? String(lh.payTdsAmt) : '');
       setPodReceived(Boolean(lh.podReceived));
@@ -2259,7 +2250,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setMiscAmt(String(sc.miscAmt || 0));
       setStaffPayMode(sc.paymentMode || 'Cash');
       setStaffAdvanceDate(sc.advanceDate || '');
+      setStaffAdvanceAmt(String(sc.advanceAmount ?? 0));
       setStaffMonthlyPaidDate(sc.monthlyPaidDate || '');
+      setStaffMonthlyPaidAmt(String(sc.monthlyPaidAmount ?? 0));
+      setStaffPayCategory(sc.payCategory === 'Salary' ? 'Salary' : 'Commission');
       setStaffSettledZero(Boolean(sc.settledZeroFlag || sc.monthlyPaidDate));
       setStaffRemarks(sc.remarks || '');
       setMultiAdvances(sc.multiAdvances || []);
@@ -4477,18 +4471,15 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 />
               </div>
               <div>
-                <label className="block font-bold text-slate-700 mb-1">WHEELS (Auto Rate)</label>
+                <label className="block font-bold text-slate-700 mb-1">WHEELS</label>
                 <SearchableSelect
-                  ariaLabel="Wheel Type Auto Rate"
+                  ariaLabel="Wheel Type"
                   value={wheelType}
-                  onChange={(wt) => {
-                    setWheelType(wt);
-                    setStaffAmount(String(wheelRates[wt] || 0));
-                  }}
+                  onChange={(wt) => setWheelType(wt)}
                   sortAlphabetically={false}
                   options={WHEEL_TYPES.map((w) => ({
                     value: w,
-                    label: `${w} (₹${wheelRates[w] || 0})`,
+                    label: w,
                   }))}
                   buttonClassName="!py-1.5 !font-semibold"
                 />
@@ -4515,7 +4506,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">TRAVELLING (₹)</label>
                 <input
@@ -4546,6 +4537,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 />
               </div>
               <div>
+                <label className="block font-bold text-slate-700 mb-1">ADVANCE AMOUNT (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={staffAdvanceAmt}
+                  onChange={(e) => setStaffAdvanceAmt(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num font-bold"
+                />
+              </div>
+              <div>
                 <label className="block font-bold text-slate-700 mb-1">MONTHLY PAID DATE</label>
                 <input
                   type="date"
@@ -4557,7 +4559,29 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
                 />
               </div>
-              <div className="lg:col-span-2 flex flex-wrap items-center gap-2">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">MONTHLY PAID AMOUNT (₹)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={staffMonthlyPaidAmt}
+                  onChange={(e) => setStaffMonthlyPaidAmt(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num font-bold"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Salary / Commission</label>
+                <select
+                  value={staffPayCategory}
+                  onChange={(e) => setStaffPayCategory(e.target.value === 'Salary' ? 'Salary' : 'Commission')}
+                  className="w-full px-2 py-1.5 rounded border border-slate-300 font-bold bg-white"
+                >
+                  <option value="Commission">Commission</option>
+                  <option value="Salary">Salary</option>
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -4566,7 +4590,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                   Settled to ₹0
                 </label>
-                {(staffSettledZero || staffMonthlyPaidDate) && (
+                {(staffSettledZero || staffMonthlyPaidDate || Number(staffMonthlyPaidAmt || 0) > 0) && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-extrabold">
                     ✅ PAID (No Balance Due)
                   </span>
@@ -4642,163 +4666,74 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Live Filterable Staff Chart + Totals + Print/PDF/Share */}
-            <div className="rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-extrabold text-indigo-950">Staff Chart &amp; Totals:</span>
-                  {(['ALL', 'Commission', 'Advance Taken', 'Paid'] as const).map((f) => (
-                    <button
-                      key={f}
-                      type="button"
-                      onClick={() => setStaffChartFilter(f)}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                        staffChartFilter === f
-                          ? 'bg-indigo-700 text-white'
-                          : 'bg-white border border-indigo-200 text-indigo-900'
-                      }`}
-                    >
-                      {f}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void buildStaffChartPdf().then((pdf) => onPreviewPdf(pdf, 'Reports_Ledgers'))}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white border border-indigo-300 text-indigo-900 text-[11px] font-bold cursor-pointer"
-                  >
-                    <Eye className="w-3 h-3" /> Preview
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void buildStaffChartPdf().then((pdf) => printPdfDirect(pdf))}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-400 text-slate-950 text-[11px] font-extrabold cursor-pointer"
-                  >
-                    <Printer className="w-3 h-3" /> Print / Low-MB PDF
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      triggerExternalShareLink(
-                        buildWhatsAppShareHref({
-                          message: `DRC Staff Chart (${activeFy} - ${staffChartFilter})\nDay Total: Rs. ${formatINR(staffChartStats.dayTotal)}\nMonth Total: Rs. ${formatINR(staffChartStats.monthTotal)}\nYearly FY Total: Rs. ${formatINR(staffChartStats.fyTotal)}`,
-                        })
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-green-600 text-white text-[11px] font-bold cursor-pointer"
-                  >
-                    <MessageCircle className="w-3 h-3" /> Share
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setStaffChartExpanded((v) => !v)}
-                    className="p-1 rounded hover:bg-indigo-100 text-indigo-900 cursor-pointer"
-                  >
-                    {staffChartExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono-num">
-                <div className="p-2 rounded bg-white border border-indigo-200 flex justify-between">
-                  <span className="font-sans font-bold text-slate-600">Date-Wise ({formatDateDDMMYYYY(staffChartStats.activeDay)}):</span>
-                  <span className="font-extrabold text-indigo-900">₹ {formatINR(staffChartStats.dayTotal)}</span>
-                </div>
-                <div className="p-2 rounded bg-white border border-indigo-200 flex justify-between">
-                  <span className="font-sans font-bold text-slate-600">Monthly ({staffChartStats.activeMonth}):</span>
-                  <span className="font-extrabold text-blue-900">₹ {formatINR(staffChartStats.monthTotal)}</span>
-                </div>
-                <div className="p-2 rounded bg-indigo-900 text-white flex justify-between">
-                  <span className="font-sans font-bold">Yearly ({activeFy}):</span>
-                  <span className="font-extrabold text-amber-300">₹ {formatINR(staffChartStats.fyTotal)}</span>
-                </div>
-              </div>
-
-              {staffChartExpanded && staffChartStats.rows.length > 0 && (
-                <div className="max-h-40 overflow-y-auto rounded border border-indigo-200 bg-white">
-                  <table className="w-full text-[11px] border-collapse">
-                    <thead className="sticky top-0 bg-indigo-100 text-indigo-950 font-bold text-left">
-                      <tr>
-                        <th className="p-1.5">Date</th>
-                        <th className="p-1.5">Staff</th>
-                        <th className="p-1.5">CN / Truck</th>
-                        <th className="p-1.5">Type / Wheels</th>
-                        <th className="p-1.5 text-right">Rupees + Extras</th>
-                        <th className="p-1.5">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {staffChartStats.rows.slice(0, 25).map((r) => {
-                        const tot =
-                          Number(r.amount || 0) +
-                          Number(r.challanAmt || 0) +
-                          Number(r.travellingAmt || 0) +
-                          Number(r.miscAmt || 0);
-                        const paidOk = Boolean(r.settledZeroFlag || r.monthlyPaidDate);
-                        return (
-                          <tr key={r.id}>
-                            <td className="p-1.5 font-mono-num">{formatDateDDMMYYYY(r.entryDate)}</td>
-                            <td className="p-1.5 font-bold">{r.staffName}</td>
-                            <td className="p-1.5 font-mono-num">{r.challanNo || '-'} / {r.truckNo || '-'}</td>
-                            <td className="p-1.5">{r.entryType} ({r.wheelType})</td>
-                            <td className="p-1.5 text-right font-mono-num font-bold">₹ {formatINR(tot)}</td>
-                            <td className="p-1.5">
-                              {paidOk ? (
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold text-[10px]">
-                                  ✅ PAID
-                                </span>
-                              ) : (
-                                <span className="text-slate-500 text-[10px]">Open</span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
           </div>
         )}
       </div>
 
       {/* ============================================================ */}
-      {/* BOTTOM BAND 3: PAY 1 TO PAY 12 INSTALLMENTS & FINAL SAVE     */}
+      {/* BOTTOM BAND 3: UNLIMITED DYNAMIC PAYMENT INSTALLMENTS & SAVE  */}
       {/* ============================================================ */}
       <div className="bg-white rounded-xl border border-emerald-400 shadow-sm overflow-hidden">
         <div className="bg-gradient-to-r from-emerald-800 to-teal-700 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold">
             <Wallet className="w-4 h-4 text-amber-300" />
-            <span>BAND 3 — PAY 1 TO PAY 12 Installment Tracker, ADV EX DATE, TDS &amp; SAVE [Y/N]</span>
+            <span>BAND 3 — Dynamic Payment Installments ({payInstallments.length}), Auto Receipt Vouchers &amp; SAVE [Y/N]</span>
           </div>
           <button
             type="button"
-            onClick={() => setShowAllPay12((v) => !v)}
-            className="px-2.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold cursor-pointer"
+            onClick={() =>
+              setPayInstallments((prev) => [
+                ...prev,
+                {
+                  slot: prev.length + 1,
+                  date: docDate || todayISO(),
+                  refNo: '',
+                  amount: 0,
+                  bankMode: 'PUNJAB NATIONAL BANK',
+                },
+              ])
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer"
           >
-            {showAllPay12 ? 'Show PAY 1–4 Compact' : 'Expand All PAY 1–12 Slots'}
+            <Plus className="w-3.5 h-3.5" />
+            Add Payment Installment
           </button>
         </div>
 
         <div className="p-4 space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {(showAllPay12 ? payInstallments : payInstallments.slice(0, 4)).map((row, idx) => (
-              <div key={row.slot} className="rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-emerald-900">PAY {row.slot}</span>
-                  <input
-                    type="date"
-                    value={row.date}
-                    onChange={(e) =>
-                      setPayInstallments((p) =>
-                        p.map((x, i) => (i === idx ? { ...x, date: e.target.value } : x))
-                      )
-                    }
-                    className="px-1.5 py-0.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
-                  />
+            {payInstallments.map((row, idx) => (
+              <div key={`${row.slot}-${idx}`} className="rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="font-extrabold text-emerald-900">PAY {idx + 1}</span>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="date"
+                      value={row.date}
+                      onChange={(e) =>
+                        setPayInstallments((p) =>
+                          p.map((x, i) => (i === idx ? { ...x, date: e.target.value } : x))
+                        )
+                      }
+                      className="px-1.5 py-0.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
+                    />
+                    {payInstallments.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPayInstallments((p) =>
+                            p
+                              .filter((_, i) => i !== idx)
+                              .map((x, i) => ({ ...x, slot: i + 1 }))
+                          )
+                        }
+                        className="p-0.5 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                        title="Remove installment row"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="flex gap-1">
                   <input
@@ -4809,7 +4744,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                         p.map((x, i) => (i === idx ? { ...x, refNo: e.target.value } : x))
                       )
                     }
-                    placeholder="UTR / Chq Ref"
+                    placeholder="UTR / Chq / UPI Ref"
                     className="flex-1 min-w-0 px-1.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
                   />
                   <input
@@ -4825,6 +4760,24 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                     className="w-24 px-1.5 py-1 rounded border border-slate-300 bg-white font-mono-num font-bold text-right text-[11px]"
                   />
                 </div>
+                <select
+                  value={row.bankMode || 'PUNJAB NATIONAL BANK'}
+                  onChange={(e) =>
+                    setPayInstallments((p) =>
+                      p.map((x, i) => (i === idx ? { ...x, bankMode: e.target.value } : x))
+                    )
+                  }
+                  className="w-full px-1.5 py-1 rounded border border-slate-300 bg-white text-[11px] font-semibold"
+                >
+                  <option value="PUNJAB NATIONAL BANK">Bank: PUNJAB NATIONAL BANK</option>
+                  <option value="UPI">UPI</option>
+                  <option value="NEFT">NEFT</option>
+                  <option value="RTGS">RTGS</option>
+                  <option value="Cheque">Cheque</option>
+                  <option value="Cash">Cash</option>
+                  <option value="HDFC BANK">Bank: HDFC BANK</option>
+                  <option value="STATE BANK OF INDIA">Bank: SBI</option>
+                </select>
               </div>
             ))}
           </div>
@@ -4850,9 +4803,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               />
             </div>
             <div>
-              <label className="block font-bold text-slate-700 mb-1">PAYMENT DUE (After Pay 1–12)</label>
+              <label className="block font-bold text-slate-700 mb-1">TOTAL PAID &amp; PAYMENT DUE</label>
               <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-300 font-mono-num font-extrabold text-amber-950">
-                ₹ {formatINR(netPaymentDueAfterPay12)} (Paid ₹ {formatINR(totalPay1To12Paid)})
+                Due ₹ {formatINR(netPaymentDueAfterPay12)} (Paid ₹ {formatINR(totalPay1To12Paid)})
               </div>
             </div>
             <div>
@@ -5293,10 +5246,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           const file = dataUrlToFile(dataUrl, fileName || `lr-studio-${Date.now()}.jpg`);
           if (file) {
             void scanPhysicalLR(file).then((ocr) => {
-              if (ocr.ewbNo && !ewayBillNo.trim()) setEwayBillNo(ocr.ewbNo);
-              if (ocr.taxInvNo && !taxInvNo.trim()) setTaxInvNo(ocr.taxInvNo);
-              if (ocr.truckNo && !truckNo.trim()) setTruckNo(ocr.truckNo);
-              if (ocr.goodsDesc && !particulars.trim()) setParticulars(ocr.goodsDesc);
+              const r = ocr.result;
+              if (r?.ewayBillNo && !ewayBillNo.trim()) setEwayBillNo(r.ewayBillNo);
+              if (r?.taxInvNo && !taxInvNo.trim()) setTaxInvNo(r.taxInvNo);
+              if (r?.truckNo && !truckNo.trim()) setTruckNo(r.truckNo);
+              if (r?.particulars && !particulars.trim()) setParticulars(r.particulars);
             }).catch(() => {});
           }
         }}

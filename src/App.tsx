@@ -500,10 +500,14 @@ export default function App() {
   } | null>(null);
   const autoBackupTimerRef = useRef<number | null>(null);
 
-  // Universal Search (Ctrl+K)
+  // Universal Search (Ctrl+K) & Tally-Style F2 Quick Account Jump
   const [globalSearch, setGlobalSearch] = useState('');
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const globalSearchInputRef = useRef<HTMLInputElement | null>(null);
+  const [f2JumpModalOpen, setF2JumpModalOpen] = useState(false);
+  const [f2JumpQuery, setF2JumpQuery] = useState('');
+  const [f2HighlightIdx, setF2HighlightIdx] = useState(0);
+  const f2SearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Offline Sync Queue Status
   const [offlineSyncStatus, setOfflineSyncStatus] = useState<OfflineSyncSnapshot>(() =>
@@ -637,13 +641,73 @@ export default function App() {
         e.preventDefault();
         setSearchDropdownOpen(true);
         globalSearchInputRef.current?.focus();
+      } else if (e.key === 'F2' && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        setF2JumpQuery('');
+        setF2HighlightIdx(0);
+        setF2JumpModalOpen((prev) => {
+          const next = !prev;
+          if (next) {
+            window.setTimeout(() => f2SearchInputRef.current?.focus(), 20);
+          }
+          return next;
+        });
       } else if (e.key === 'Escape') {
         setSidebarOpen(false);
+        setF2JumpModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [erpSession]);
+  }, [erpSession, isScreenLocked]);
+
+  // Global Hybrid Desktop/Tablet Enter-to-Next-Field Keyboard Traversal
+  useEffect(() => {
+    if (!erpSession || isScreenLocked || f2JumpModalOpen || adminPinModalOpen) return;
+    const handleEnterNext = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.defaultPrevented) return;
+      const el = e.target as HTMLElement | null;
+      if (!el) return;
+      if (el === globalSearchInputRef.current || el === f2SearchInputRef.current) return;
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'TEXTAREA' || tag === 'BUTTON' || tag === 'A') return;
+      if (tag !== 'INPUT' && tag !== 'SELECT') return;
+      if (el.hasAttribute('data-enter-custom') || el.closest('[data-no-enter-nav="true"]')) return;
+      if (tag === 'INPUT') {
+        const inputEl = el as HTMLInputElement;
+        const t = (inputEl.type || 'text').toLowerCase();
+        if (
+          t === 'submit' ||
+          t === 'button' ||
+          t === 'checkbox' ||
+          t === 'radio' ||
+          t === 'file' ||
+          t === 'hidden' ||
+          inputEl.readOnly ||
+          inputEl.disabled
+        ) {
+          return;
+        }
+      }
+      const scope =
+        (el.closest('form') as HTMLElement | null) ||
+        (document.querySelector('main') as HTMLElement | null);
+      if (!scope) return;
+      const candidates = Array.from(
+        scope.querySelectorAll<HTMLElement>(
+          'input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([disabled]):not([readonly]), select:not([disabled])'
+        )
+      ).filter((node) => node.offsetParent !== null && node.tabIndex >= 0);
+      const idx = candidates.indexOf(el);
+      if (idx >= 0 && idx + 1 < candidates.length) {
+        e.preventDefault();
+        candidates[idx + 1].focus();
+      }
+    };
+    window.addEventListener('keydown', handleEnterNext);
+    return () => window.removeEventListener('keydown', handleEnterNext);
+  }, [erpSession, isScreenLocked, f2JumpModalOpen, adminPinModalOpen]);
 
   // Daily 8-File Google Drive auto-cleanup once per day when Drive token is active
   useEffect(() => {
@@ -2396,6 +2460,99 @@ export default function App() {
     isEffectiveMasterAdmin,
   ]);
 
+  const f2AccountDirectory = useMemo(() => {
+    const out: Array<{
+      key: string;
+      role: LedgerRoleType;
+      roleLabel: string;
+      name: string;
+      meta: string;
+      searchLower: string;
+    }> = [];
+    const seen = new Set<string>();
+    const add = (role: LedgerRoleType, roleLabel: string, name?: string, meta?: string) => {
+      const clean = String(name || '').trim();
+      if (!clean) return;
+      const k = `${role}::${clean.toLowerCase().replace(/\s+/g, ' ')}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      const m = String(meta || '').trim();
+      out.push({
+        key: k,
+        role,
+        roleLabel,
+        name: clean,
+        meta: m,
+        searchLower: `${clean} ${roleLabel} ${m}`.toLowerCase(),
+      });
+    };
+
+    parties.forEach((p) => {
+      if (p.partyType === 'Broker') {
+        add('broker', 'Broker', p.name, [p.pan, p.phone].filter(Boolean).join(' · '));
+      } else if (p.partyType === 'TruckOwner') {
+        add('owner', 'Lorry Owner', p.name, [p.pan, p.phone].filter(Boolean).join(' · '));
+      } else {
+        add('party', 'Billing Party', p.name, [p.gstin, p.city || p.address, p.phone].filter(Boolean).join(' · '));
+      }
+    });
+    vehicles.forEach((v) => {
+      add('vehicle', 'Vehicle', v.truckNo.toUpperCase(), [v.vehicleType, v.ownerName].filter(Boolean).join(' · '));
+      add('owner', 'Lorry Owner', v.ownerName, [v.truckNo, v.ownerPhone].filter(Boolean).join(' · '));
+    });
+    drivers.forEach((d) => {
+      add('driver', 'Driver', d.name, [d.dlNo ? `DL: ${d.dlNo}` : '', d.phone].filter(Boolean).join(' · '));
+    });
+    staffAccounts.forEach((s) => {
+      add('staff', 'Staff', s.displayName, `${s.role} (${s.staffCode})`);
+    });
+    staffCommissions.forEach((sc) => {
+      add('staff', 'Staff', sc.staffName, sc.wheelType || '');
+    });
+    visibleLorryHires.forEach((lh) => {
+      add('broker', 'Broker', lh.brokerName, lh.truckNo);
+      add('owner', 'Lorry Owner', lh.ownerName, lh.truckNo);
+      add('vehicle', 'Vehicle', lh.truckNo?.toUpperCase(), lh.ownerName || lh.brokerName);
+    });
+    visibleInvoices.forEach((inv) => {
+      add('party', 'Billing Party', inv.partyName, inv.partyGstin || inv.invoiceNo);
+    });
+    visibleConsignments.forEach((cn) => {
+      add('party', 'Billing Party', cn.billingPartyName || cn.consignorName, cn.cnNo);
+      add('vehicle', 'Vehicle', cn.truckNo?.toUpperCase(), cn.ownerName);
+      add('driver', 'Driver', cn.driverName, cn.truckNo);
+    });
+
+    return out.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
+  }, [parties, vehicles, drivers, staffAccounts, staffCommissions, visibleLorryHires, visibleInvoices, visibleConsignments]);
+
+  const f2FilteredAccounts = useMemo(() => {
+    const tokens = f2JumpQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return f2AccountDirectory.slice(0, 40);
+    const matched: typeof f2AccountDirectory = [];
+    for (let i = 0; i < f2AccountDirectory.length; i += 1) {
+      const entry = f2AccountDirectory[i];
+      if (tokens.every((t) => entry.searchLower.includes(t))) {
+        matched.push(entry);
+        if (matched.length >= 40) break;
+      }
+    }
+    return matched;
+  }, [f2AccountDirectory, f2JumpQuery]);
+
+  const handleJumpToF2Account = useCallback(
+    (role: LedgerRoleType, accountName: string) => {
+      setBusinessMode('FTL');
+      setDashboardFocusTx(false);
+      setRoleLedgerInitialRole(role);
+      setRoleLedgerInitialAccount(accountName);
+      setRoleLedgerFocusNonce((n) => n + 1);
+      setF2JumpModalOpen(false);
+      openOrSwitchTab('roleLedgers');
+    },
+    [openOrSwitchTab]
+  );
+
   useEffect(() => {
     if (!erpSession) return;
     let cancelled = false;
@@ -2553,26 +2710,25 @@ export default function App() {
     perm?: SheetTabId;
     highlightClass?: string;
   }> = [
-    // Operations
-    { id: 'dashboard', label: 'Dashboard (Clean Home)', group: 'Operations', icon: LayoutDashboard, perm: 'dashboard' },
+    // Operations (Exact Sequence 1..9 + Quotations/194C/Scanner/Lorry Hire/Vouchers/Notes)
     { id: 'allInOne', label: 'A. Bilty & Lorry Master Sheet', group: 'Operations', icon: ClipboardList, perm: 'allInOne' },
     { id: 'lr', label: 'Consignment Note (LR/CN)', group: 'Operations', icon: ScanLine, perm: 'lr' },
     { id: 'billing', label: 'Tax Invoice / Bill', group: 'Operations', icon: FileSpreadsheet, perm: 'billing' },
+    { id: 'ledger_party', label: '1. Party Master & Account Ledger', group: 'Operations', icon: BookOpen, perm: 'accounts' },
+    { id: 'ledger_owner', label: '2. Owner Master & Ledger', group: 'Operations', icon: Building2, perm: 'accounts' },
+    { id: 'ledger_broker', label: '3. Broker Master & Ledger', group: 'Operations', icon: Users, perm: 'accounts' },
+    { id: 'ledger_vehicle', label: '4. Lorry / Vehicle Master & Ledger', group: 'Operations', icon: Truck, perm: 'accounts' },
+    { id: 'ledger_driver', label: '5. Driver Master & Ledger', group: 'Operations', icon: Users, perm: 'accounts' },
+    { id: 'ledger_staff', label: '6. Staff Master & Monthly Ledger', group: 'Operations', icon: Coins, perm: 'commission' },
     { id: 'sidebar_quotation', label: 'Quotation (2-Page Legal)', group: 'Operations', icon: ClipboardList, perm: 'billing' },
     { id: 'sidebar_194c', label: 'Section 194C Declaration', group: 'Operations', icon: ShieldCheck, perm: 'billing' },
     { id: 'podScanner', label: 'POD & Low-KB Scanner', group: 'Operations', icon: PackageCheck, perm: 'lorryHire' },
-    { id: 'lorryHire', label: 'Lorry Hire Settlement', group: 'Operations', icon: Truck, perm: 'lorryHire' },
+    { id: 'lorryHire', label: 'Lorry Hire & POD Statement', group: 'Operations', icon: Truck, perm: 'lorryHire' },
     { id: 'transactions', label: 'Vouchers & Cash/Bank', group: 'Operations', icon: ArrowLeftRight, perm: 'accounts' },
     { id: 'bankImport', label: 'Credit/Debit Notes & Bank', group: 'Operations', icon: Landmark, perm: 'bankImport' },
     { id: 'reports', label: 'D. GST, Statutory Vault & ITR', group: 'Operations', icon: FileBarChart2, perm: 'reports' },
-    // Separate Role Ledgers (A–Z 100% Coverage)
-    { id: 'ledger_party', label: 'Party Account Ledger (Tally)', group: 'Separate Role Ledgers', icon: BookOpen, perm: 'accounts' },
-    { id: 'ledger_broker', label: 'Broker Ledger & Trip Sheet', group: 'Separate Role Ledgers', icon: Users, perm: 'accounts' },
-    { id: 'ledger_owner', label: 'Lorry Owner Ledger & Trip Sheet', group: 'Separate Role Ledgers', icon: Building2, perm: 'accounts' },
-    { id: 'ledger_driver', label: 'Driver Ledger & Trip Sheet', group: 'Separate Role Ledgers', icon: Users, perm: 'accounts' },
-    { id: 'ledger_vehicle', label: 'Vehicle Ledger & Trip Sheet', group: 'Separate Role Ledgers', icon: Truck, perm: 'accounts' },
-    { id: 'ledger_staff', label: 'Staff Dual-Ledger (Adv & Comm.)', group: 'Separate Role Ledgers', icon: Coins, perm: 'commission' },
     // Masters & Vault
+    { id: 'dashboard', label: 'Dashboard (Clean Home)', group: 'Masters & Vault', icon: LayoutDashboard, perm: 'dashboard' },
     { id: 'master', label: 'Unified Master Sheet (O/D/V/B)', group: 'Masters & Vault', icon: Building2, perm: 'master' },
     { id: 'partyDirectory', label: '1,000-Party Directory', group: 'Masters & Vault', icon: Users, perm: 'master' },
     { id: 'commission', label: 'Staff Details & Chart Entry', group: 'Masters & Vault', icon: Coins, perm: 'commission' },
@@ -3518,6 +3674,23 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {hasPermission('accounts') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setF2JumpQuery('');
+                  setF2HighlightIdx(0);
+                  setF2JumpModalOpen(true);
+                  window.setTimeout(() => f2SearchInputRef.current?.focus(), 20);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+                title="Press F2 anywhere to jump to any Party, Owner, Broker, Lorry, Driver or Staff Ledger"
+              >
+                <Search className="w-3 h-3" />
+                <span>F2 Ledger</span>
+              </button>
+            )}
 
             {hasPermission('allInOne') && (
               <button
@@ -5428,6 +5601,106 @@ export default function App() {
             >
               Reopen ERP Workspace
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tally-Style F2 Quick Account Search & Ledger Jump Modal */}
+      {f2JumpModalOpen && erpSession && (
+        <div
+          className="fixed inset-0 z-[100] flex items-start justify-center pt-14 bg-slate-900/60 p-3 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="F2 Quick Ledger Account Jump"
+          onClick={() => setF2JumpModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-xl bg-white rounded-2xl border-2 border-[#0D47A1] shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1565C0] text-white px-4 py-2.5 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-amber-300" />
+                <div>
+                  <h3 className="text-sm font-extrabold">F2 Quick Account Jump (Tally Ledger)</h3>
+                  <p className="text-[10px] text-blue-100">
+                    Search Party, Owner, Broker, Vehicle, Driver or Staff · Use ↑/↓ + Enter to open Ledger
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setF2JumpModalOpen(false)}
+                className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                aria-label="Close F2 Search"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-2">
+              <Search className="w-4 h-4 text-slate-400 shrink-0 ml-1" />
+              <input
+                ref={f2SearchInputRef}
+                type="text"
+                value={f2JumpQuery}
+                onChange={(e) => {
+                  setF2JumpQuery(e.target.value);
+                  setF2HighlightIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setF2JumpModalOpen(false);
+                  } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    setF2HighlightIdx((i) =>
+                      Math.min(Math.max(0, f2FilteredAccounts.length - 1), i + 1)
+                    );
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setF2HighlightIdx((i) => Math.max(0, i - 1));
+                  } else if (e.key === 'Enter' && f2FilteredAccounts[f2HighlightIdx]) {
+                    e.preventDefault();
+                    const picked = f2FilteredAccounts[f2HighlightIdx];
+                    handleJumpToF2Account(picked.role, picked.name);
+                  }
+                }}
+                placeholder="Type Party Name, Lorry No, Owner, Broker, Driver or Staff..."
+                className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+            <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+              {f2FilteredAccounts.length === 0 ? (
+                <div className="p-6 text-center text-slate-500">
+                  No matching account found for &ldquo;{f2JumpQuery}&rdquo;.
+                </div>
+              ) : (
+                f2FilteredAccounts.map((item, idx) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleJumpToF2Account(item.role, item.name)}
+                    className={`w-full text-left px-4 py-2 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                      idx === f2HighlightIdx
+                        ? 'bg-blue-50 text-blue-950'
+                        : 'hover:bg-slate-50 text-slate-900'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{item.name}</div>
+                      {item.meta && (
+                        <div className="text-[10px] text-slate-500 font-mono-num truncate">
+                          {item.meta}
+                        </div>
+                      )}
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-800 text-[10px] font-extrabold shrink-0">
+                      {item.roleLabel}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -1028,36 +1028,41 @@ function buildInvoiceDoc(
       `Bill ${invoice.invoiceNo || ''}`
     )}&cu=INR`;
 
+    const splitBankQrX = M + cw - 78;
+    const splitStampX = M + cw - 46;
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.35);
     doc.rect(M, bankBoxY, cw, 27);
+    doc.line(splitBankQrX, bankBoxY, splitBankQrX, bankBoxY + 27);
+    doc.line(splitStampX, bankBoxY, splitStampX, bankBoxY + 27);
+
     doc.setTextColor(0, 0, 0);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 42)}`, M + 2, bankBoxY + 5);
+    doc.setFontSize(7.1);
+    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 36)}`, M + 2, bankBoxY + 5);
     doc.text(
-      `Branch : ${String(selectedBank.branch || '').slice(0, 26)}${selectedBank.swift ? ` (SWIFT: ${selectedBank.swift})` : ''}`,
+      `Branch : ${String(selectedBank.branch || '').slice(0, 22)}${selectedBank.swift ? ` (SWIFT: ${selectedBank.swift})` : ''}`,
       M + 2,
       bankBoxY + 9.8
     );
-    doc.text(`A/c No : ${selectedBank.accountNo}`, M + 2, bankBoxY + 14.6);
+    doc.text(`A/c No : ${String(selectedBank.accountNo || '').slice(0, 34)}`, M + 2, bankBoxY + 14.6);
     doc.text(
-      `IFSC   : ${selectedBank.ifsc}  |  A/c: ${String(selectedBank.accountName || '').slice(0, 22)}`,
+      `IFSC   : ${selectedBank.ifsc}  |  A/c: ${String(selectedBank.accountName || '').slice(0, 18)}`,
       M + 2,
       bankBoxY + 19.4
     );
     if (selectedBank.upiId) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.6);
-      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 44)}`, M + 2, bankBoxY + 24.2);
+      doc.setFontSize(6.5);
+      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 38)}`, M + 2, bankBoxY + 24.2);
     }
 
-    // Scannable Vector UPI BANK QR exclusively beside Bank Details & Grand Total (Verify QR is strictly in top-right header)
-    const qrBoxX = M + cw - 58;
+    // Scannable Vector UPI BANK QR cleanly framed beside Bank Details, well clear of Stamp & Authorised Signatory
+    const qrBoxX = splitBankQrX + 7;
     drawVectorUpiQr(doc, upiUri, qrBoxX, bankBoxY + 2.2, 18);
 
-    // BOTTOM-RIGHT Company Stamp & Signature on FINAL PAGE of each copy
-    drawBottomRightStampAndSign(doc, assets, M + cw, bankBoxY + 5, 29, 16.5);
+    // BOTTOM-RIGHT Company Stamp & Signature inside dedicated isolated panel
+    drawBottomRightStampAndSign(doc, assets, M + cw - 1.5, bankBoxY + 5, 28, 16);
 
     const remBoxY = bankBoxY + 27;
     doc.rect(M, remBoxY, cw, 18.5);
@@ -1508,16 +1513,7 @@ function buildLR3CopyDoc(
       });
     }
 
-    // Scannable DRC LR Verification QR + Company Stamp BOTTOM-RIGHT corner
-    const lrVerifyPayload = `DRC|LR|${cn.cnNo || ''}|${cn.cnDate || ''}|${cn.truckNo || ''}|${cn.fromCity || ''}->${cn.toCity || ''}|${Number(cn.totalFreight || 0).toFixed(2)}|${company.gstin || ''}`;
-    drawVectorVerificationQr(
-      doc,
-      lrVerifyPayload,
-      x0 + cw - 55,
-      y0 + ch - 23.5,
-      orientation === 'l' ? 14 : 13,
-      'VERIFY QR'
-    );
+    // Clean BOTTOM-RIGHT Company Stamp & Authorised Signatory (VERIFY QR removed for crisp zero-clutter layout)
     drawBottomRightStampAndSign(doc, assets, x0 + cw - 2, y0 + ch - 24, 27, 15.5);
 
     // EXACT BOTTOM-CENTER FOOTER BORDER LABEL IN BOLD UPPERCASE
