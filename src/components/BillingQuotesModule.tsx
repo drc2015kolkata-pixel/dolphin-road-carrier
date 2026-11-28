@@ -460,7 +460,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     return () => window.removeEventListener('drc:form-save', onGlobalFormSave);
   }, [subTab]);
 
-  // Voice Pilot draft-only filler (never auto-saves or auto-prints)
+  // DOLPHIN AI draft-only filler (never auto-saves or auto-prints)
   useEffect(() => {
     const onVoiceDraftFill = (ev: Event) => {
       const fields = (ev as CustomEvent<VoiceDraftFields>).detail;

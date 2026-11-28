@@ -124,7 +124,22 @@ function createFallbackTwinDolphinWatermarkDataUrl(): string | undefined {
   }
 }
 
+let cachedCustomAssetsKey = '';
+let cachedCustomAssetsResult: PdfAssets | null = null;
+let cachedDefaultWatermarkDataUrl: string | undefined;
+
 async function getAssets(company?: CompanySettings): Promise<PdfAssets> {
+  const customKey = [
+    company?.logoDataUrl || '',
+    company?.customStampDataUrl || '',
+    company?.panCardPhotoDataUrl || '',
+    company?.watermarkDataUrl || '',
+  ].join('||');
+
+  if (cachedCustomAssetsResult && cachedCustomAssetsKey === customKey) {
+    return { ...cachedCustomAssetsResult };
+  }
+
   if (!cachedLogoDataUrl) {
     cachedLogoDataUrl =
       (await loadImageToCompressedDataUrl(DRC_RING_LOGO_URL, 640, 0.96)) ||
@@ -146,48 +161,28 @@ async function getAssets(company?: CompanySettings): Promise<PdfAssets> {
       }
     );
   }
-
-  let logoDataUrl = cachedLogoDataUrl;
-  if (company?.logoDataUrl) {
-    const normalizedLogo = await loadImageToCompressedDataUrl(company.logoDataUrl, 640, 0.95);
-    if (normalizedLogo) {
-      logoDataUrl = normalizedLogo;
-    }
+  if (!cachedDefaultWatermarkDataUrl && typeof OffscreenCanvas === 'undefined') {
+    cachedDefaultWatermarkDataUrl = createFallbackTwinDolphinWatermarkDataUrl();
   }
 
-  let stampDataUrl = cachedDefaultStampDataUrl;
-  if (company?.customStampDataUrl) {
-    const normalizedCustom = await loadImageToCompressedDataUrl(company.customStampDataUrl, 540, 0.94);
-    if (normalizedCustom) {
-      stampDataUrl = normalizedCustom;
-    }
-  }
+  const [normalizedLogo, normalizedCustom, normalizedPan, normalizedWatermark] = await Promise.all([
+    company?.logoDataUrl ? loadImageToCompressedDataUrl(company.logoDataUrl, 640, 0.95) : Promise.resolve(undefined),
+    company?.customStampDataUrl ? loadImageToCompressedDataUrl(company.customStampDataUrl, 540, 0.94) : Promise.resolve(undefined),
+    company?.panCardPhotoDataUrl ? loadImageToCompressedDataUrl(company.panCardPhotoDataUrl, 640, 0.94) : Promise.resolve(undefined),
+    company?.watermarkDataUrl ? loadImageToCompressedDataUrl(company.watermarkDataUrl, 520, 0.85) : Promise.resolve(undefined),
+  ]);
 
-  let panCropDataUrl = cachedPanCropDataUrl;
-  if (company?.panCardPhotoDataUrl) {
-    const normalizedPan = await loadImageToCompressedDataUrl(company.panCardPhotoDataUrl, 640, 0.94);
-    if (normalizedPan) {
-      panCropDataUrl = normalizedPan;
-    }
-  }
-
-  let watermarkDataUrl =
-    typeof OffscreenCanvas !== 'undefined'
-      ? undefined
-      : createFallbackTwinDolphinWatermarkDataUrl();
-  if (company?.watermarkDataUrl) {
-    const normalizedWatermark = await loadImageToCompressedDataUrl(company.watermarkDataUrl, 520, 0.85);
-    if (normalizedWatermark) {
-      watermarkDataUrl = normalizedWatermark;
-    }
-  }
-
-  return {
-    logoDataUrl,
-    stampDataUrl,
-    panCropDataUrl,
-    watermarkDataUrl,
+  const result: PdfAssets = {
+    logoDataUrl: normalizedLogo || cachedLogoDataUrl,
+    stampDataUrl: normalizedCustom || cachedDefaultStampDataUrl,
+    panCropDataUrl: normalizedPan || cachedPanCropDataUrl,
+    watermarkDataUrl: normalizedWatermark || cachedDefaultWatermarkDataUrl,
   };
+
+  cachedCustomAssetsKey = customKey;
+  cachedCustomAssetsResult = result;
+
+  return { ...result };
 }
 
 export interface PdfShareMeta {
@@ -860,21 +855,37 @@ export function printPdfDirect(pdf: GeneratedPdfResult): void {
   }
   const iframe = document.createElement('iframe');
   iframe.id = 'drc-silent-print-iframe';
+  iframe.title = pdf.title || 'DRC Print Job';
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
-  iframe.style.width = '0';
-  iframe.style.height = '0';
+  iframe.style.width = '1px';
+  iframe.style.height = '1px';
+  iframe.style.opacity = '0.01';
+  iframe.style.pointerEvents = 'none';
   iframe.style.border = '0';
-  iframe.src = pdf.blobUrl;
-  iframe.onload = () => {
+
+  let triggered = false;
+  const triggerPrint = () => {
+    if (triggered) return;
+    triggered = true;
     try {
-      iframe.contentWindow?.focus();
-      iframe.contentWindow?.print();
+      const win = iframe.contentWindow;
+      if (win) {
+        win.focus();
+        win.print();
+        return;
+      }
     } catch {
-      downloadPdfDirect(pdf);
+      // Fallback to download if browser blocks embedded PDF print
     }
+    downloadPdfDirect(pdf);
   };
+
+  iframe.onload = () => {
+    setTimeout(triggerPrint, 60);
+  };
+  iframe.src = pdf.blobUrl;
   document.body.appendChild(iframe);
 }
 

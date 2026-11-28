@@ -517,7 +517,9 @@ export interface LorryAdvanceRow {
   payeeType: 'Lorry Owner' | 'Broker' | 'Driver' | string;
   accountName: string;
   holderName?: string;
+  bankName?: string;
   bankAccountNo?: string;
+  bankIfsc?: string;
   upiId?: string;
   refNo?: string;
   advanceDate: string;
@@ -731,6 +733,7 @@ export interface StaffCommissionEntry {
   staffName: string;
   staffBankAccount?: string;
   staffUpiId?: string;
+  upiRefId?: string;
   challanNo: string;
   truckNo?: string;
   wheelType:

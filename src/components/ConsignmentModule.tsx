@@ -30,6 +30,7 @@ import {
   ConsignmentNote,
   Driver,
   DriveFolderName,
+  EwbExtensionLog,
   ExtraEwayBill,
   ExtraInsuranceItem,
   ExtraTaxInvoice,
@@ -95,7 +96,12 @@ import { useDebouncedValue } from '../hooks/useDebounce';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { EditableSearchSelect, YesNoSelect } from './EditableSearchSelect';
 import { SearchableSelect } from './SearchableSelect';
-import { downloadNicPartBJson, getEwayBillExpiryState, ParsedQrPayload } from '../lib/ewayBillUtils';
+import {
+  downloadNicPartBJson,
+  getEwayBillExpiryState,
+  ParsedQrPayload,
+  resolveEffectiveEwbValidUpto,
+} from '../lib/ewayBillUtils';
 import { filterBillingCustomerParties } from '../lib/partySeparation';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile, openCameraStreamWithFallback, stopMediaStream } from '../lib/cameraHelper';
@@ -292,6 +298,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   const [ewayBillNo, setEwayBillNo] = useState('');
   const [ewayBillDate, setEwayBillDate] = useState('');
   const [ewayBillValidUpto, setEwayBillValidUpto] = useState('');
+  const [ewbExtensions, setEwbExtensions] = useState<EwbExtensionLog[]>([]);
   const [ewayPlace, setEwayPlace] = useState('');
   const [ewayPinCode, setEwayPinCode] = useState('');
   const [ewbQrModalOpen, setEwbQrModalOpen] = useState(false);
@@ -1142,6 +1149,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     setEwayBillNo('');
     setEwayBillDate('');
     setEwayBillValidUpto('');
+    setEwbExtensions([]);
     setEwbTrackerMsg(null);
     setExtraTaxInvoices([]);
     setExtraEwayBills([]);
@@ -1257,6 +1265,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     setEwayBillNo(cn.ewayBillNo || '');
     setEwayBillDate(cn.ewayBillDate || '');
     setEwayBillValidUpto(cn.ewayBillValidUpto || '');
+    setEwbExtensions(Array.isArray(cn.ewbExtensions) ? cn.ewbExtensions : []);
     setEwayPlace(cn.ewayPlace || '');
     setEwayPinCode(cn.ewayPinCode || '');
     setEwbTrackerMsg(null);
@@ -1464,6 +1473,19 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     ewayBillValidUpto: ewayBillValidUpto.trim().slice(0, 30),
     ewayPlace: ewayPlace.trim().slice(0, 120),
     ewayPinCode: ewayPinCode.trim().slice(0, 10),
+    ...(ewbExtensions.filter((ex) => ex.validUpto.trim() || ex.extendedDate.trim()).length > 0
+      ? {
+          ewbExtensions: ewbExtensions
+            .filter((ex) => ex.validUpto.trim() || ex.extendedDate.trim())
+            .slice(0, 100)
+            .map((ex, idx) => ({
+              extNo: idx + 1,
+              extendedDate: (ex.extendedDate || todayISO()).trim().slice(0, 20),
+              validUpto: (ex.validUpto || '').trim().slice(0, 30),
+              ...(ex.reason ? { reason: ex.reason.trim().slice(0, 160) } : {}),
+            })),
+        }
+      : { ewbExtensions: [] }),
     extraTaxInvoices: hasTaxInvoice
       ? extraTaxInvoices
           .filter((x) => x.no.trim())
@@ -1700,8 +1722,12 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
         header: 'Status & EWB Tracker',
         cellClassName: 'whitespace-nowrap',
         render: (cn) => {
-          const allEwbStates = [
+          const effectiveMainValid = resolveEffectiveEwbValidUpto(
             cn.ewayBillValidUpto,
+            cn.ewbExtensions
+          );
+          const allEwbStates = [
+            effectiveMainValid,
             ...(cn.extraEwayBills || []).map((e) => e.validUpto),
           ]
             .map((dt) => getEwayBillExpiryState(dt))
@@ -1709,7 +1735,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
           const ewbSt =
             allEwbStates.find((s) => s.status === 'expired') ||
             allEwbStates[0] ||
-            getEwayBillExpiryState(cn.ewayBillValidUpto);
+            getEwayBillExpiryState(effectiveMainValid);
           return (
             <div className="flex flex-wrap items-center gap-1">
               <span className={`font-semibold ${cn.billed ? 'text-emerald-700' : 'text-orange-700'}`}>
@@ -1990,6 +2016,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                 cnNo,
                 ewayBillNo,
                 ewayBillValidUpto,
+                ewbExtensions,
               }}
               scopeLabel={truckNo.trim() ? truckNo.trim().toUpperCase() : 'LR / Fleet'}
               compact
@@ -3333,10 +3360,12 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
 
           <div className="md:col-span-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <label className="font-bold text-slate-800">E-Way Bill Master Link ({autoAtomicCn && !editingId ? 'Auto CN' : cnNo})</label>
-                {ewayBillValidUpto && (() => {
-                  const st = getEwayBillExpiryState(ewayBillValidUpto);
+                {(() => {
+                  const effectiveValid = resolveEffectiveEwbValidUpto(ewayBillValidUpto, ewbExtensions);
+                  if (!effectiveValid) return null;
+                  const st = getEwayBillExpiryState(effectiveValid);
                   return (
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
@@ -3347,12 +3376,30 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                             : 'bg-emerald-100 text-emerald-800'
                       }`}
                     >
-                      {st.label}
+                      {ewbExtensions.length > 0 ? `Ext #${ewbExtensions.length}: ${st.label}` : st.label}
                     </span>
                   );
                 })()}
               </div>
               <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEwbExtensions((prev) => [
+                      ...prev,
+                      {
+                        extNo: prev.length + 1,
+                        extendedDate: todayISO(),
+                        validUpto: '',
+                        reason: '',
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer"
+                >
+                  <Plus className="w-3 h-3" />
+                  Add EWB Extension ({ewbExtensions.length})
+                </button>
                 <button
                   type="button"
                   onClick={() => setEwbQrModalOpen(true)}
@@ -3416,6 +3463,59 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                 className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
               />
             </div>
+            {ewbExtensions.length > 0 && (
+              <div className="space-y-1.5 pt-1 border-t border-amber-200 bg-amber-50/60 p-2 rounded">
+                <div className="text-[10px] font-extrabold text-amber-900 uppercase">
+                  Extended E-Way Bill Validity Log ({ewbExtensions.length} Extension{ewbExtensions.length > 1 ? 's' : ''})
+                </div>
+                {ewbExtensions.map((ext, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
+                    <span className="sm:col-span-2 text-[10px] font-bold text-amber-800">
+                      Ext #{idx + 1}
+                    </span>
+                    <input
+                      type="datetime-local"
+                      aria-label={`Extension ${idx + 1} Valid Upto Date & Time`}
+                      value={ext.validUpto}
+                      onChange={(e) =>
+                        setEwbExtensions((prev) =>
+                          prev.map((row, i) =>
+                            i === idx
+                              ? {
+                                  ...row,
+                                  validUpto: e.target.value,
+                                  extendedDate: e.target.value.slice(0, 10) || row.extendedDate,
+                                }
+                              : row
+                          )
+                        )
+                      }
+                      title="Extended Valid Upto Date & Time"
+                      className="sm:col-span-4 px-2 py-1 rounded border border-amber-300 bg-white font-mono-num text-[11px]"
+                    />
+                    <input
+                      type="text"
+                      value={ext.reason || ''}
+                      onChange={(e) =>
+                        setEwbExtensions((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, reason: e.target.value } : row))
+                        )
+                      }
+                      placeholder="Reason / Vehicle Note (e.g. Transhipment / Highway Delay)"
+                      className="sm:col-span-5 px-2 py-1 rounded border border-amber-300 bg-white text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEwbExtensions((prev) => prev.filter((_, i) => i !== idx))}
+                      className="sm:col-span-1 inline-flex items-center justify-center p-1 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                      title="Remove extension"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input
                 type="text"

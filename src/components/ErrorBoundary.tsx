@@ -4,6 +4,8 @@ import { revokeThermalMemoryCooledUrls } from '../lib/selfHealing';
 
 interface Props {
   children: ReactNode;
+  compact?: boolean;
+  sectionLabel?: string;
 }
 
 interface State {
@@ -52,6 +54,34 @@ export class ErrorBoundary extends Component<Props, State> {
         }
       } catch {
         // Keep raw error message
+      }
+
+      if (this.props.compact) {
+        return (
+          <div className="my-3 bg-white rounded-xl border border-amber-300 shadow-sm p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 text-amber-900 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold">
+                    {this.props.sectionLabel
+                      ? `${this.props.sectionLabel} — Silent Watchdog Recovery`
+                      : 'Section Auto-Recovery Triggered'}
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5 break-words">{friendlyDetail}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={this.handleSafeRepairAndRetry}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 transition-colors cursor-pointer shrink-0"
+              >
+                <Wrench className="w-3.5 h-3.5" />
+                Restore Section
+              </button>
+            </div>
+          </div>
+        );
       }
 
       return (

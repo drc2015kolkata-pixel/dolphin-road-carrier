@@ -30,6 +30,7 @@ import {
   CompanySettings,
   ConsignmentNote,
   DEFAULT_COMPANY_SETTINGS,
+  Driver,
   DriveFolderName,
   LorryAdvanceRow,
   LorryHire,
@@ -105,6 +106,7 @@ interface LorryHirePodModuleProps {
   consignments: ConsignmentNote[];
   parties?: Party[];
   vehicles?: Vehicle[];
+  drivers?: Driver[];
   staffAccounts?: StaffAccount[];
   staffCommissions?: StaffCommissionEntry[];
   company?: CompanySettings;
@@ -185,6 +187,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   consignments,
   parties = [],
   vehicles = [],
+  drivers = [],
   staffAccounts = [],
   staffCommissions = [],
   company,
@@ -2030,173 +2033,222 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
             </div>
 
             <div className="space-y-2">
-              {activeAdvanceRows.map((adv, idx) => (
-                <div
-                  key={idx}
-                  className="bg-white p-2.5 rounded border border-slate-200 space-y-2"
-                >
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2 items-end">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                        Payee Type
-                      </label>
-                      <SearchableSelect
-                        ariaLabel={`Advance ${idx + 1} Payee Type`}
-                        value={adv.payeeType}
-                        onChange={(val) =>
-                          setAdvances((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, payeeType: val } : r))
-                          )
-                        }
-                        options={[
-                          { value: 'Broker', label: 'Broker' },
-                          { value: 'Lorry Owner', label: 'Lorry Owner' },
-                          { value: 'Driver', label: 'Driver' },
-                        ]}
-                        triggerClassName="!py-1.5 !font-semibold"
-                      />
-                    </div>
-                    <div className="md:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                        Account Name / Bank
-                      </label>
-                      <SearchableSelect
-                        ariaLabel={`Advance ${idx + 1} Account Name`}
-                        value={adv.accountName}
-                        onChange={(val) =>
-                          setAdvances((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, accountName: val } : r))
-                          )
-                        }
-                        options={sortAlphaList(
-                          adv.accountName &&
-                            !accountBankOptions.some((o) => o.toLowerCase() === adv.accountName.toLowerCase())
-                            ? [...accountBankOptions, adv.accountName]
-                            : accountBankOptions
-                        ).map((opt) => ({ value: opt, label: opt }))}
-                        triggerClassName="!py-1.5"
-                        searchPlaceholder="Search bank / account..."
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                        Advance Date
-                      </label>
-                      <input
-                        type="date"
-                        value={adv.advanceDate}
-                        onChange={(e) =>
-                          setAdvances((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, advanceDate: e.target.value } : r))
-                          )
-                        }
-                        className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                        Mode
-                      </label>
-                      <EditableSearchSelect
-                        ariaLabel={`Advance ${idx + 1} Mode`}
-                        value={adv.mode}
-                        onChange={(val) =>
-                          setAdvances((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, mode: val } : r))
-                          )
-                        }
-                        options={getEffectiveDropdownList(effectiveCompany, 'paymentModes')}
-                        onAddOption={(val) => addDropdownItem(ownerUid, effectiveCompany, 'paymentModes', val)}
-                        onEditOption={(oldV, newV) => editDropdownItem(ownerUid, effectiveCompany, 'paymentModes', oldV, newV)}
-                        onDeleteOption={(val) => deleteDropdownItem(ownerUid, effectiveCompany, 'paymentModes', val)}
-                        placeholder="Payment Mode..."
-                      />
-                    </div>
-                    <div className="flex items-end gap-1.5">
-                      <div className="flex-1">
+              {activeAdvanceRows.map((adv, idx) => {
+                const pTypeLower = String(adv.payeeType || '').toLowerCase();
+                const isDriverPayee = pTypeLower.includes('driver');
+                const isBrokerPayee = pTypeLower.includes('broker');
+                const matchedPayees = isDriverPayee
+                  ? drivers.map((d) => ({
+                      value: d.name,
+                      label: d.name,
+                      subLabel: [d.dlNo ? `DL: ${d.dlNo}` : '', d.phone || '', d.bankName || ''].filter(Boolean).join(' · '),
+                      bankName: d.bankName || '',
+                      bankAccountNo: d.bankAccountNo || '',
+                      bankIfsc: d.bankIfsc || '',
+                      extraInfo: [d.phone ? `Mob: ${d.phone}` : '', d.dlNo ? `DL: ${d.dlNo}` : ''].filter(Boolean).join(' · '),
+                    }))
+                  : (isBrokerPayee ? brokerParties : ownerParties).map((p) => ({
+                      value: p.name,
+                      label: p.name,
+                      subLabel: [p.phone || '', p.pan ? `PAN: ${p.pan}` : '', p.bankName || ''].filter(Boolean).join(' · '),
+                      bankName: p.bankName || '',
+                      bankAccountNo: p.bankAccountNo || '',
+                      bankIfsc: p.bankIfsc || '',
+                      extraInfo: [p.phone ? `Mob: ${p.phone}` : '', p.pan ? `PAN: ${p.pan}` : ''].filter(Boolean).join(' · '),
+                    }));
+
+                const selectedPayeeName = adv.holderName || '';
+                const matchedPayeeMeta = matchedPayees.find(
+                  (m) => m.value.trim().toLowerCase() === selectedPayeeName.trim().toLowerCase()
+                );
+                const resolvedBankName = adv.bankName || matchedPayeeMeta?.bankName || '';
+                const resolvedBankAc = adv.bankAccountNo || matchedPayeeMeta?.bankAccountNo || '';
+                const resolvedBankIfsc = adv.bankIfsc || matchedPayeeMeta?.bankIfsc || '';
+                const payeeOptions = sortAlphaList(
+                  selectedPayeeName &&
+                    !matchedPayees.some((m) => m.value.toLowerCase() === selectedPayeeName.toLowerCase())
+                    ? [...matchedPayees.map((m) => m.value), selectedPayeeName]
+                    : matchedPayees.map((m) => m.value)
+                ).map((name) => {
+                  const found = matchedPayees.find((m) => m.value === name);
+                  return { value: name, label: found?.subLabel ? `${name} (${found.subLabel})` : name };
+                });
+
+                const applyRowPatch = (patch: Partial<LorryAdvanceRow>) => {
+                  setAdvances((prev) => {
+                    const base = prev.length > 0 ? prev : [DEFAULT_ADVANCE_ROW()];
+                    return base.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+                  });
+                };
+
+                return (
+                  <div
+                    key={idx}
+                    className="bg-white p-2.5 rounded border border-slate-200 space-y-2"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2 items-end">
+                      <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
-                          Amount (₹)
+                          Paid To (Role)
                         </label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0}
-                          value={adv.amount}
-                          onChange={(e) =>
-                            setAdvances((prev) =>
-                              prev.map((r, i) =>
-                                i === idx ? { ...r, amount: Number(e.target.value) || 0 } : r
-                              )
-                            )
+                        <SearchableSelect
+                          ariaLabel={`Advance ${idx + 1} Paid To Role`}
+                          value={adv.payeeType}
+                          onChange={(val) =>
+                            applyRowPatch({
+                              payeeType: val,
+                              holderName: '',
+                              bankName: '',
+                              bankAccountNo: '',
+                              bankIfsc: '',
+                            })
                           }
-                          className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-right"
+                          options={[
+                            { value: 'Driver', label: 'Driver' },
+                            { value: 'Lorry Owner', label: 'Lorry Owner' },
+                            { value: 'Broker', label: 'Broker' },
+                          ]}
+                          triggerClassName="!py-1.5 !font-semibold"
                         />
                       </div>
-                      {hasMultiAdvance && activeAdvanceRows.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setAdvances((prev) => prev.filter((_, i) => i !== idx))}
-                          className="p-1.5 rounded text-red-600 hover:bg-red-50 cursor-pointer"
-                          title="Remove advance row"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <div className="md:col-span-2">
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                          Payee ({adv.payeeType || 'Person'}) & Bank Preview
+                        </label>
+                        <SearchableSelect
+                          ariaLabel={`Advance ${idx + 1} Payee Person`}
+                          value={selectedPayeeName}
+                          onChange={(val) => {
+                            const meta = matchedPayees.find(
+                              (m) => m.value.trim().toLowerCase() === val.trim().toLowerCase()
+                            );
+                            applyRowPatch({
+                              holderName: val,
+                              bankName: meta?.bankName || '',
+                              bankAccountNo: meta?.bankAccountNo || '',
+                              bankIfsc: meta?.bankIfsc || '',
+                              accountName: meta?.bankName
+                                ? `${val} — ${meta.bankName}`
+                                : adv.accountName || val,
+                            });
+                          }}
+                          options={payeeOptions}
+                          triggerClassName="!py-1.5"
+                          placeholder={`Select ${adv.payeeType || 'Payee'}...`}
+                          searchPlaceholder={`Search ${adv.payeeType || 'Payee'}...`}
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                          Advance Date
+                        </label>
+                        <input
+                          type="date"
+                          value={adv.advanceDate}
+                          onChange={(e) => applyRowPatch({ advanceDate: e.target.value })}
+                          className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                          Mode
+                        </label>
+                        <EditableSearchSelect
+                          ariaLabel={`Advance ${idx + 1} Mode`}
+                          value={adv.mode}
+                          onChange={(val) => applyRowPatch({ mode: val })}
+                          options={getEffectiveDropdownList(effectiveCompany, 'paymentModes')}
+                          onAddOption={(val) => addDropdownItem(ownerUid, effectiveCompany, 'paymentModes', val)}
+                          onEditOption={(oldV, newV) => editDropdownItem(ownerUid, effectiveCompany, 'paymentModes', oldV, newV)}
+                          onDeleteOption={(val) => deleteDropdownItem(ownerUid, effectiveCompany, 'paymentModes', val)}
+                          placeholder="Payment Mode..."
+                        />
+                      </div>
+                      <div className="flex items-end gap-1.5">
+                        <div className="flex-1">
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                            Amount (₹)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min={0}
+                            value={adv.amount}
+                            onChange={(e) => applyRowPatch({ amount: Number(e.target.value) || 0 })}
+                            className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-right"
+                          />
+                        </div>
+                        {hasMultiAdvance && activeAdvanceRows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setAdvances((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1.5 rounded text-red-600 hover:bg-red-50 cursor-pointer"
+                            title="Remove advance row"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {(selectedPayeeName || resolvedBankName || resolvedBankAc || resolvedBankIfsc) && (
+                      <div className="px-2.5 py-1.5 rounded bg-blue-50 border border-blue-200 text-[11px] text-blue-950 flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          <strong>Saved Bank Details ({adv.payeeType}):</strong>{' '}
+                          {resolvedBankName || 'Bank N/A'} · A/c:{' '}
+                          <span className="font-mono-num font-bold">{resolvedBankAc || 'Not Saved'}</span> · IFSC:{' '}
+                          <span className="font-mono-num font-bold">{resolvedBankIfsc || '-'}</span>
+                          {matchedPayeeMeta?.extraInfo ? ` · ${matchedPayeeMeta.extraInfo}` : ''}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-700">
+                          Auto-posts to {adv.payeeType} Tally Ledger
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 md:grid-cols-6 gap-2 items-center text-[11px]">
+                      <input
+                        type="text"
+                        value={adv.accountName || ''}
+                        onChange={(e) => applyRowPatch({ accountName: e.target.value })}
+                        placeholder="Paid From / Bank A/c"
+                        className="px-2 py-1 rounded border border-slate-200 bg-slate-50"
+                      />
+                      <input
+                        type="text"
+                        value={adv.bankName || ''}
+                        onChange={(e) => applyRowPatch({ bankName: e.target.value })}
+                        placeholder="Payee Bank Name"
+                        className="px-2 py-1 rounded border border-slate-200 bg-slate-50"
+                      />
+                      <input
+                        type="text"
+                        value={adv.bankAccountNo || ''}
+                        onChange={(e) => applyRowPatch({ bankAccountNo: e.target.value })}
+                        placeholder="Payee A/c No."
+                        className="px-2 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num"
+                      />
+                      <input
+                        type="text"
+                        value={adv.bankIfsc || ''}
+                        onChange={(e) => applyRowPatch({ bankIfsc: e.target.value.toUpperCase() })}
+                        placeholder="IFSC Code"
+                        className="px-2 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num uppercase"
+                      />
+                      <input
+                        type="text"
+                        value={adv.refNo || ''}
+                        onChange={(e) => applyRowPatch({ refNo: e.target.value })}
+                        placeholder="UPI / UTR Ref No."
+                        className="px-2 py-1 rounded border border-amber-300 bg-amber-50/40 font-mono-num font-semibold"
+                      />
+                      <div className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 font-mono-num font-bold text-emerald-900 text-right">
+                        Running Bal: ₹{formatINR(advanceRunningBalances[idx] ?? balancePayable)}
+                      </div>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 md:grid-cols-5 gap-2 items-center text-[11px]">
-                    <input
-                      type="text"
-                      value={adv.holderName || ''}
-                      onChange={(e) =>
-                        setAdvances((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, holderName: e.target.value } : r))
-                        )
-                      }
-                      placeholder="Holder Name"
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50"
-                    />
-                    <input
-                      type="text"
-                      value={adv.bankAccountNo || ''}
-                      onChange={(e) =>
-                        setAdvances((prev) =>
-                          prev.map((r, i) =>
-                            i === idx ? { ...r, bankAccountNo: e.target.value } : r
-                          )
-                        )
-                      }
-                      placeholder="A/c No."
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num"
-                    />
-                    <input
-                      type="text"
-                      value={adv.upiId || ''}
-                      onChange={(e) =>
-                        setAdvances((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, upiId: e.target.value } : r))
-                        )
-                      }
-                      placeholder="UPI ID"
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num"
-                    />
-                    <input
-                      type="text"
-                      value={adv.refNo || ''}
-                      onChange={(e) =>
-                        setAdvances((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, refNo: e.target.value } : r))
-                        )
-                      }
-                      placeholder="UTR / Cheque / Ref No."
-                      className="px-2 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num"
-                    />
-                    <div className="px-2 py-1 rounded bg-emerald-50 border border-emerald-200 font-mono-num font-bold text-emerald-900 text-right">
-                      Running Bal: ₹{formatINR(advanceRunningBalances[idx] ?? balancePayable)}
-                    </div>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
             <div className="flex justify-end text-xs font-extrabold text-slate-900 pt-1">
               <span>

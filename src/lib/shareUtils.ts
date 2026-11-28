@@ -44,7 +44,7 @@ export function buildWhatsAppShareHref(params: {
 }): string {
   const phone = normalizeIndianWhatsAppPhone(params.phone);
   const encoded = encodeURIComponent(params.message);
-  return phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  return phone ? `whatsapp://send?phone=${phone}&text=${encoded}` : `whatsapp://send?text=${encoded}`;
 }
 
 export function buildNativeWhatsAppProtocolHref(params: {

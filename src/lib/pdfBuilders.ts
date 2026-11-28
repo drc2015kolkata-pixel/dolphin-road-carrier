@@ -22,6 +22,7 @@ import {
   sanitizeFileName,
   todayISO,
 } from './formatters';
+import { resolveEffectiveEwbValidUpto } from './ewayBillUtils';
 import type { TallyLedgerStatement } from './tallyLedgerEngine';
 
 export type PdfOrientation = 'p' | 'l';
@@ -1302,8 +1303,9 @@ function buildLR3CopyDoc(
         ? allInvoices.map((x) => x.no).join(', ')
         : '-';
     const ewbSummary = allEwbs.length > 0 ? allEwbs.map((x) => x.no).join(', ') : '-';
-    const ewbValidShort = cn.ewayBillValidUpto
-      ? ` (Valid: ${cn.ewayBillValidUpto.replace('T', ' ').slice(0, 16)})`
+    const effectiveEwbValid = resolveEffectiveEwbValidUpto(cn.ewayBillValidUpto, cn.ewbExtensions);
+    const ewbValidShort = effectiveEwbValid
+      ? ` (Valid: ${effectiveEwbValid.replace('T', ' ').slice(0, 16)})`
       : '';
     doc.text(`TAX INV. No : ${invSummary.slice(0, 34)}`, x0 + b1W + b2W + 2.5, row1Y + 5);
     doc.text(`STOCK TRF   : ${cn.stockTransfer ? 'YES' : 'NO'}   |   INV DT: ${formatDateDDMMYYYY(cn.taxInvDate) || '-'}`, x0 + b1W + b2W + 2.5, row1Y + 9.8);

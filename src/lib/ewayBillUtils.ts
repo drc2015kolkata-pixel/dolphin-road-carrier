@@ -174,6 +174,35 @@ export function parseQrOrEwbPayload(rawInput: string): ParsedQrPayload {
   };
 }
 
+export function resolveEffectiveEwbValidUpto(
+  initialValidUpto?: string,
+  ewbExtensions?: Array<{ validUpto?: string; extendedDate?: string }>
+): string {
+  const candidates: string[] = [];
+  const initTrim = String(initialValidUpto || '').trim();
+  if (initTrim) candidates.push(initTrim);
+  for (const ext of ewbExtensions || []) {
+    const v = String(ext?.validUpto || '').trim();
+    if (v) candidates.push(v);
+  }
+  if (candidates.length === 0) return '';
+  let bestStr = candidates[0];
+  let bestTs = -Infinity;
+  for (const raw of candidates) {
+    const normalized = raw.length === 10 ? `${raw}T23:59:59` : raw;
+    const ts = new Date(normalized).getTime();
+    if (!Number.isNaN(ts)) {
+      if (ts >= bestTs) {
+        bestTs = ts;
+        bestStr = raw;
+      }
+    } else if (bestTs === -Infinity) {
+      bestStr = raw;
+    }
+  }
+  return bestStr;
+}
+
 export function getEwayBillExpiryState(validUpto?: string): EwayBillExpiryState {
   if (!validUpto || !validUpto.trim()) {
     return { status: 'unset', hoursLeft: null, label: 'No Validity Set' };
@@ -234,9 +263,10 @@ export function evaluateEway8HourAlarms(
 
     if (hasUnloadingRecorded) continue;
 
+    const effectiveValidUpto = resolveEffectiveEwbValidUpto(cn.ewayBillValidUpto, cn.ewbExtensions);
     const ewbCandidates: Array<{ ewbNo: string; validUpto?: string }> = [
-      ...(cn.ewayBillValidUpto
-        ? [{ ewbNo: cn.ewayBillNo || cn.cnNo, validUpto: cn.ewayBillValidUpto }]
+      ...(effectiveValidUpto
+        ? [{ ewbNo: cn.ewayBillNo || cn.cnNo, validUpto: effectiveValidUpto }]
         : []),
       ...(cn.extraEwayBills || []).map((e) => ({
         ewbNo: e.no || cn.ewayBillNo || cn.cnNo,

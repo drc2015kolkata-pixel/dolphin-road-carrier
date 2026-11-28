@@ -129,6 +129,7 @@ import { deleteIdbObject, loadIdbObject, saveIdbObject } from '../lib/indexedDbS
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile } from '../lib/cameraHelper';
 import { scanPhysicalLR } from '../lib/ocrEngine';
+import { getEwayBillExpiryState, resolveEffectiveEwbValidUpto } from '../lib/ewayBillUtils';
 
 interface AllInOneEntrySheetProps {
   divisionMode: BusinessMode;
@@ -198,7 +199,9 @@ const DEFAULT_ADV_ROW = (): LorryAdvanceRow => ({
   payeeType: 'Lorry Owner',
   accountName: 'PUNJAB NATIONAL BANK',
   holderName: '',
+  bankName: '',
   bankAccountNo: '',
+  bankIfsc: '',
   upiId: '',
   refNo: '',
   advanceDate: todayISO(),
@@ -243,6 +246,14 @@ function diffDaysInclusive(fromDate: string, toDate: string): number {
   if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return 0;
   const diff = Math.round((b.getTime() - a.getTime()) / (1000 * 60 * 60 * 24));
   return Math.max(0, diff);
+}
+
+function toDateTimeLocalInputValue(val?: string): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) return s.slice(0, 16);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s}T23:59`;
+  return '';
 }
 
 const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
@@ -556,6 +567,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [staffName, setStaffName] = useState(() => staffAccounts[0]?.displayName || 'Field Booking Staff');
   const [staffBankAccount, setStaffBankAccount] = useState('');
   const [staffUpiId, setStaffUpiId] = useState('');
+  const [staffUpiRefId, setStaffUpiRefId] = useState('');
   const [bankUpiModalOpen, setBankUpiModalOpen] = useState(false);
   const [bankUpiEditUnlocked, setBankUpiEditUnlocked] = useState(false);
   const [staffEntryType, setStaffEntryType] = useState<'Commission' | 'Advance Taken' | 'Paid'>('Commission');
@@ -844,21 +856,26 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setDraftWheelRates({ ...DEFAULT_WHEEL_RATES, ...(company.dropdownMaster?.wheelCommissionRates || {}) });
   }, [company.dropdownMaster?.wheelCommissionRates]);
 
+  const matchedStaffProfile = useMemo(
+    () =>
+      staffAccounts.find(
+        (s) => s.displayName.trim().toLowerCase() === staffName.trim().toLowerCase()
+      ) || null,
+    [staffAccounts, staffName]
+  );
+
   // Sync Staff Bank & UPI on staff change (locked by default)
   useEffect(() => {
     if (bankUpiEditUnlocked || editingStaffId) return;
-    const matched = staffAccounts.find(
-      (s) => s.displayName.trim().toLowerCase() === staffName.trim().toLowerCase()
-    );
-    if (matched) {
+    if (matchedStaffProfile) {
       setStaffBankAccount(
-        matched.bankAccountNo
-          ? `${matched.bankName ? `${matched.bankName} ` : ''}${matched.bankAccountNo}${matched.bankIfsc ? ` (${matched.bankIfsc})` : ''}`
+        matchedStaffProfile.bankAccountNo
+          ? `${matchedStaffProfile.bankName ? `${matchedStaffProfile.bankName} ` : ''}${matchedStaffProfile.bankAccountNo}${matchedStaffProfile.bankIfsc ? ` (${matchedStaffProfile.bankIfsc})` : ''}`
           : ''
       );
-      setStaffUpiId(matched.upiId || '');
+      setStaffUpiId(matchedStaffProfile.upiId || '');
     }
-  }, [staffName, staffAccounts, bankUpiEditUnlocked, editingStaffId]);
+  }, [matchedStaffProfile, bankUpiEditUnlocked, editingStaffId]);
 
   // Auto compute detention days when DETN FROM & DETN TO both entered
   useEffect(() => {
@@ -1174,6 +1191,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setStaffPayCategory('Commission');
     setStaffSettledZero(false);
     setStaffRemarks('');
+    setStaffUpiRefId('');
     setMultiAdvances([]);
     setMultiPaidReturns([]);
     setMultiBalanceDates([]);
@@ -1243,7 +1261,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       ewayPinCode: ewayPinCode.trim(),
       hasMultiEwayBill: hasMultiEwb,
       extraEwayBills: (hasMultiEwb ? extraEwayBills : []).slice(0, 50),
-      ewbExtensions: ewbExtensions.slice(0, 10),
+      ewbExtensions: ewbExtensions
+        .filter((ex) => ex.validUpto.trim() || ex.extendedDate.trim())
+        .slice(0, 100),
       valueOfGoods: Number(valueOfGoods || 0),
       truckNo: cnTruckValue,
       extraVehicles: (hasMultiVehicle ? extraVehicles : []).slice(0, 50),
@@ -1512,7 +1532,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               payeeType: a.payeeType || 'Lorry Owner',
               accountName: a.accountName || '',
               holderName: a.holderName || '',
+              bankName: a.bankName || '',
               bankAccountNo: a.bankAccountNo || '',
+              bankIfsc: a.bankIfsc || '',
               upiId: a.upiId || '',
               refNo: a.refNo || '',
               advanceDate: a.advanceDate || docDate,
@@ -1637,7 +1659,8 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             Number(travellingAmt || 0) > 0 ||
             Number(miscAmt || 0) > 0 ||
             Number(staffAdvanceAmt || 0) > 0 ||
-            Number(staffMonthlyPaidAmt || 0) > 0)
+            Number(staffMonthlyPaidAmt || 0) > 0 ||
+            Boolean(staffUpiRefId.trim()))
         ) {
           const scId = editingStaffId || makeSafeDocId('comm');
           const scPayload: Record<string, unknown> = {
@@ -1647,6 +1670,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             staffName: staffName.trim(),
             staffBankAccount: staffBankAccount.trim(),
             staffUpiId: staffUpiId.trim(),
+            upiRefId: staffUpiRefId.trim(),
             challanNo: docNo.trim(),
             truckNo: cnTruckValue,
             wheelType,
@@ -1797,6 +1821,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       editingStaffId,
       staffBankAccount,
       staffUpiId,
+      staffUpiRefId,
       wheelType,
       staffEntryType,
       wheelRates,
@@ -2242,6 +2267,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setStaffName(sc.staffName);
       setStaffBankAccount(sc.staffBankAccount || '');
       setStaffUpiId(sc.staffUpiId || '');
+      setStaffUpiRefId(sc.upiRefId || '');
       setStaffEntryType(sc.entryType);
       setWheelType(sc.wheelType || '10-Wheeler');
       setStaffAmount(String(sc.amount || 0));
@@ -3193,29 +3219,47 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               )}
             </div>
 
-            {/* E-Way Bill + Extension Card */}
+            {/* E-Way Bill + Unlimited Extension Card */}
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-1">
-                <span className="font-extrabold text-slate-800">E-Way Bill &amp; Extension Log</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-extrabold text-slate-800">E-Way Bill &amp; Extension Log</span>
+                  {(() => {
+                    const effectiveValid = resolveEffectiveEwbValidUpto(ewayBillValidUpto, ewbExtensions);
+                    if (!effectiveValid) return null;
+                    const st = getEwayBillExpiryState(effectiveValid);
+                    return (
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                          st.status === 'expired'
+                            ? 'bg-red-600 text-white'
+                            : st.status === 'expiringSoon'
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {ewbExtensions.length > 0 ? `Ext #${ewbExtensions.length}: ${st.label}` : st.label}
+                      </span>
+                    );
+                  })()}
+                </div>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={ewbExtensions.length >= 3}
                     onClick={() =>
-                      ewbExtensions.length < 3 &&
                       setEwbExtensions((p) => [
                         ...p,
                         {
                           extNo: p.length + 1,
                           extendedDate: todayISO(),
-                          validUpto: ewayBillValidUpto || todayISO(),
-                          reason: 'In-transit delay',
+                          validUpto: '',
+                          reason: '',
                         },
                       ])
                     }
-                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-extrabold cursor-pointer disabled:opacity-40"
+                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-extrabold cursor-pointer"
                   >
-                    + Extend Date ({ewbExtensions.length}/3)
+                    + Add EWB Extension ({ewbExtensions.length})
                   </button>
                   <button
                     type="button"
@@ -3228,7 +3272,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   </button>
                 </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-600 mb-0.5">E-Way Bill No</label>
                   <input
@@ -3249,12 +3293,12 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Valid Upto</label>
+                  <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Valid Upto (Date &amp; Time)</label>
                   <input
-                    type="date"
-                    value={ewayBillValidUpto}
+                    type="datetime-local"
+                    value={toDateTimeLocalInputValue(ewayBillValidUpto)}
                     onChange={(e) => setEwayBillValidUpto(e.target.value)}
-                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
+                    className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num text-[10px]"
                   />
                 </div>
               </div>
@@ -3285,47 +3329,49 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
 
               {ewbExtensions.length > 0 && (
                 <div className="space-y-1 bg-amber-50 border border-amber-200 rounded p-1.5">
+                  <div className="text-[10px] font-extrabold text-amber-900 uppercase">
+                    Extended Validity History ({ewbExtensions.length} Extension{ewbExtensions.length > 1 ? 's' : ''})
+                  </div>
                   {ewbExtensions.map((ext, idx) => (
                     <div key={idx} className="grid grid-cols-12 gap-1 items-center text-[10px]">
                       <span className="col-span-2 font-extrabold text-amber-900">
-                        {ext.extNo === 1 ? '1st Ext' : ext.extNo === 2 ? '2nd Ext' : '3rd Ext'}
+                        Ext #{idx + 1}
                       </span>
                       <input
-                        type="date"
-                        value={ext.extendedDate}
+                        type="datetime-local"
+                        value={toDateTimeLocalInputValue(ext.validUpto || ext.extendedDate)}
                         onChange={(e) =>
                           setEwbExtensions((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, extendedDate: e.target.value } : x))
+                            p.map((x, i) =>
+                              i === idx
+                                ? {
+                                    ...x,
+                                    validUpto: e.target.value,
+                                    extendedDate: e.target.value.slice(0, 10) || x.extendedDate,
+                                  }
+                                : x
+                            )
                           )
                         }
-                        className="col-span-3 px-1 py-0.5 rounded border border-amber-300 bg-white font-mono-num"
-                      />
-                      <input
-                        type="date"
-                        value={ext.validUpto}
-                        onChange={(e) => {
-                          setEwayBillValidUpto(e.target.value);
-                          setEwbExtensions((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, validUpto: e.target.value } : x))
-                          );
-                        }}
-                        className="col-span-3 px-1 py-0.5 rounded border border-amber-300 bg-white font-mono-num"
+                        title="Extended Valid Upto Date & Time"
+                        className="col-span-5 px-1 py-0.5 rounded border border-amber-300 bg-white font-mono-num"
                       />
                       <input
                         type="text"
                         value={ext.reason || ''}
-                        placeholder="Reason"
+                        placeholder="Reason / Vehicle Note"
                         onChange={(e) =>
                           setEwbExtensions((p) =>
                             p.map((x, i) => (i === idx ? { ...x, reason: e.target.value } : x))
                           )
                         }
-                        className="col-span-3 px-1 py-0.5 rounded border border-amber-300 bg-white"
+                        className="col-span-4 px-1 py-0.5 rounded border border-amber-300 bg-white"
                       />
                       <button
                         type="button"
                         onClick={() => setEwbExtensions((p) => p.filter((_, i) => i !== idx))}
                         className="col-span-1 text-red-600 font-bold cursor-pointer"
+                        title="Remove extension"
                       >
                         ×
                       </button>
@@ -4179,156 +4225,245 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   Add Advance Row
                 </button>
               </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-[11px] border-collapse">
-                  <thead>
-                    <tr className="bg-amber-100 text-amber-950 font-bold text-left">
-                      <th className="p-1.5">Payee</th>
-                      <th className="p-1.5">Account / Holder</th>
-                      <th className="p-1.5">Bank A/c / UPI / Ref</th>
-                      <th className="p-1.5">Date</th>
-                      <th className="p-1.5">Mode</th>
-                      <th className="p-1.5 text-right">Amt (₹)</th>
-                      <th className="p-1.5 text-right">Running Bal</th>
-                      <th className="p-1.5"></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(() => {
-                      const staticDeductions =
-                        Number(extraAdvanceAmt || 0) +
-                        Number(hireLoadingCharge || 0) +
-                        Number(hireUnloadingCharge || 0) +
-                        Number(hireParkingCharge || 0) +
-                        Number(hireKataCharge || 0) +
-                        Number(hireShortageCharge || 0) +
-                        Number(hireDamageCharge || 0) +
-                        effectiveTdsAmt;
-                      let runningCum = 0;
-                      const rowsToRender = hasMultiAdvance ? hireAdvances : hireAdvances.slice(0, 1);
-                      return rowsToRender.map((adv, idx) => {
-                        runningCum += Number(adv.amount || 0);
-                        const rowBal = Math.max(
-                          0,
-                          Math.round((hireNetSummary.grossWithDetention - staticDeductions - runningCum) * 100) / 100
-                        );
-                        return (
-                          <tr key={idx} className="border-b border-amber-100 bg-white">
-                            <td className="p-1 min-w-[115px]">
-                              <SearchableSelect
-                                ariaLabel={`Advance ${idx + 1} Payee Type`}
-                                value={adv.payeeType}
-                                onChange={(val) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) => (i === idx ? { ...r, payeeType: val } : r))
-                                  )
-                                }
-                                sortAlphabetically={false}
-                                options={['Lorry Owner', 'Broker', 'Driver']}
-                                buttonClassName="!py-1 !text-[11px]"
-                              />
-                            </td>
-                            <td className="p-1">
-                              <input
-                                type="text"
-                                value={adv.holderName || adv.accountName}
-                                onChange={(e) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) =>
-                                      i === idx ? { ...r, holderName: e.target.value, accountName: e.target.value } : r
-                                    )
-                                  )
-                                }
-                                placeholder="Holder / A/c Name"
-                                className="w-32 px-1.5 py-1 rounded border border-slate-300"
-                              />
-                            </td>
-                            <td className="p-1 flex gap-1">
-                              <input
-                                type="text"
-                                value={adv.bankAccountNo || ''}
-                                onChange={(e) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) => (i === idx ? { ...r, bankAccountNo: e.target.value } : r))
-                                  )
-                                }
-                                placeholder="A/c"
-                                className="w-24 px-1.5 py-1 rounded border border-slate-300 font-mono-num"
-                              />
-                              <input
-                                type="text"
-                                value={adv.upiId || ''}
-                                onChange={(e) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) => (i === idx ? { ...r, upiId: e.target.value } : r))
-                                  )
-                                }
-                                placeholder="UPI / Ref"
-                                className="w-24 px-1.5 py-1 rounded border border-slate-300"
-                              />
-                            </td>
-                            <td className="p-1">
-                              <input
-                                type="date"
-                                value={adv.advanceDate}
-                                onChange={(e) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) => (i === idx ? { ...r, advanceDate: e.target.value } : r))
-                                  )
-                                }
-                                className="px-1 py-1 rounded border border-slate-300 font-mono-num"
-                              />
-                            </td>
-                            <td className="p-1 min-w-[130px]">
-                              <EditableSearchSelect
-                                ariaLabel={`Advance ${idx + 1} Payment Mode`}
-                                value={adv.mode}
-                                onChange={(val) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) => (i === idx ? { ...r, mode: val } : r))
-                                  )
-                                }
-                                options={paymentModeOptions}
-                                onAddOption={(val) => addDropdownItem(ownerUid, company, 'paymentModes', val)}
-                                onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'paymentModes', oldV, newV)}
-                                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'paymentModes', val)}
-                              />
-                            </td>
-                            <td className="p-1">
+              <div className="space-y-2">
+                {(() => {
+                  const staticDeductions =
+                    Number(extraAdvanceAmt || 0) +
+                    Number(hireLoadingCharge || 0) +
+                    Number(hireUnloadingCharge || 0) +
+                    Number(hireParkingCharge || 0) +
+                    Number(hireKataCharge || 0) +
+                    Number(hireShortageCharge || 0) +
+                    Number(hireDamageCharge || 0) +
+                    effectiveTdsAmt;
+                  let runningCum = 0;
+                  const rowsToRender = hasMultiAdvance ? hireAdvances : hireAdvances.slice(0, 1);
+                  return rowsToRender.map((adv, idx) => {
+                    runningCum += Number(adv.amount || 0);
+                    const rowBal = Math.max(
+                      0,
+                      Math.round((hireNetSummary.grossWithDetention - staticDeductions - runningCum) * 100) / 100
+                    );
+                    const pTypeLower = String(adv.payeeType || '').toLowerCase();
+                    const isDriverPayee = pTypeLower.includes('driver');
+                    const isBrokerPayee = pTypeLower.includes('broker');
+                    const matchedPayees = isDriverPayee
+                      ? combinedDrivers.map((d) => {
+                          const bName = 'bankName' in d ? d.bankName || '' : '';
+                          const bAcc = 'bankAccountNo' in d ? d.bankAccountNo || '' : '';
+                          const bIfsc = 'bankIfsc' in d ? d.bankIfsc || '' : '';
+                          return {
+                            value: d.name,
+                            subLabel: [d.dlNo ? `DL: ${d.dlNo}` : '', d.phone || '', bName]
+                              .filter(Boolean)
+                              .join(' · '),
+                            bankName: bName,
+                            bankAccountNo: bAcc,
+                            bankIfsc: bIfsc,
+                            extraInfo: [d.phone ? `Mob: ${d.phone}` : '', d.dlNo ? `DL: ${d.dlNo}` : '']
+                              .filter(Boolean)
+                              .join(' · '),
+                          };
+                        })
+                      : (isBrokerPayee ? brokerParties : ownerParties).map((p) => {
+                          const bName = 'bankName' in p ? p.bankName || '' : '';
+                          const bAcc = 'bankAccountNo' in p ? p.bankAccountNo || '' : '';
+                          const bIfsc = 'bankIfsc' in p ? p.bankIfsc || '' : '';
+                          return {
+                            value: p.name,
+                            subLabel: [p.phone || '', p.pan ? `PAN: ${p.pan}` : '', bName]
+                              .filter(Boolean)
+                              .join(' · '),
+                            bankName: bName,
+                            bankAccountNo: bAcc,
+                            bankIfsc: bIfsc,
+                            extraInfo: [p.phone ? `Mob: ${p.phone}` : '', p.pan ? `PAN: ${p.pan}` : '']
+                              .filter(Boolean)
+                              .join(' · '),
+                          };
+                        });
+                    const selectedPayeeName = adv.holderName || '';
+                    const matchedPayeeMeta = matchedPayees.find(
+                      (m) => m.value.trim().toLowerCase() === selectedPayeeName.trim().toLowerCase()
+                    );
+                    const resolvedBankName = adv.bankName || matchedPayeeMeta?.bankName || '';
+                    const resolvedBankAc = adv.bankAccountNo || matchedPayeeMeta?.bankAccountNo || '';
+                    const resolvedBankIfsc = adv.bankIfsc || matchedPayeeMeta?.bankIfsc || '';
+                    const uniqueNames = Array.from(
+                      new Set([
+                        ...(selectedPayeeName ? [selectedPayeeName] : []),
+                        ...matchedPayees.map((m) => m.value),
+                      ])
+                    ).sort((a, b) => a.localeCompare(b));
+                    const payeeOptions = uniqueNames.map((name) => {
+                      const found = matchedPayees.find((m) => m.value === name);
+                      return {
+                        value: name,
+                        label: found?.subLabel ? `${name} (${found.subLabel})` : name,
+                      };
+                    });
+                    const patchAdv = (patch: Partial<LorryAdvanceRow>) =>
+                      setHireAdvances((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
+
+                    return (
+                      <div key={idx} className="bg-white p-2 rounded border border-amber-200 space-y-1.5 text-[11px]">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-2 items-end">
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                              Paid To (Role)
+                            </label>
+                            <SearchableSelect
+                              ariaLabel={`Advance ${idx + 1} Paid To Role`}
+                              value={adv.payeeType}
+                              onChange={(val) =>
+                                patchAdv({
+                                  payeeType: val,
+                                  holderName: '',
+                                  bankName: '',
+                                  bankAccountNo: '',
+                                  bankIfsc: '',
+                                })
+                              }
+                              sortAlphabetically={false}
+                              options={[
+                                { value: 'Driver', label: 'Driver' },
+                                { value: 'Lorry Owner', label: 'Lorry Owner' },
+                                { value: 'Broker', label: 'Broker' },
+                              ]}
+                              buttonClassName="!py-1 !text-[11px] !font-semibold"
+                            />
+                          </div>
+                          <div className="md:col-span-2">
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                              Payee ({adv.payeeType || 'Person'}) &amp; Bank Preview
+                            </label>
+                            <SearchableSelect
+                              ariaLabel={`Advance ${idx + 1} Payee Person`}
+                              value={selectedPayeeName}
+                              onChange={(val) => {
+                                const meta = matchedPayees.find(
+                                  (m) => m.value.trim().toLowerCase() === val.trim().toLowerCase()
+                                );
+                                patchAdv({
+                                  holderName: val,
+                                  bankName: meta?.bankName || '',
+                                  bankAccountNo: meta?.bankAccountNo || '',
+                                  bankIfsc: meta?.bankIfsc || '',
+                                  accountName: meta?.bankName
+                                    ? `${val} — ${meta.bankName}`
+                                    : adv.accountName || val,
+                                });
+                              }}
+                              options={payeeOptions}
+                              buttonClassName="!py-1 !text-[11px]"
+                              placeholder={`Select ${adv.payeeType || 'Payee'}...`}
+                              searchPlaceholder={`Search ${adv.payeeType || 'Payee'}...`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Date</label>
+                            <input
+                              type="date"
+                              value={adv.advanceDate}
+                              onChange={(e) => patchAdv({ advanceDate: e.target.value })}
+                              className="w-full px-1.5 py-1 rounded border border-slate-300 font-mono-num"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Mode</label>
+                            <EditableSearchSelect
+                              ariaLabel={`Advance ${idx + 1} Payment Mode`}
+                              value={adv.mode}
+                              onChange={(val) => patchAdv({ mode: val })}
+                              options={paymentModeOptions}
+                              onAddOption={(val) => addDropdownItem(ownerUid, company, 'paymentModes', val)}
+                              onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'paymentModes', oldV, newV)}
+                              onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'paymentModes', val)}
+                            />
+                          </div>
+                          <div className="flex items-end gap-1">
+                            <div className="flex-1">
+                              <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Amt (₹)</label>
                               <input
                                 type="number"
                                 step="0.01"
                                 value={adv.amount}
-                                onChange={(e) =>
-                                  setHireAdvances((prev) =>
-                                    prev.map((r, i) =>
-                                      i === idx ? { ...r, amount: Number(e.target.value || 0) } : r
-                                    )
-                                  )
-                                }
-                                className="w-24 px-1.5 py-1 rounded border border-slate-300 text-right font-mono-num font-bold"
+                                onChange={(e) => patchAdv({ amount: Number(e.target.value || 0) })}
+                                className="w-full px-1.5 py-1 rounded border border-slate-300 text-right font-mono-num font-bold"
                               />
-                            </td>
-                            <td className="p-1 text-right font-mono-num font-extrabold text-amber-900 whitespace-nowrap">
-                              ₹ {formatINR(rowBal)}
-                            </td>
-                            <td className="p-1 text-center">
-                              {hireAdvances.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setHireAdvances((prev) => prev.filter((_, i) => i !== idx))}
-                                  className="text-red-600 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      });
-                    })()}
-                  </tbody>
-                </table>
+                            </div>
+                            {hireAdvances.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setHireAdvances((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                                title="Remove advance row"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {(selectedPayeeName || resolvedBankName || resolvedBankAc || resolvedBankIfsc) && (
+                          <div className="px-2 py-1 rounded bg-blue-50 border border-blue-200 text-[10px] text-blue-950 flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              <strong>Saved Bank Details ({adv.payeeType}):</strong>{' '}
+                              {resolvedBankName || 'Bank N/A'} · A/c:{' '}
+                              <span className="font-mono-num font-bold">{resolvedBankAc || 'Not Saved'}</span> · IFSC:{' '}
+                              <span className="font-mono-num font-bold">{resolvedBankIfsc || '-'}</span>
+                              {matchedPayeeMeta?.extraInfo ? ` · ${matchedPayeeMeta.extraInfo}` : ''}
+                            </span>
+                            <span className="font-bold text-emerald-700">
+                              Auto-posts to {adv.payeeType} Tally Ledger
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 md:grid-cols-6 gap-1.5 items-center text-[10px]">
+                          <input
+                            type="text"
+                            value={adv.accountName || ''}
+                            onChange={(e) => patchAdv({ accountName: e.target.value })}
+                            placeholder="Paid From / Bank A/c"
+                            className="px-1.5 py-1 rounded border border-slate-200 bg-slate-50"
+                          />
+                          <input
+                            type="text"
+                            value={adv.bankName || ''}
+                            onChange={(e) => patchAdv({ bankName: e.target.value })}
+                            placeholder="Payee Bank Name"
+                            className="px-1.5 py-1 rounded border border-slate-200 bg-slate-50"
+                          />
+                          <input
+                            type="text"
+                            value={adv.bankAccountNo || ''}
+                            onChange={(e) => patchAdv({ bankAccountNo: e.target.value })}
+                            placeholder="Payee A/c No."
+                            className="px-1.5 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num"
+                          />
+                          <input
+                            type="text"
+                            value={adv.bankIfsc || ''}
+                            onChange={(e) => patchAdv({ bankIfsc: e.target.value.toUpperCase() })}
+                            placeholder="IFSC Code"
+                            className="px-1.5 py-1 rounded border border-slate-200 bg-slate-50 font-mono-num uppercase"
+                          />
+                          <input
+                            type="text"
+                            value={adv.refNo || ''}
+                            onChange={(e) => patchAdv({ refNo: e.target.value })}
+                            placeholder="UPI / UTR Ref No."
+                            className="px-1.5 py-1 rounded border border-amber-300 bg-amber-50/40 font-mono-num font-semibold"
+                          />
+                          <div className="px-1.5 py-1 rounded bg-emerald-50 border border-emerald-200 font-mono-num font-extrabold text-amber-900 text-right whitespace-nowrap">
+                            Run Bal: ₹ {formatINR(rowBal)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
               </div>
               <div className="rounded bg-white border border-amber-200 px-2.5 py-2 space-y-1 text-[11px]">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num">
@@ -4581,7 +4716,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   <option value="Salary">Salary</option>
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="lg:col-span-2">
+                <label className="block font-bold text-slate-700 mb-1">UPI / UTR Ref No.</label>
+                <input
+                  type="text"
+                  value={staffUpiRefId}
+                  onChange={(e) => setStaffUpiRefId(e.target.value)}
+                  placeholder="Enter UPI / UTR / NEFT Ref No."
+                  className="w-full px-2 py-1.5 rounded border border-amber-300 bg-amber-50/40 font-mono-num font-semibold"
+                />
+              </div>
+              <div className="lg:col-span-2 flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1.5 font-bold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -4597,6 +4742,30 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 )}
               </div>
             </div>
+
+            {(staffName || staffBankAccount || staffUpiId || matchedStaffProfile?.bankAccountNo) && (
+              <div className="px-3 py-1.5 rounded-lg bg-indigo-50/70 border border-indigo-200 text-[11px] text-indigo-950 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <strong>Saved Staff Bank Details ({staffName}):</strong>{' '}
+                  <span className="font-mono-num">
+                    {staffBankAccount ||
+                      (matchedStaffProfile?.bankAccountNo
+                        ? `${matchedStaffProfile.bankName || 'Bank'} A/c ${matchedStaffProfile.bankAccountNo}${matchedStaffProfile.bankIfsc ? ` (${matchedStaffProfile.bankIfsc})` : ''}`
+                        : 'No Bank A/c saved')}
+                  </span>
+                  {(staffUpiId || matchedStaffProfile?.upiId) && (
+                    <span className="ml-2 text-emerald-800 font-semibold font-mono-num">
+                      · UPI: {staffUpiId || matchedStaffProfile?.upiId}
+                    </span>
+                  )}
+                </span>
+                {staffUpiRefId.trim() && (
+                  <span className="font-mono-num font-bold text-amber-900">
+                    UPI/UTR Ref: {staffUpiRefId.trim()}
+                  </span>
+                )}
+              </div>
+            )}
 
             {showMultiLogs && (
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 bg-indigo-50/50 border border-indigo-200 rounded-lg p-3">

@@ -124,6 +124,7 @@ import {
   isPdfVaultFolder,
   resetDriveSyncSessionCache,
   runDailyDrive8FileCleanup,
+  sanitizeAndValidateBackupPayload,
   sealBackupPayloadWithSha256,
   syncAutoBackupBundleToDrive,
   uploadBlobToDriveFolder,
@@ -172,7 +173,7 @@ import { DashboardHome } from './components/DashboardHome';
 import { SearchableSelect } from './components/SearchableSelect';
 import type { MasterTabId } from './components/MasterModule';
 import type { ReportTab } from './components/ReportsMisModule';
-import { evaluateEway8HourAlarms, getEwayBillExpiryState } from './lib/ewayBillUtils';
+import { evaluateEway8HourAlarms, getEwayBillExpiryState, resolveEffectiveEwbValidUpto } from './lib/ewayBillUtils';
 import {
   evaluateKycExpiryAlarms,
   evaluateMonthlyGstAlarms,
@@ -1145,7 +1146,7 @@ export default function App() {
           driveSynced: false,
         };
       }
-      const bundle = buildCompleteVaultBundle();
+      const rawBundle = buildCompleteVaultBundle();
       const emailForSeal =
         connectedEmail && isAuthorizedBackupDriveEmail(connectedEmail)
           ? connectedEmail
@@ -1156,9 +1157,30 @@ export default function App() {
         message: 'Sealing SHA-256 & backing up...',
       }));
       try {
-        const localSeal = await sealBackupPayloadWithSha256(bundle, emailForSeal);
+        const { sanitized: bundle, recordCount: validatedCount } = sanitizeAndValidateBackupPayload(
+          rawBundle,
+          { requireNonEmpty: false, label: 'Vault Backup' }
+        );
         const snapshotName = getDailySnapshotFileName();
         const sealedAt = Date.now();
+        if (validatedCount === 0) {
+          setAutoBackupInfo((prev) => ({
+            ...prev,
+            status: 'offline_sealed',
+            lastBackedUpAt: sealedAt,
+            recordCount: 0,
+            message: 'Skipped empty backup overwrite (0 records loaded)',
+          }));
+          return {
+            backedUpAt: sealedAt,
+            sha256: '',
+            snapshotName,
+            recordCount: 0,
+            driveSynced: false,
+          };
+        }
+
+        const localSeal = await sealBackupPayloadWithSha256(bundle, emailForSeal);
         try {
           localStorage.setItem(
             'drc_last_backup_seal_v1',
@@ -1218,10 +1240,17 @@ export default function App() {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Auto-backup seal failed';
+        const isExpiredDriveToken = /401|expired|invalid credentials|unauthenticated|auth/i.test(msg);
+        if (isExpiredDriveToken && driveAccessToken) {
+          setDriveAccessToken(null);
+          setDriveBannerError('Drive session expired — click Backup / Drive Connect to refresh token cleanly.');
+        }
         setAutoBackupInfo((prev) => ({
           ...prev,
           status: 'error',
-          message: msg,
+          message: isExpiredDriveToken
+            ? 'Drive session expired — reconnect Google Drive to resume cloud sync'
+            : msg,
         }));
         return {
           backedUpAt: Date.now(),
@@ -1424,8 +1453,9 @@ export default function App() {
     });
 
     const expiringEwbs = visibleConsignments.filter((cn) => {
+      const effectivePrimary = resolveEffectiveEwbValidUpto(cn.ewayBillValidUpto, cn.ewbExtensions);
       const dates = [
-        cn.ewayBillValidUpto,
+        effectivePrimary,
         ...(cn.extraEwayBills || []).map((e) => e.validUpto),
       ];
       return dates.some((dt) => {
@@ -1590,7 +1620,7 @@ export default function App() {
         voiceStopRef.current = null;
       }
       setVoiceListening(false);
-      setVoiceFeedbackMsg('Voice Pilot: OFF');
+      setVoiceFeedbackMsg('DOLPHIN AI: OFF');
     } else if (!isEffectiveMasterAdmin) {
       const hint = getStaffReadOnlyVoiceHint(next, activeTab, businessMode);
       setVoiceFeedbackMsg(hint);
@@ -1598,8 +1628,8 @@ export default function App() {
     } else {
       const msg =
         next === 'bn'
-          ? 'বাংলা ভয়েস পাইলট সক্রিয় হয়েছে (শুধুমাত্র ড্রাফট পূরণ)।'
-          : 'English Voice Pilot ready (Draft-only assistant).';
+          ? 'বাংলা ডলফিন AI সক্রিয় হয়েছে (শুধুমাত্র ড্রাফট পূরণ)।'
+          : 'English DOLPHIN AI ready (Draft-only assistant).';
       setVoiceFeedbackMsg(msg);
       speakCalmVoice(msg, next);
     }
@@ -2782,7 +2812,7 @@ export default function App() {
       return;
     }
 
-    // Master Admin must unlock Admin PIN for Voice Pilot command execution
+    // Master Admin must unlock Admin PIN for DOLPHIN AI command execution
     if (!voicePinUnlocked) {
       setPendingPinTargetTab('voicePilot');
       setAdminPinInput('');
@@ -2960,8 +2990,8 @@ export default function App() {
               }`}
               title={
                 isEffectiveMasterAdmin
-                  ? 'Admin Voice Pilot (Draft Fill & Navigation only)'
-                  : 'Read-only Staff Voice Hints'
+                  ? 'Admin DOLPHIN AI (Draft Fill & Navigation only)'
+                  : 'Read-only Staff DOLPHIN AI Hints'
               }
             >
               {voiceListening ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
@@ -2971,10 +3001,10 @@ export default function App() {
               type="button"
               onClick={handleCycleVoiceLang}
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
-              title="Toggle Voice Language: বাংলা | English | OFF"
+              title="Toggle DOLPHIN AI Language: বাংলা | English | OFF"
             >
               <span>
-                🎙️ Voice:{' '}
+                🎙️ DOLPHIN AI:{' '}
                 {voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'}
               </span>
             </button>
@@ -3380,8 +3410,12 @@ export default function App() {
                           </button>
                         ))}
                         {alerts.expiringEwbs.map((cn) => {
-                          const allEwbStates = [
+                          const effectivePrimary = resolveEffectiveEwbValidUpto(
                             cn.ewayBillValidUpto,
+                            cn.ewbExtensions
+                          );
+                          const allEwbStates = [
+                            effectivePrimary,
                             ...(cn.extraEwayBills || []).map((e) => e.validUpto),
                           ]
                             .map((dt) => getEwayBillExpiryState(dt))
@@ -3389,7 +3423,7 @@ export default function App() {
                           const worstSt =
                             allEwbStates.find((s) => s.status === 'expired') ||
                             allEwbStates[0] ||
-                            getEwayBillExpiryState(cn.ewayBillValidUpto);
+                            getEwayBillExpiryState(effectivePrimary);
                           return (
                             <button
                               key={`ewb-${cn.id}`}
@@ -3443,7 +3477,7 @@ export default function App() {
               )}
             </div>
 
-            {/* Admin PIN-Locked Voice Pilot: Speak + Language Toggle */}
+            {/* Admin PIN-Locked DOLPHIN AI: Speak + Language Toggle */}
             <button
               type="button"
               onClick={handleVoiceSpeakClick}
@@ -3456,8 +3490,8 @@ export default function App() {
               }`}
               title={
                 isEffectiveMasterAdmin
-                  ? 'Admin Voice Pilot (Speak to open screen & fill draft fields)'
-                  : 'Staff Read-Only Voice Hints'
+                  ? 'Admin DOLPHIN AI (Speak to open screen & fill draft fields)'
+                  : 'Staff Read-Only DOLPHIN AI Hints'
               }
             >
               {voiceListening ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
@@ -3468,10 +3502,10 @@ export default function App() {
               type="button"
               onClick={handleCycleVoiceLang}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-extrabold cursor-pointer shrink-0"
-              title="Toggle Voice Pilot Language: বাংলা | English | OFF"
+              title="Toggle DOLPHIN AI Language: বাংলা | English | OFF"
             >
               <span>
-                🎙️ Voice:{' '}
+                🎙️ DOLPHIN AI:{' '}
                 {voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'}
               </span>
             </button>
@@ -3988,47 +4022,49 @@ export default function App() {
                 </button>
               </div>
             )}
-            <Suspense
-              fallback={
-                <div className="p-8 text-center text-xs font-bold text-[#0D47A1]">
-                  Loading {activeBusinessMeta.fullName}...
-                </div>
-              }
-            >
-              <LogisticsWorkspace
-                divisionMode={businessMode}
-                activeTab={logiActiveTab}
-                onActiveTabChange={(tab) => {
-                  setLogiActiveTab(tab);
-                  if (tab === 'overview') setBannerExpanded(false);
-                }}
-                ownerUid={workspaceUid}
-                activeStaffCode={activeStaffCode}
-                activeStaffName={activeStaffName}
-                activeBranchCode={activeOperationalBranch}
-                activeFy={activeFy}
-                isMasterAdmin={isEffectiveMasterAdmin}
-                dockets={divisionLogisticsDockets}
-                manifests={divisionLogisticsManifests}
-                parties={logisticsParties}
-                vehicles={logisticsVehicles}
-                drivers={logisticsDrivers}
-                invoices={divisionLogisticsInvoices}
-                ledgers={divisionLogisticsLedgers}
-                ftlParties={parties}
-                ftlVehicles={vehicles}
-                ftlDrivers={drivers}
-                staffAccounts={staffAccounts}
-                lorryHires={visibleLorryHires}
-                staffCommissions={staffCommissions}
-                company={companySettings}
-                connectedEmail={connectedEmail}
-                driveAccessToken={driveAccessToken}
-                onConnectDrive={() => handleGoogleDriveConnect(true)}
-                onPreviewPdf={handlePreviewPdf}
-                onShowConfirm={handleShowConfirm}
-              />
-            </Suspense>
+            <ErrorBoundary compact sectionLabel={activeBusinessMeta.fullName}>
+              <Suspense
+                fallback={
+                  <div className="p-8 text-center text-xs font-bold text-[#0D47A1]">
+                    Loading {activeBusinessMeta.fullName}...
+                  </div>
+                }
+              >
+                <LogisticsWorkspace
+                  divisionMode={businessMode}
+                  activeTab={logiActiveTab}
+                  onActiveTabChange={(tab) => {
+                    setLogiActiveTab(tab);
+                    if (tab === 'overview') setBannerExpanded(false);
+                  }}
+                  ownerUid={workspaceUid}
+                  activeStaffCode={activeStaffCode}
+                  activeStaffName={activeStaffName}
+                  activeBranchCode={activeOperationalBranch}
+                  activeFy={activeFy}
+                  isMasterAdmin={isEffectiveMasterAdmin}
+                  dockets={divisionLogisticsDockets}
+                  manifests={divisionLogisticsManifests}
+                  parties={logisticsParties}
+                  vehicles={logisticsVehicles}
+                  drivers={logisticsDrivers}
+                  invoices={divisionLogisticsInvoices}
+                  ledgers={divisionLogisticsLedgers}
+                  ftlParties={parties}
+                  ftlVehicles={vehicles}
+                  ftlDrivers={drivers}
+                  staffAccounts={staffAccounts}
+                  lorryHires={visibleLorryHires}
+                  staffCommissions={staffCommissions}
+                  company={companySettings}
+                  connectedEmail={connectedEmail}
+                  driveAccessToken={driveAccessToken}
+                  onConnectDrive={() => handleGoogleDriveConnect(true)}
+                  onPreviewPdf={handlePreviewPdf}
+                  onShowConfirm={handleShowConfirm}
+                />
+              </Suspense>
+            </ErrorBoundary>
           </div>
         ) : (
         <>
@@ -4288,45 +4324,48 @@ export default function App() {
             )}
 
             {activeTab === 'dashboard' && (
-              <DashboardHome
-                ownerUid={workspaceUid}
-                activeStaffCode={activeStaffCode}
-                activeStaffName={activeStaffName}
-                activeBranchCode={activeOperationalBranch}
-                activeFy={activeFy}
-                isMasterAdmin={isEffectiveMasterAdmin}
-                shipmentsCount={visibleConsignments.length}
-                customersCount={
-                  parties.filter((p) => p.partyType === 'Customer' || p.partyType === 'Consignor')
-                    .length || parties.length
-                }
-                transactions={visibleTransactions}
-                parties={parties}
-                invoices={visibleInvoices}
-                vehicles={vehicles}
-                drivers={drivers}
-                consignments={visibleConsignments}
-                lorryHires={visibleLorryHires}
-                company={companySettings}
-                lastSavedNos={liveLastSavedNos}
-                focusTransactionsNonce={focusTransactionsNonce}
-                onOpenTab={openOrSwitchTab}
-                onOpenPodScanner={() => openOrSwitchTab('podScanner')}
-                onOpenMasterVehicles={() => {
-                  setMasterInitialTab('vehicles');
-                  setMasterFocusNonce((n) => n + 1);
-                  openOrSwitchTab('master');
-                }}
-                onOpenMasterDrivers={() => {
-                  setMasterInitialTab('drivers');
-                  setMasterFocusNonce((n) => n + 1);
-                  openOrSwitchTab('master');
-                }}
-                onPreviewPdf={handlePreviewPdf}
-                onShowConfirm={handleShowConfirm}
-              />
+              <ErrorBoundary compact sectionLabel="Dashboard">
+                <DashboardHome
+                  ownerUid={workspaceUid}
+                  activeStaffCode={activeStaffCode}
+                  activeStaffName={activeStaffName}
+                  activeBranchCode={activeOperationalBranch}
+                  activeFy={activeFy}
+                  isMasterAdmin={isEffectiveMasterAdmin}
+                  shipmentsCount={visibleConsignments.length}
+                  customersCount={
+                    parties.filter((p) => p.partyType === 'Customer' || p.partyType === 'Consignor')
+                      .length || parties.length
+                  }
+                  transactions={visibleTransactions}
+                  parties={parties}
+                  invoices={visibleInvoices}
+                  vehicles={vehicles}
+                  drivers={drivers}
+                  consignments={visibleConsignments}
+                  lorryHires={visibleLorryHires}
+                  company={companySettings}
+                  lastSavedNos={liveLastSavedNos}
+                  focusTransactionsNonce={focusTransactionsNonce}
+                  onOpenTab={openOrSwitchTab}
+                  onOpenPodScanner={() => openOrSwitchTab('podScanner')}
+                  onOpenMasterVehicles={() => {
+                    setMasterInitialTab('vehicles');
+                    setMasterFocusNonce((n) => n + 1);
+                    openOrSwitchTab('master');
+                  }}
+                  onOpenMasterDrivers={() => {
+                    setMasterInitialTab('drivers');
+                    setMasterFocusNonce((n) => n + 1);
+                    openOrSwitchTab('master');
+                  }}
+                  onPreviewPdf={handlePreviewPdf}
+                  onShowConfirm={handleShowConfirm}
+                />
+              </ErrorBoundary>
             )}
 
+            <ErrorBoundary compact sectionLabel={TAB_LABELS[activeTab] || activeTab}>
             <Suspense
               fallback={
                 <div className="p-8 text-center text-xs font-bold text-[#0D47A1]">
@@ -4450,6 +4489,7 @@ export default function App() {
                 consignments={visibleConsignments}
                 parties={parties}
                 vehicles={vehicles}
+                drivers={drivers}
                 staffAccounts={staffAccounts}
                 staffCommissions={staffCommissions}
                 company={companySettings}
@@ -4743,6 +4783,7 @@ export default function App() {
               </div>
             )}
             </Suspense>
+            </ErrorBoundary>
           </div>
         </main>
         </>
@@ -4883,25 +4924,27 @@ export default function App() {
       )}
 
       {/* Live A4 PDF Preview Modal with Dynamic Portrait / Landscape Rebuild & Share Actions */}
-      <A4PreviewModal
-        pdf={previewPdf?.pdf || null}
-        driveFolder={previewPdf?.folder || 'Bills_Invoices'}
-        hasDriveToken={Boolean(driveAccessToken)}
-        parties={parties}
-        company={companySettings}
-        onClose={handleClosePreviewPdf}
-        onSaveToDrive={handleSavePdfToDrive}
-        onConnectDrive={() => handleGoogleDriveConnect(true)}
-        onReplacePdf={(nextPdf) =>
-          setPreviewPdf((prev) => {
-            if (!prev) return null;
-            if (prev.pdf.blobUrl && prev.pdf.blobUrl !== nextPdf.blobUrl) {
-              URL.revokeObjectURL(prev.pdf.blobUrl);
-            }
-            return { ...prev, pdf: nextPdf };
-          })
-        }
-      />
+      <ErrorBoundary compact sectionLabel="PDF Preview Modal">
+        <A4PreviewModal
+          pdf={previewPdf?.pdf || null}
+          driveFolder={previewPdf?.folder || 'Bills_Invoices'}
+          hasDriveToken={Boolean(driveAccessToken)}
+          parties={parties}
+          company={companySettings}
+          onClose={handleClosePreviewPdf}
+          onSaveToDrive={handleSavePdfToDrive}
+          onConnectDrive={() => handleGoogleDriveConnect(true)}
+          onReplacePdf={(nextPdf) =>
+            setPreviewPdf((prev) => {
+              if (!prev) return null;
+              if (prev.pdf.blobUrl && prev.pdf.blobUrl !== nextPdf.blobUrl) {
+                URL.revokeObjectURL(prev.pdf.blobUrl);
+              }
+              return { ...prev, pdf: nextPdf };
+            })
+          }
+        />
+      </ErrorBoundary>
 
       {/* Startup & Monthly Auto-Formula Health Guard + Anti-Tamper Shield Modal */}
       {formulaHealthModalOpen && (
@@ -5046,8 +5089,8 @@ export default function App() {
                     setAdminPinError(null);
                     const readyMsg =
                       voiceLang === 'bn'
-                        ? 'ভয়েস পাইলট আনলক হয়েছে। এখন বলুন বাটনে চাপ দিন।'
-                        : 'Admin Voice Pilot unlocked. Tap Speak now.';
+                        ? 'ডলফিন AI আনলক হয়েছে। এখন বলুন বাটনে চাপ দিন।'
+                        : 'Admin DOLPHIN AI unlocked. Tap Speak now.';
                     setVoiceFeedbackMsg(readyMsg);
                     window.setTimeout(() => {
                       playVerifiedBeep();
@@ -5055,7 +5098,7 @@ export default function App() {
                     }, 0);
                   } else {
                     playAlertBeep();
-                    setAdminPinError('Invalid Admin PIN for Voice Pilot unlock.');
+                    setAdminPinError('Invalid Admin PIN for DOLPHIN AI unlock.');
                   }
                   return;
                 }
@@ -5097,7 +5140,7 @@ export default function App() {
                 {pendingPinTargetTab === 'voicePilot' ? (
                   <>
                     Enter your <strong>Master Admin PIN</strong> to unlock{' '}
-                    <strong>Bilingual Voice Pilot (বাংলা / English Draft Assistant)</strong>.
+                    <strong>Bilingual DOLPHIN AI (বাংলা / English Draft Assistant)</strong>.
                   </>
                 ) : pendingPinTargetTab === 'backup' ? (
                   <>

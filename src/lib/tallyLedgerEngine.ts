@@ -224,6 +224,224 @@ interface RawLedgerItem {
   tds?: number;
 }
 
+function normTruckKey(v?: string | null): string {
+  return String(v || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+interface PayeeAdvanceBucketItem {
+  lh: LorryHire;
+  adv: NonNullable<LorryHire['advances']>[number];
+  idx: number;
+}
+
+interface LedgerDatasetIndex {
+  partiesRef: Party[];
+  vehiclesRef?: Vehicle[];
+  driversRef?: Driver[];
+  consignmentsRef: ConsignmentNote[];
+  invoicesRef: Invoice[];
+  lorryHiresRef: LorryHire[];
+  transactionsRef: TransactionRecord[];
+  bankReceiptsRef: BankReceiptRecord[];
+  staffCommissionsRef: StaffCommissionEntry[];
+  partyByKey: Map<string, Party>;
+  partyById: Map<string, Party>;
+  vehicleByKey: Map<string, Vehicle>;
+  vehicleById: Map<string, Vehicle>;
+  driverByKey: Map<string, Driver>;
+  driverById: Map<string, Driver>;
+  cnByBillingParty: Map<string, ConsignmentNote[]>;
+  cnByBroker: Map<string, ConsignmentNote[]>;
+  cnByOwner: Map<string, ConsignmentNote[]>;
+  cnByDriver: Map<string, ConsignmentNote[]>;
+  cnByTruck: Map<string, ConsignmentNote[]>;
+  invByParty: Map<string, Invoice[]>;
+  brByParty: Map<string, BankReceiptRecord[]>;
+  brMatchedInvSet: Set<string>;
+  txByParty: Map<string, TransactionRecord[]>;
+  txLinkedInvSet: Set<string>;
+  lhByCnNo: Map<string, LorryHire[]>;
+  lhByBroker: Map<string, LorryHire[]>;
+  lhByOwner: Map<string, LorryHire[]>;
+  lhByTruck: Map<string, LorryHire[]>;
+  ownerAdvancesByKey: Map<string, PayeeAdvanceBucketItem[]>;
+  brokerAdvancesByKey: Map<string, PayeeAdvanceBucketItem[]>;
+  driverAdvancesByKey: Map<string, PayeeAdvanceBucketItem[]>;
+  scByStaff: Map<string, StaffCommissionEntry[]>;
+  dirCache: Map<string, RoleTripSummaryItem[]>;
+}
+
+let cachedDatasetIndex: LedgerDatasetIndex | null = null;
+
+function pushBucket<T>(map: Map<string, T[]>, key: string, item: T): void {
+  if (!key) return;
+  const arr = map.get(key);
+  if (arr) arr.push(item);
+  else map.set(key, [item]);
+}
+
+function getLedgerDatasetIndex(params: {
+  parties: Party[];
+  vehicles?: Vehicle[];
+  drivers?: Driver[];
+  consignments: ConsignmentNote[];
+  invoices: Invoice[];
+  lorryHires: LorryHire[];
+  transactions: TransactionRecord[];
+  bankReceipts: BankReceiptRecord[];
+  staffCommissions: StaffCommissionEntry[];
+}): LedgerDatasetIndex {
+  if (
+    cachedDatasetIndex &&
+    cachedDatasetIndex.partiesRef === params.parties &&
+    cachedDatasetIndex.vehiclesRef === params.vehicles &&
+    cachedDatasetIndex.driversRef === params.drivers &&
+    cachedDatasetIndex.consignmentsRef === params.consignments &&
+    cachedDatasetIndex.invoicesRef === params.invoices &&
+    cachedDatasetIndex.lorryHiresRef === params.lorryHires &&
+    cachedDatasetIndex.transactionsRef === params.transactions &&
+    cachedDatasetIndex.bankReceiptsRef === params.bankReceipts &&
+    cachedDatasetIndex.staffCommissionsRef === params.staffCommissions
+  ) {
+    return cachedDatasetIndex;
+  }
+
+  const partyByKey = new Map<string, Party>();
+  const partyById = new Map<string, Party>();
+  for (const p of params.parties) {
+    if (p.id) partyById.set(p.id, p);
+    const k = normKey(p.name);
+    if (k && !partyByKey.has(k)) partyByKey.set(k, p);
+  }
+
+  const vehicleByKey = new Map<string, Vehicle>();
+  const vehicleById = new Map<string, Vehicle>();
+  for (const v of params.vehicles || []) {
+    if (v.id) vehicleById.set(v.id, v);
+    const k = normKey(v.truckNo);
+    if (k && !vehicleByKey.has(k)) vehicleByKey.set(k, v);
+  }
+
+  const driverByKey = new Map<string, Driver>();
+  const driverById = new Map<string, Driver>();
+  for (const d of params.drivers || []) {
+    if (d.id) driverById.set(d.id, d);
+    const k = normKey(d.name);
+    if (k && !driverByKey.has(k)) driverByKey.set(k, d);
+  }
+
+  const cnByBillingParty = new Map<string, ConsignmentNote[]>();
+  const cnByBroker = new Map<string, ConsignmentNote[]>();
+  const cnByOwner = new Map<string, ConsignmentNote[]>();
+  const cnByDriver = new Map<string, ConsignmentNote[]>();
+  const cnByTruck = new Map<string, ConsignmentNote[]>();
+  for (const cn of params.consignments) {
+    pushBucket(cnByBillingParty, normKey(cn.billingPartyName || cn.consignorName), cn);
+    pushBucket(cnByBroker, normKey(cn.brokerName), cn);
+    pushBucket(cnByOwner, normKey(cn.ownerName), cn);
+    pushBucket(cnByDriver, normKey(cn.driverName), cn);
+    pushBucket(cnByTruck, normTruckKey(cn.truckNo), cn);
+  }
+
+  const invByParty = new Map<string, Invoice[]>();
+  for (const inv of params.invoices) {
+    pushBucket(invByParty, normKey(inv.partyName), inv);
+  }
+
+  const brByParty = new Map<string, BankReceiptRecord[]>();
+  const brMatchedInvSet = new Set<string>();
+  for (const br of params.bankReceipts) {
+    pushBucket(brByParty, normKey(br.partyName), br);
+    if (br.appliedToInvoice && br.matchedInvoiceNo) {
+      brMatchedInvSet.add(br.matchedInvoiceNo);
+    }
+  }
+
+  const txByParty = new Map<string, TransactionRecord[]>();
+  const txLinkedInvSet = new Set<string>();
+  for (const tx of params.transactions) {
+    pushBucket(txByParty, normKey(tx.partyName), tx);
+    if (tx.linkedInvoiceNo) txLinkedInvSet.add(tx.linkedInvoiceNo);
+  }
+
+  const lhByCnNo = new Map<string, LorryHire[]>();
+  const lhByBroker = new Map<string, LorryHire[]>();
+  const lhByOwner = new Map<string, LorryHire[]>();
+  const lhByTruck = new Map<string, LorryHire[]>();
+  const ownerAdvancesByKey = new Map<string, PayeeAdvanceBucketItem[]>();
+  const brokerAdvancesByKey = new Map<string, PayeeAdvanceBucketItem[]>();
+  const driverAdvancesByKey = new Map<string, PayeeAdvanceBucketItem[]>();
+
+  for (const lh of params.lorryHires) {
+    pushBucket(lhByCnNo, String(lh.cnNo || '').trim().toUpperCase(), lh);
+    pushBucket(lhByBroker, normKey(lh.brokerName), lh);
+    pushBucket(lhByOwner, normKey(lh.ownerName), lh);
+    pushBucket(lhByTruck, normTruckKey(lh.truckNo), lh);
+    if (Array.isArray(lh.advances)) {
+      lh.advances.forEach((adv, idx) => {
+        const payeeNorm = String(adv.payeeType || '').trim().toLowerCase();
+        const targetKey = normKey(adv.holderName || adv.accountName);
+        if (!targetKey) return;
+        const entry: PayeeAdvanceBucketItem = { lh, adv, idx };
+        if (payeeNorm.includes('driver')) {
+          pushBucket(driverAdvancesByKey, targetKey, entry);
+        } else if (payeeNorm.includes('broker')) {
+          pushBucket(brokerAdvancesByKey, targetKey, entry);
+        } else if (payeeNorm.includes('owner')) {
+          pushBucket(ownerAdvancesByKey, targetKey, entry);
+        }
+      });
+    }
+  }
+
+  const scByStaff = new Map<string, StaffCommissionEntry[]>();
+  for (const sc of params.staffCommissions) {
+    pushBucket(scByStaff, normKey(sc.staffName), sc);
+  }
+
+  cachedDatasetIndex = {
+    partiesRef: params.parties,
+    vehiclesRef: params.vehicles,
+    driversRef: params.drivers,
+    consignmentsRef: params.consignments,
+    invoicesRef: params.invoices,
+    lorryHiresRef: params.lorryHires,
+    transactionsRef: params.transactions,
+    bankReceiptsRef: params.bankReceipts,
+    staffCommissionsRef: params.staffCommissions,
+    partyByKey,
+    partyById,
+    vehicleByKey,
+    vehicleById,
+    driverByKey,
+    driverById,
+    cnByBillingParty,
+    cnByBroker,
+    cnByOwner,
+    cnByDriver,
+    cnByTruck,
+    invByParty,
+    brByParty,
+    brMatchedInvSet,
+    txByParty,
+    txLinkedInvSet,
+    lhByCnNo,
+    lhByBroker,
+    lhByOwner,
+    lhByTruck,
+    ownerAdvancesByKey,
+    brokerAdvancesByKey,
+    driverAdvancesByKey,
+    scByStaff,
+    dirCache: new Map(),
+  };
+
+  return cachedDatasetIndex;
+}
+
 export function computeTallyRoleLedger(params: {
   role: LedgerRoleType;
   accountName: string;
@@ -257,21 +475,31 @@ export function computeTallyRoleLedger(params: {
     staffCommissions,
   } = params;
 
+  const idx = getLedgerDatasetIndex({
+    parties,
+    vehicles: params.vehicles,
+    drivers: params.drivers,
+    consignments,
+    invoices,
+    lorryHires,
+    transactions,
+    bankReceipts,
+    staffCommissions,
+  });
+
   const bounds = getFyDateBounds(fy);
   const dateFrom = params.dateFrom || bounds.from;
   const dateTo = params.dateTo || bounds.to;
 
+  const accountKey = normKey(accountName);
+  const truckKey = normTruckKey(accountName);
+
   const matchedParty =
-    parties.find((p) => (entityId && p.id === entityId) || matchesEntityName(p.name, accountName)) ||
-    null;
+    (entityId ? idx.partyById.get(entityId) : undefined) || idx.partyByKey.get(accountKey) || null;
   const matchedVehicle =
-    (params.vehicles || []).find(
-      (v) => (entityId && v.id === entityId) || matchesEntityName(v.truckNo, accountName)
-    ) || null;
+    (entityId ? idx.vehicleById.get(entityId) : undefined) || idx.vehicleByKey.get(accountKey) || null;
   const matchedDriver =
-    (params.drivers || []).find(
-      (d) => (entityId && d.id === entityId) || matchesEntityName(d.name, accountName)
-    ) || null;
+    (entityId ? idx.driverById.get(entityId) : undefined) || idx.driverByKey.get(accountKey) || null;
 
   const accountAddress =
     matchedParty?.address ||
@@ -301,15 +529,13 @@ export function computeTallyRoleLedger(params: {
 
   if (role === 'party') {
     const seenCnTrips = new Set<string>();
-    consignments.forEach((cn) => {
-      const targetParty = cn.billingPartyName || cn.consignorName;
-      if (matchesEntityName(targetParty, accountName)) {
-        seenCnTrips.add(cn.cnNo || cn.id);
-      }
+    const partyCns = idx.cnByBillingParty.get(accountKey) || [];
+    partyCns.forEach((cn) => {
+      seenCnTrips.add(cn.cnNo || cn.id);
     });
 
-    invoices.forEach((inv) => {
-      if (!matchesEntityName(inv.partyName, accountName)) return;
+    const partyInvoices = idx.invByParty.get(accountKey) || [];
+    partyInvoices.forEach((inv) => {
       if (inv.finalized === false) return;
       const grand = roundPaise(Number(inv.grandTotal || 0));
       const kind = inv.docKind || 'Tax Invoice';
@@ -354,11 +580,8 @@ export function computeTallyRoleLedger(params: {
 
       const advAmt = roundPaise(Number(inv.advanceReceived || 0));
       const paidAmt = roundPaise(Number(inv.paidAmount || 0));
-      if (paidAmt > 0 && !transactions.some((t) => t.linkedInvoiceNo === inv.invoiceNo)) {
-        // Check if covered by bankReceipts
-        const coveredByBr = bankReceipts.some(
-          (br) => br.matchedInvoiceNo === inv.invoiceNo && br.appliedToInvoice
-        );
+      if (paidAmt > 0 && !idx.txLinkedInvSet.has(inv.invoiceNo)) {
+        const coveredByBr = idx.brMatchedInvSet.has(inv.invoiceNo);
         if (!coveredByBr) {
           const recAmt = paidAmt > 0 ? paidAmt : advAmt;
           rawItems.push({
@@ -376,13 +599,9 @@ export function computeTallyRoleLedger(params: {
       }
     });
 
-    tripCount = Math.max(
-      seenCnTrips.size,
-      invoices.filter((i) => matchesEntityName(i.partyName, accountName)).length
-    );
+    tripCount = Math.max(seenCnTrips.size, partyInvoices.length);
 
-    bankReceipts.forEach((br) => {
-      if (!matchesEntityName(br.partyName, accountName)) return;
+    (idx.brByParty.get(accountKey) || []).forEach((br) => {
       const cr = roundPaise(Number(br.creditAmount || 0));
       const tds = roundPaise(Number(br.tdsAmount || 0));
       if (cr > 0) {
@@ -417,8 +636,7 @@ export function computeTallyRoleLedger(params: {
       }
     });
 
-    transactions.forEach((tx) => {
-      if (!matchesEntityName(tx.partyName, accountName)) return;
+    (idx.txByParty.get(accountKey) || []).forEach((tx) => {
       const amt = roundPaise(Number(tx.amount || 0));
       const tds = roundPaise(Number(tx.tdsAmount || 0));
       if (amt <= 0 && tds <= 0) return;
@@ -454,33 +672,27 @@ export function computeTallyRoleLedger(params: {
       }
     });
   } else if (role === 'broker' || role === 'owner' || role === 'vehicle') {
-    const matchedHires = lorryHires.filter((lh) => {
-      if (role === 'broker') return matchesEntityName(lh.brokerName, accountName);
-      if (role === 'owner') return matchesEntityName(lh.ownerName, accountName);
-      return (
-        String(lh.truckNo || '')
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, '') === accountName.trim().toUpperCase().replace(/\s+/g, '')
-      );
-    });
+    const matchedHires =
+      role === 'broker'
+        ? idx.lhByBroker.get(accountKey) || []
+        : role === 'owner'
+        ? idx.lhByOwner.get(accountKey) || []
+        : idx.lhByTruck.get(truckKey) || [];
 
-    const relatedCns = consignments.filter((cn) => {
-      if (role === 'broker') return matchesEntityName(cn.brokerName, accountName);
-      if (role === 'owner') return matchesEntityName(cn.ownerName, accountName);
-      return (
-        String(cn.truckNo || '')
-          .trim()
-          .toUpperCase()
-          .replace(/\s+/g, '') === accountName.trim().toUpperCase().replace(/\s+/g, '')
-      );
-    });
+    const relatedCns =
+      role === 'broker'
+        ? idx.cnByBroker.get(accountKey) || []
+        : role === 'owner'
+        ? idx.cnByOwner.get(accountKey) || []
+        : idx.cnByTruck.get(truckKey) || [];
 
     const lhCnSet = new Set(matchedHires.map((lh) => (lh.cnNo || '').trim().toUpperCase()));
     const extraCnCount = relatedCns.filter(
       (cn) => !lhCnSet.has((cn.cnNo || '').trim().toUpperCase())
     ).length;
     tripCount = matchedHires.length + extraCnCount;
+
+    const postedAdvKeys = new Set<string>();
 
     matchedHires.forEach((lh) => {
       const hireBase = roundPaise(
@@ -538,16 +750,33 @@ export function computeTallyRoleLedger(params: {
 
       const multiAdvs = Array.isArray(lh.advances) ? lh.advances : [];
       if (multiAdvs.length > 0) {
-        multiAdvs.forEach((adv, idx) => {
+        multiAdvs.forEach((adv, advIdx) => {
           const amt = roundPaise(Number(adv.amount || 0));
           if (amt <= 0) return;
+          const pTypeLower = String(adv.payeeType || '').toLowerCase();
+          const advTargetName = String(adv.holderName || adv.accountName || '').trim();
+          const targetsOtherNamedPerson =
+            Boolean(advTargetName) && !matchesEntityName(advTargetName, accountName);
+
+          if (role === 'owner' && (pTypeLower.includes('driver') || pTypeLower.includes('broker') || targetsOtherNamedPerson)) {
+            return;
+          }
+          if (role === 'broker' && (pTypeLower.includes('driver') || pTypeLower.includes('owner') || targetsOtherNamedPerson)) {
+            return;
+          }
+
+          const advKey = `lh_adv_${lh.id}_${advIdx}`;
+          postedAdvKeys.add(advKey);
+          const bankSummary = [adv.bankName, adv.bankAccountNo ? `A/c ${adv.bankAccountNo}` : '', adv.bankIfsc]
+            .filter(Boolean)
+            .join(' · ');
           rawItems.push({
-            id: `lh_adv_${lh.id}_${idx}`,
+            id: advKey,
             date: adv.advanceDate || lh.cnDate || todayISO(),
-            particulars: `Lorry Advance Paid (${adv.mode || 'Bank'}) · ${lh.truckNo}`,
-            narration: `Being advance Rs.${formatINR(amt)} paid to ${adv.accountName || accountName} via ${adv.mode || 'Bank'} against CN ${lh.cnNo}${adv.refNo ? ` (Ref: ${adv.refNo})` : ''}.`,
+            particulars: `Lorry Advance Paid to ${adv.payeeType || role} (${adv.mode || 'Bank'}) · ${lh.truckNo}`,
+            narration: `Being advance Rs.${formatINR(amt)} paid to ${advTargetName || accountName} via ${adv.mode || 'Bank'} against CN ${lh.cnNo}${bankSummary ? ` [${bankSummary}]` : ''}${adv.refNo ? ` · UPI/UTR Ref: ${adv.refNo}` : ''}.`,
             voucherType: 'Payment',
-            voucherNo: adv.refNo || `ADV-${lh.cnNo}-${idx + 1}`,
+            voucherNo: adv.refNo || `ADV-${lh.cnNo}-${advIdx + 1}`,
             debit: amt,
             credit: 0,
           });
@@ -575,17 +804,17 @@ export function computeTallyRoleLedger(params: {
       const balPaid = roundPaise(Number(lh.balancePaidAmt || 0));
       const installments = Array.isArray(lh.payInstallments) ? lh.payInstallments : [];
       if (installments.length > 0) {
-        installments.forEach((inst, idx) => {
+        installments.forEach((inst, instIdx) => {
           const amt = roundPaise(Number(inst.amount || 0));
           if (amt <= 0) return;
           const modeLabel = inst.bankMode || lh.paymentMode || 'NEFT';
           rawItems.push({
-            id: `lh_inst_${lh.id}_${idx}`,
+            id: `lh_inst_${lh.id}_${instIdx}`,
             date: inst.date || lh.balancePaidDate || lh.cnDate || todayISO(),
             particulars: `Balance Hire Paid (${modeLabel})`,
-            narration: `Being ${modeLabel} installment #${inst.slot || idx + 1} of Rs.${formatINR(amt)} paid against CN ${lh.cnNo}${inst.refNo ? ` (Ref: ${inst.refNo})` : ''}.`,
+            narration: `Being ${modeLabel} installment #${inst.slot || instIdx + 1} of Rs.${formatINR(amt)} paid against CN ${lh.cnNo}${inst.refNo ? ` (Ref: ${inst.refNo})` : ''}.`,
             voucherType: 'Payment',
-            voucherNo: inst.refNo || `BAL-${lh.cnNo}-${idx + 1}`,
+            voucherNo: inst.refNo || `BAL-${lh.cnNo}-${instIdx + 1}`,
             debit: amt,
             credit: 0,
           });
@@ -609,8 +838,36 @@ export function computeTallyRoleLedger(params: {
       }
     });
 
-    transactions.forEach((tx) => {
-      if (!matchesEntityName(tx.partyName, accountName)) return;
+    // Also include explicit payee-targeted multi-advance rows from any LorryHire (even if hire owner/broker header differs)
+    if (role === 'owner' || role === 'broker') {
+      const targetedRows =
+        role === 'owner'
+          ? idx.ownerAdvancesByKey.get(accountKey) || []
+          : idx.brokerAdvancesByKey.get(accountKey) || [];
+      targetedRows.forEach(({ lh, adv, idx: advIdx }) => {
+        const advKey = `lh_adv_${lh.id}_${advIdx}`;
+        if (postedAdvKeys.has(advKey)) return;
+        const amt = roundPaise(Number(adv.amount || 0));
+        if (amt <= 0) return;
+        postedAdvKeys.add(advKey);
+        const bankSummary = [adv.bankName, adv.bankAccountNo ? `A/c ${adv.bankAccountNo}` : '', adv.bankIfsc]
+          .filter(Boolean)
+          .join(' · ');
+        rawItems.push({
+          id: advKey,
+          date: adv.advanceDate || lh.cnDate || todayISO(),
+          particulars: `Direct Advance Paid to ${adv.payeeType || role} (${adv.mode || 'Bank'}) · ${lh.truckNo}`,
+          narration: `Being direct advance Rs.${formatINR(amt)} paid to ${adv.holderName || adv.accountName || accountName} via ${adv.mode || 'Bank'} against CN ${lh.cnNo}${bankSummary ? ` [${bankSummary}]` : ''}${adv.refNo ? ` · UPI/UTR Ref: ${adv.refNo}` : ''}.`,
+          voucherType: 'Payment',
+          voucherNo: adv.refNo || `ADV-${lh.cnNo}-${advIdx + 1}`,
+          debit: amt,
+          credit: 0,
+        });
+        totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
+      });
+    }
+
+    (idx.txByParty.get(accountKey) || []).forEach((tx) => {
       const amt = roundPaise(Number(tx.amount || 0));
       if (amt <= 0) return;
       const isReceipt = tx.txType === 'Income';
@@ -629,27 +886,55 @@ export function computeTallyRoleLedger(params: {
       if (!isReceipt) totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
     });
   } else if (role === 'driver') {
-    const matchedCns = consignments.filter((cn) => matchesEntityName(cn.driverName, accountName));
-    tripCount = matchedCns.length;
+    const matchedCns = idx.cnByDriver.get(accountKey) || [];
+    const seenDriverTripCns = new Set<string>();
+    const postedDriverAdvIds = new Set<string>();
+
+    // First post all explicitly Paid-To Driver advances across all Lorry Hires
+    (idx.driverAdvancesByKey.get(accountKey) || []).forEach(({ lh, adv, idx: advIdx }) => {
+      const amt = roundPaise(Number(adv.amount || 0));
+      if (amt <= 0) return;
+      const advKey = `drv_lh_adv_${lh.id}_${advIdx}`;
+      postedDriverAdvIds.add(advKey);
+      if (lh.cnNo) seenDriverTripCns.add(lh.cnNo.trim().toUpperCase());
+      const bankSummary = [adv.bankName, adv.bankAccountNo ? `A/c ${adv.bankAccountNo}` : '', adv.bankIfsc]
+        .filter(Boolean)
+        .join(' · ');
+      rawItems.push({
+        id: advKey,
+        date: adv.advanceDate || lh.cnDate || todayISO(),
+        particulars: `Driver Trip Advance (${adv.mode || 'Cash'}) · ${lh.truckNo}`,
+        narration: `Being driver advance Rs.${formatINR(amt)} paid to ${adv.holderName || adv.accountName || accountName} via ${adv.mode || 'Cash'} for CN ${lh.cnNo} (${lh.fromCity || ''} → ${lh.toCity || ''})${bankSummary ? ` [${bankSummary}]` : ''}${adv.refNo ? ` · UPI/UTR Ref: ${adv.refNo}` : ''}.`,
+        voucherType: 'Payment',
+        voucherNo: adv.refNo || `DRV-${lh.cnNo}-${advIdx + 1}`,
+        debit: amt,
+        credit: 0,
+      });
+      totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
+    });
 
     matchedCns.forEach((cn) => {
-      const lh = lorryHires.find(
-        (x) => (x.cnNo || '').trim().toUpperCase() === (cn.cnNo || '').trim().toUpperCase()
-      );
+      const cnKey = String(cn.cnNo || '').trim().toUpperCase();
+      seenDriverTripCns.add(cnKey || cn.id);
+      const linkedHires = cnKey ? idx.lhByCnNo.get(cnKey) || [] : [];
+      const lh = linkedHires[0];
       const driverAdvs = (lh?.advances || []).filter(
         (a) =>
           String(a.payeeType || '').toLowerCase().includes('driver') ||
-          matchesEntityName(a.accountName, accountName)
+          matchesEntityName(a.holderName || a.accountName, accountName)
       );
-      if (driverAdvs.length > 0) {
-        driverAdvs.forEach((adv, idx) => {
+      if (driverAdvs.length > 0 && lh) {
+        driverAdvs.forEach((adv, advIdx) => {
+          const globalKey = `drv_lh_adv_${lh.id}_${(lh.advances || []).indexOf(adv)}`;
+          if (postedDriverAdvIds.has(globalKey)) return;
+          postedDriverAdvIds.add(globalKey);
           const amt = roundPaise(Number(adv.amount || 0));
           if (amt <= 0) return;
           rawItems.push({
-            id: `drv_adv_${cn.id}_${idx}`,
+            id: `drv_adv_${cn.id}_${advIdx}`,
             date: adv.advanceDate || cn.cnDate || todayISO(),
             particulars: `Driver Trip Kharcha / Advance (${cn.truckNo})`,
-            narration: `Being driver advance Rs.${formatINR(amt)} paid via ${adv.mode || 'Cash'} for CN ${cn.cnNo} (${cn.fromCity} → ${cn.toCity}).`,
+            narration: `Being driver advance Rs.${formatINR(amt)} paid via ${adv.mode || 'Cash'} for CN ${cn.cnNo} (${cn.fromCity} → ${cn.toCity})${adv.refNo ? ` · UPI/UTR Ref: ${adv.refNo}` : ''}.`,
             voucherType: 'Payment',
             voucherNo: adv.refNo || `DRV-${cn.cnNo}`,
             debit: amt,
@@ -657,7 +942,7 @@ export function computeTallyRoleLedger(params: {
           });
           totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
         });
-      } else {
+      } else if (!lh || !lh.advances?.some((_, advIdx) => postedDriverAdvIds.has(`drv_lh_adv_${lh.id}_${advIdx}`))) {
         rawItems.push({
           id: `drv_trip_${cn.id}`,
           date: cn.cnDate || todayISO(),
@@ -672,8 +957,9 @@ export function computeTallyRoleLedger(params: {
       totalGrossAmount = roundPaise(totalGrossAmount + Number(cn.totalFreight || 0));
     });
 
-    transactions.forEach((tx) => {
-      if (!matchesEntityName(tx.partyName, accountName)) return;
+    tripCount = seenDriverTripCns.size;
+
+    (idx.txByParty.get(accountKey) || []).forEach((tx) => {
       const amt = roundPaise(Number(tx.amount || 0));
       if (amt <= 0) return;
       const isIncome = tx.txType === 'Income';
@@ -683,7 +969,7 @@ export function computeTallyRoleLedger(params: {
         particulars: `${tx.ledgerAccount} (${tx.paymentMode})`,
         narration:
           tx.narration ||
-          `Being driver ${isIncome ? 'recovery' : 'kharcha/advance'} Rs.${formatINR(amt)} via ${tx.paymentMode}.`,
+          `Being driver ${isIncome ? 'recovery' : 'kharcha/advance'} Rs.${formatINR(amt)} via ${tx.paymentMode}${tx.upiRefId || tx.referenceNo ? ` · Ref: ${tx.upiRefId || tx.referenceNo}` : ''}.`,
         voucherType: isIncome ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isIncome ? 0 : amt,
@@ -692,9 +978,7 @@ export function computeTallyRoleLedger(params: {
       if (!isIncome) totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
     });
   } else if (role === 'staff') {
-    const matchedEntries = staffCommissions.filter((sc) =>
-      matchesEntityName(sc.staffName, accountName)
-    );
+    const matchedEntries = idx.scByStaff.get(accountKey) || [];
     const challanTrips = new Set<string>();
     matchedEntries.forEach((sc) => {
       if (sc.challanNo) challanTrips.add(sc.challanNo);
@@ -703,6 +987,7 @@ export function computeTallyRoleLedger(params: {
       const advExtra = roundPaise(Number(sc.advanceAmount || 0));
       const monthlyPaidExtra = roundPaise(Number(sc.monthlyPaidAmount || 0));
       const payCat = sc.payCategory === 'Salary' ? 'Salary' : 'Commission';
+      const upiRefText = sc.upiRefId ? ` · UPI/UTR Ref: ${sc.upiRefId}` : '';
 
       if (sc.entryType === 'Commission') {
         const commCredit = roundPaise(amt + misc);
@@ -711,7 +996,7 @@ export function computeTallyRoleLedger(params: {
             id: `sc_${sc.id}`,
             date: sc.entryDate || todayISO(),
             particulars: `Booking ${payCat} Earned (${sc.wheelType || 'Truck'}) · ${sc.truckNo || ''}`,
-            narration: `Being ${payCat.toLowerCase()} Rs.${formatINR(commCredit)} earned on Challan ${sc.challanNo || '-'} (${sc.truckNo || 'Truck'})${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
+            narration: `Being ${payCat.toLowerCase()} Rs.${formatINR(commCredit)} earned on Challan ${sc.challanNo || '-'} (${sc.truckNo || 'Truck'})${upiRefText}${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
             voucherType: 'Journal',
             voucherNo: sc.challanNo || `COM-${sc.id.slice(-5)}`,
             debit: 0,
@@ -724,9 +1009,9 @@ export function computeTallyRoleLedger(params: {
             id: `sc_adv_${sc.id}`,
             date: sc.advanceDate || sc.entryDate || todayISO(),
             particulars: `Staff Advance Paid (${sc.paymentMode || 'Cash'})`,
-            narration: `Being staff advance Rs.${formatINR(advExtra)} paid to ${sc.staffName} against Challan ${sc.challanNo || '-'}.`,
+            narration: `Being staff advance Rs.${formatINR(advExtra)} paid to ${sc.staffName} against Challan ${sc.challanNo || '-'}${upiRefText}.`,
             voucherType: 'Payment',
-            voucherNo: sc.challanNo ? `ADV-${sc.challanNo}` : `SADV-${sc.id.slice(-5)}`,
+            voucherNo: sc.upiRefId || (sc.challanNo ? `ADV-${sc.challanNo}` : `SADV-${sc.id.slice(-5)}`),
             debit: advExtra,
             credit: 0,
           });
@@ -737,9 +1022,9 @@ export function computeTallyRoleLedger(params: {
             id: `sc_mpay_${sc.id}`,
             date: sc.monthlyPaidDate || sc.entryDate || todayISO(),
             particulars: `Monthly ${payCat} Settled (${sc.paymentMode || 'Bank'})`,
-            narration: `Being monthly ${payCat.toLowerCase()} Rs.${formatINR(monthlyPaidExtra)} settled to ${sc.staffName}${sc.challanNo ? ` (Ref: ${sc.challanNo})` : ''}.`,
+            narration: `Being monthly ${payCat.toLowerCase()} Rs.${formatINR(monthlyPaidExtra)} settled to ${sc.staffName}${sc.challanNo ? ` (Ref: ${sc.challanNo})` : ''}${upiRefText}.`,
             voucherType: 'Payment',
-            voucherNo: sc.challanNo ? `PAY-${sc.challanNo}` : `SPAY-${sc.id.slice(-5)}`,
+            voucherNo: sc.upiRefId || (sc.challanNo ? `PAY-${sc.challanNo}` : `SPAY-${sc.id.slice(-5)}`),
             debit: monthlyPaidExtra,
             credit: 0,
           });
@@ -757,9 +1042,9 @@ export function computeTallyRoleLedger(params: {
             id: `sc_${sc.id}`,
             date: sc.entryType === 'Advance Taken' ? sc.advanceDate || sc.entryDate || todayISO() : sc.monthlyPaidDate || sc.entryDate || todayISO(),
             particulars: `${sc.entryType} (${payCat} · ${sc.paymentMode || 'Cash'})`,
-            narration: `Being ${sc.entryType.toLowerCase()} (${payCat}) Rs.${formatINR(effAmt)} for ${sc.staffName}${sc.challanNo ? ` against Challan ${sc.challanNo}` : ''}${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
+            narration: `Being ${sc.entryType.toLowerCase()} (${payCat}) Rs.${formatINR(effAmt)} for ${sc.staffName}${sc.challanNo ? ` against Challan ${sc.challanNo}` : ''}${upiRefText}${sc.remarks ? ` · ${sc.remarks}` : ''}.`,
             voucherType: 'Payment',
-            voucherNo: sc.challanNo || `STF-${sc.id.slice(-5)}`,
+            voucherNo: sc.upiRefId || sc.challanNo || `STF-${sc.id.slice(-5)}`,
             debit: effAmt,
             credit: 0,
           });
@@ -772,8 +1057,7 @@ export function computeTallyRoleLedger(params: {
       matchedEntries.filter((x) => x.entryType === 'Commission').length
     );
 
-    transactions.forEach((tx) => {
-      if (!matchesEntityName(tx.partyName, accountName)) return;
+    (idx.txByParty.get(accountKey) || []).forEach((tx) => {
       const amt = roundPaise(Number(tx.amount || 0));
       if (amt <= 0) return;
       const isReceipt = tx.txType === 'Income';
@@ -783,7 +1067,7 @@ export function computeTallyRoleLedger(params: {
         particulars: `${tx.ledgerAccount} (${tx.paymentMode})`,
         narration:
           tx.narration ||
-          `Being staff ${isReceipt ? 'recovery' : 'payment'} Rs.${formatINR(amt)} via ${tx.paymentMode}.`,
+          `Being staff ${isReceipt ? 'recovery' : 'payment'} Rs.${formatINR(amt)} via ${tx.paymentMode}${tx.upiRefId || tx.referenceNo ? ` · Ref: ${tx.upiRefId || tx.referenceNo}` : ''}.`,
         voucherType: isReceipt ? 'Receipt' : 'Payment',
         voucherNo: tx.txCode || `VCH-${tx.id.slice(-5)}`,
         debit: isReceipt ? 0 : amt,
@@ -895,6 +1179,24 @@ export function buildRoleTripDirectory(params: {
   const { role, parties, vehicles, drivers, consignments, invoices, lorryHires, bankReceipts, staffAccounts, staffCommissions } =
     params;
 
+  const idx = getLedgerDatasetIndex({
+    parties,
+    vehicles,
+    drivers,
+    consignments,
+    invoices,
+    lorryHires,
+    transactions: params.transactions,
+    bankReceipts,
+    staffCommissions,
+  });
+
+  const dirCacheKey = `${role}::${normalizeFyLabel(params.fy)}::${JSON.stringify(params.company.fyOpeningBalances?.[normalizeFyLabel(params.fy)] || {})}`;
+  const cachedDir = idx.dirCache.get(dirCacheKey);
+  if (cachedDir && role !== 'staff') {
+    return cachedDir;
+  }
+
   const candidates = new Map<
     string,
     { name: string; entityId?: string; phone?: string; gstin?: string; subLabel?: string }
@@ -934,20 +1236,41 @@ export function buildRoleTripDirectory(params: {
     parties
       .filter((p) => p.partyType === 'Broker')
       .forEach((b) => registerName(b.name, b.id, b.phone, b.gstin, b.tradeLicenseNo || b.pan));
-    lorryHires.forEach((lh) => registerName(lh.brokerName));
+    lorryHires.forEach((lh) => {
+      registerName(lh.brokerName);
+      (lh.advances || []).forEach((adv) => {
+        if (String(adv.payeeType || '').toLowerCase().includes('broker')) {
+          registerName(adv.holderName || adv.accountName);
+        }
+      });
+    });
     consignments.forEach((cn) => registerName(cn.brokerName));
   } else if (role === 'owner') {
     parties
       .filter((p) => p.partyType === 'TruckOwner')
       .forEach((o) => registerName(o.name, o.id, o.phone, o.gstin, o.pan || o.bankAccountNo));
     vehicles.forEach((v) => registerName(v.ownerName, undefined, v.ownerPhone));
-    lorryHires.forEach((lh) => registerName(lh.ownerName));
+    lorryHires.forEach((lh) => {
+      registerName(lh.ownerName);
+      (lh.advances || []).forEach((adv) => {
+        if (String(adv.payeeType || '').toLowerCase().includes('owner')) {
+          registerName(adv.holderName || adv.accountName);
+        }
+      });
+    });
     consignments.forEach((cn) => registerName(cn.ownerName));
   } else if (role === 'driver') {
     drivers.forEach((d) => registerName(d.name, d.id, d.phone, undefined, `D/L: ${d.dlNo}`));
     consignments.forEach((cn) =>
       registerName(cn.driverName, undefined, cn.driverMobile, undefined, cn.driverDlNo)
     );
+    lorryHires.forEach((lh) => {
+      (lh.advances || []).forEach((adv) => {
+        if (String(adv.payeeType || '').toLowerCase().includes('driver')) {
+          registerName(adv.holderName || adv.accountName);
+        }
+      });
+    });
   } else if (role === 'vehicle') {
     vehicles.forEach((v) =>
       registerName(
@@ -1001,12 +1324,16 @@ export function buildRoleTripDirectory(params: {
     });
   });
 
-  return list.sort(
+  const sorted = list.sort(
     (a, b) =>
       b.tripCount - a.tripCount ||
       b.closingBalance - a.closingBalance ||
       a.name.localeCompare(b.name)
   );
+  if (role !== 'staff') {
+    idx.dirCache.set(dirCacheKey, sorted);
+  }
+  return sorted;
 }
 
 export function computeStaffMonthlySummary(

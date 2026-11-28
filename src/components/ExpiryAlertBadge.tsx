@@ -10,7 +10,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { ConsignmentNote, Driver, LorryHire, Vehicle } from '../types/erp';
+import { ConsignmentNote, Driver, EwbExtensionLog, LorryHire, Vehicle } from '../types/erp';
 import { evaluateExpiryAlerts, ExpiryAlertCategory, ExpiryAlertItem } from '../lib/expiryAlertEngine';
 
 interface ExpiryAlertBadgeProps {
@@ -28,6 +28,7 @@ interface ExpiryAlertBadgeProps {
     cnNo?: string;
     ewayBillNo?: string;
     ewayBillValidUpto?: string;
+    ewbExtensions?: EwbExtensionLog[];
   };
   scopeLabel?: string;
   compact?: boolean;

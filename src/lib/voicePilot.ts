@@ -117,9 +117,9 @@ export function getStaffReadOnlyVoiceHint(
   businessMode: BusinessMode
 ): string {
   if (lang === 'bn') {
-    return `স্টাফ রিড-অনলি ভয়েস হিন্ট: আপনি এখন ${businessMode} বিভাগে (${activeTab}) আছেন। ভয়েস দিয়ে ফর্ম সেভ, প্রিন্ট বা পরিবর্তন স্টাফের জন্য লক করা আছে; শুধুমাত্র অ্যাডমিন পিন আনলক করলে ড্রাফট পূরণ করা যাবে।`;
+    return `ডলফিন AI স্টাফ রিড-অনলি হিন্ট: আপনি এখন ${businessMode} বিভাগে (${activeTab}) আছেন। ভয়েস দিয়ে ফর্ম সেভ, প্রিন্ট বা পরিবর্তন স্টাফের জন্য লক করা আছে; শুধুমাত্র অ্যাডমিন পিন আনলক করলে ড্রাফট পূরণ করা যাবে।`;
   }
-  return `Staff read-only voice hint: You are viewing ${businessMode} module (${activeTab}). Form editing and screen navigation by voice require Admin PIN unlock. Manual Save and Print remain explicit only.`;
+  return `DOLPHIN AI Staff Read-Only Hint: You are viewing ${businessMode} module (${activeTab}). Form editing and screen navigation by voice require Admin PIN unlock. Manual Save and Print remain explicit only.`;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -359,15 +359,15 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
 
   const filledCount = Object.keys(draftFields).length;
   const navLabelEn = targetTab
-    ? `Opened ${targetTab}${targetSubTab ? ` (${targetSubTab})` : ''}`
+    ? `DOLPHIN AI opened ${targetTab}${targetSubTab ? ` (${targetSubTab})` : ''}`
     : targetBusinessMode
-    ? `Switched to ${targetBusinessMode}`
-    : 'Voice draft processed';
+    ? `DOLPHIN AI switched to ${targetBusinessMode}`
+    : 'DOLPHIN AI voice draft processed';
   const navLabelBn = targetTab
-    ? `${targetTab} স্ক্রিন খোলা হয়েছে`
+    ? `ডলফিন AI ${targetTab} স্ক্রিন খুলেছে`
     : targetBusinessMode
-    ? `${targetBusinessMode} বিভাগে পরিবর্তন করা হয়েছে`
-    : 'ভয়েস ড্রাফট প্রসেস করা হয়েছে';
+    ? `ডলফিন AI ${targetBusinessMode} বিভাগে পরিবর্তন করেছে`
+    : 'ডলফিন AI ভয়েস ড্রাফট প্রসেস করেছে';
 
   return {
     transcript,

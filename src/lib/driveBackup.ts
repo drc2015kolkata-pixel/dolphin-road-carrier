@@ -163,6 +163,35 @@ export function countBackupRecords(payload: Record<string, unknown>): number {
   return count;
 }
 
+export function sanitizeAndValidateBackupPayload(
+  rawPayload: unknown,
+  options: { requireNonEmpty?: boolean; label?: string } = {}
+): { sanitized: Record<string, unknown>; recordCount: number } {
+  if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+    throw new Error(`Backup Integrity Guard (${options.label || 'Vault'}): Payload must be a valid JSON object.`);
+  }
+  const source = rawPayload as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(source)) {
+    if (val === undefined) continue;
+    if (Array.isArray(val)) {
+      cleaned[key] = val.filter((item) => item !== null && item !== undefined);
+    } else {
+      cleaned[key] = val;
+    }
+  }
+  // Verify clean JSON serialization round-trip without NaN/circular issues
+  const serialized = JSON.stringify(cleaned);
+  const parsed = JSON.parse(serialized) as Record<string, unknown>;
+  const recordCount = countBackupRecords(parsed);
+  if (options.requireNonEmpty && recordCount === 0) {
+    throw new Error(
+      `Backup Integrity Guard (${options.label || 'Vault'}): Aborted Drive overwrite because snapshot contains 0 records.`
+    );
+  }
+  return { sanitized: parsed, recordCount };
+}
+
 function serializePayloadBodyWithoutIntegrity(payload: Record<string, unknown>): string {
   const copy: Record<string, unknown> = { ...payload };
   delete copy.integrity;
@@ -645,10 +674,14 @@ export async function uploadMasterBackupToDrive(
 }> {
   assertAuthorizedBackupAccount(connectedEmail);
   const { rootId } = await ensureDriveBackupHierarchy(accessToken);
-  const payloadObj =
+  const rawObj =
     backupPayload && typeof backupPayload === 'object'
       ? (backupPayload as Record<string, unknown>)
       : { data: backupPayload };
+  const { sanitized: payloadObj } = sanitizeAndValidateBackupPayload(rawObj, {
+    requireNonEmpty: true,
+    label: 'Master Backup',
+  });
   const sealed = await sealBackupPayloadWithSha256(
     payloadObj,
     connectedEmail || MASTER_ADMIN_EMAIL
@@ -1378,10 +1411,14 @@ export async function uploadDailyVaultSnapshotToDrive(params: {
   assertAuthorizedBackupAccount(params.connectedEmail);
   const fileName = getDailySnapshotFileName(params.dateStr);
   assertSafeDriveFileName(fileName);
+  const { sanitized: safePayload } = sanitizeAndValidateBackupPayload(params.payload, {
+    requireNonEmpty: true,
+    label: fileName,
+  });
   const { rootId } = await ensureDriveBackupHierarchy(params.accessToken);
   const sealed = await sealBackupPayloadWithSha256(
     {
-      ...params.payload,
+      ...safePayload,
       snapshotType: 'DAILY_VAULT_SNAPSHOT',
       snapshotFile: fileName,
       exportedAt: new Date().toISOString(),
@@ -1501,13 +1538,32 @@ export async function syncAutoBackupBundleToDrive(params: {
     mergedWithRemote = true;
   }
 
-  const unionMerged = unionMergeBackupBundles(params.localBundle, sessionRemoteDriveBundle);
+  const { sanitized: safeLocalBundle } = sanitizeAndValidateBackupPayload(params.localBundle, {
+    requireNonEmpty: false,
+    label: 'Auto-Sync Local Bundle',
+  });
+  const unionMerged = unionMergeBackupBundles(safeLocalBundle, sessionRemoteDriveBundle);
+  const { sanitized: verifiedMerged, recordCount: mergedCount } = sanitizeAndValidateBackupPayload(
+    unionMerged,
+    {
+      requireNonEmpty: true,
+      label: 'Auto-Sync Union Bundle',
+    }
+  );
+  if (sessionRemoteDriveBundle) {
+    const remoteCount = countBackupRecords(sessionRemoteDriveBundle);
+    if (remoteCount > 0 && mergedCount < Math.floor(remoteCount * 0.5)) {
+      throw new Error(
+        `Drive Auto-Sync Guard: Blocked suspicious snapshot shrink (${mergedCount} < 50% of remote ${remoteCount}).`
+      );
+    }
+  }
   const masterUpload = await uploadMasterBackupToDrive(
     params.accessToken,
-    unionMerged,
+    verifiedMerged,
     params.connectedEmail
   );
-  sessionRemoteDriveBundle = unionMerged;
+  sessionRemoteDriveBundle = verifiedMerged;
 
   let snapshotFileName: string | undefined;
   if (params.includeDailySnapshot !== false) {

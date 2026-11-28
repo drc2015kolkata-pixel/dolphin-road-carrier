@@ -111,6 +111,7 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
   );
   const [staffBankAccount, setStaffBankAccount] = useState('');
   const [staffUpiId, setStaffUpiId] = useState('');
+  const [upiRefId, setUpiRefId] = useState('');
   const [challanNo, setChallanNo] = useState(prefillChallanNo);
   const [truckNo, setTruckNo] = useState(prefillTruckNo);
   const [wheelType, setWheelType] = useState<string>('10-Wheeler');
@@ -297,6 +298,7 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
     setPayCategory('Commission');
     setSettledZeroFlag(false);
     setRemarks('');
+    setUpiRefId('');
     setMultiAdvances([]);
     setMultiPaidReturns([]);
     setMultiBalanceDates([]);
@@ -362,6 +364,7 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
           staffName: staffName.trim(),
           staffBankAccount: staffBankAccount.trim(),
           staffUpiId: staffUpiId.trim(),
+          upiRefId: upiRefId.trim(),
           challanNo: challanNo.trim().toUpperCase(),
           truckNo: truckNo.trim().toUpperCase(),
           wheelType,
@@ -439,6 +442,7 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
     setStaffName(row.staffName);
     setStaffBankAccount(row.staffBankAccount || '');
     setStaffUpiId(row.staffUpiId || '');
+    setUpiRefId(row.upiRefId || '');
     setChallanNo(row.challanNo || '');
     setTruckNo(row.truckNo || '');
     setWheelType(row.wheelType || '10-Wheeler');
@@ -988,28 +992,53 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
               </div>
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                Staff Bank A/c &amp; UPI (Edit-Lock Protected)
-              </label>
-              <div className="flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setBankUpiModalOpen(true)}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold cursor-pointer"
-                >
-                  <Landmark className="w-3.5 h-3.5" /> 🏦 Bank A/c
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBankUpiModalOpen(true)}
-                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
-                >
-                  <Smartphone className="w-3.5 h-3.5" /> 📱 UPI ID
-                </button>
-                <div className="flex-1 px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-mono-num truncate">
-                  {staffBankAccount || staffUpiId || 'Auto-loaded from Master'}
+            <div className="sm:col-span-2 lg:col-span-4 grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-end">
+              <div className="lg:col-span-8">
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Staff Bank A/c &amp; UPI Details Preview (Edit-Lock Protected)
+                </label>
+                <div className="flex flex-wrap gap-1.5 items-center">
+                  <button
+                    type="button"
+                    onClick={() => setBankUpiModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold cursor-pointer"
+                  >
+                    <Landmark className="w-3.5 h-3.5" /> 🏦 Bank A/c
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBankUpiModalOpen(true)}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold cursor-pointer"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" /> 📱 UPI ID
+                  </button>
+                  <div className="flex-1 min-w-[200px] px-2.5 py-2 rounded-lg border border-indigo-200 bg-indigo-50/50 text-xs text-slate-800">
+                    <span className="font-bold text-indigo-900">Bank:</span>{' '}
+                    <span className="font-mono-num">
+                      {staffBankAccount ||
+                        (matchedStaffProfile?.bankAccountNo
+                          ? `${matchedStaffProfile.bankName || 'Bank'} A/c ${matchedStaffProfile.bankAccountNo}${matchedStaffProfile.bankIfsc ? ` (${matchedStaffProfile.bankIfsc})` : ''}`
+                          : 'No Bank A/c saved')}
+                    </span>
+                    {(staffUpiId || matchedStaffProfile?.upiId) && (
+                      <span className="ml-2 text-emerald-800 font-semibold font-mono-num">
+                        · UPI: {staffUpiId || matchedStaffProfile?.upiId}
+                      </span>
+                    )}
+                  </div>
                 </div>
+              </div>
+              <div className="lg:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  UPI / UTR Ref No.
+                </label>
+                <input
+                  type="text"
+                  value={upiRefId}
+                  onChange={(e) => setUpiRefId(e.target.value)}
+                  placeholder="Enter UPI / UTR / NEFT Ref No."
+                  className="w-full px-2.5 py-2 rounded-lg border border-slate-300 text-xs bg-white font-mono-num"
+                />
               </div>
             </div>
 

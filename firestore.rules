@@ -247,7 +247,7 @@ service cloud.firestore {
         isValidOptStr(data, 'ewayBillValidUpto', 30) &&
         isValidOptStr(data, 'ewayPlace', 120) &&
         isValidOptStr(data, 'ewayPinCode', 20) &&
-        isValidOptList(data, 'ewbExtensions', 15) &&
+        isValidOptList(data, 'ewbExtensions', 100) &&
         isValidOptList(data, 'extraTaxInvoices', 50) &&
         isValidOptList(data, 'extraEwayBills', 50) &&
         isValidOptList(data, 'extraVehicles', 30) &&
@@ -626,7 +626,7 @@ service cloud.firestore {
     function isValidStaffCommission(data) {
       return data.keys().hasAll(['entryDate', 'staffName', 'wheelType', 'entryType', 'amount', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'entryDate', 'financialYear', 'division', 'staffName', 'staffBankAccount', 'staffUpiId', 'challanNo', 'truckNo',
+          'id', 'entryDate', 'financialYear', 'division', 'staffName', 'staffBankAccount', 'staffUpiId', 'upiRefId', 'challanNo', 'truckNo',
           'wheelType', 'entryType', 'commissionRate', 'challanAmt', 'travellingAmt', 'miscAmt', 'amount', 'paymentMode',
           'advanceDate', 'advanceAmount', 'monthlyPaidDate', 'monthlyPaidAmount', 'payCategory', 'settledZeroFlag', 'remarks',
           'multiAdvances', 'multiPaidReturns', 'multiBalanceDates',
@@ -639,6 +639,7 @@ service cloud.firestore {
         data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100 &&
         isValidOptStr(data, 'staffBankAccount', 60) &&
         isValidOptStr(data, 'staffUpiId', 120) &&
+        isValidOptStr(data, 'upiRefId', 80) &&
         isValidOptStr(data, 'challanNo', 60) &&
         isValidOptStr(data, 'truckNo', 30) &&
         data.wheelType is string && data.wheelType.size() <= 40 &&

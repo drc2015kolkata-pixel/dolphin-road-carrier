@@ -1,6 +1,6 @@
 import { ConsignmentNote, Driver, LorryHire, Vehicle } from '../types/erp';
 import { daysUntilDate, formatDateDDMMYYYY } from './formatters';
-import { getEwayBillExpiryState } from './ewayBillUtils';
+import { getEwayBillExpiryState, resolveEffectiveEwbValidUpto } from './ewayBillUtils';
 
 export type ExpiryAlertCategory = 'vehicle' | 'driver' | 'eway';
 export type ExpiryAlertSeverity = 'expired' | 'expiringSoon';
@@ -79,6 +79,7 @@ export interface EvaluateExpiryAlertsInput {
     cnNo?: string;
     ewayBillNo?: string;
     ewayBillValidUpto?: string;
+    ewbExtensions?: Array<{ validUpto?: string; extendedDate?: string }>;
   };
 }
 
@@ -271,11 +272,12 @@ export function evaluateExpiryAlerts(input: EvaluateExpiryAlertsInput): ExpiryAl
 
     if (isCompleted) return;
 
+    const effectiveCnValidUpto = resolveEffectiveEwbValidUpto(cn.ewayBillValidUpto, cn.ewbExtensions);
     pushEwayAlert({
       cnNo: cn.cnNo,
       truckNo: cn.truckNo,
       ewbNo: cn.ewayBillNo,
-      validUpto: cn.ewayBillValidUpto,
+      validUpto: effectiveCnValidUpto,
       partyName: cn.billingPartyName || cn.consignorName,
     });
 
@@ -316,12 +318,16 @@ export function evaluateExpiryAlerts(input: EvaluateExpiryAlertsInput): ExpiryAl
         });
       }
     }
-    if (draftVehicle.ewayBillValidUpto) {
+    const effectiveDraftValidUpto = resolveEffectiveEwbValidUpto(
+      draftVehicle.ewayBillValidUpto,
+      draftVehicle.ewbExtensions
+    );
+    if (effectiveDraftValidUpto) {
       pushEwayAlert({
         cnNo: draftVehicle.cnNo || 'CURRENT-DRAFT',
         truckNo: draftVehicle.truckNo,
         ewbNo: draftVehicle.ewayBillNo,
-        validUpto: draftVehicle.ewayBillValidUpto,
+        validUpto: effectiveDraftValidUpto,
       });
     }
   }
