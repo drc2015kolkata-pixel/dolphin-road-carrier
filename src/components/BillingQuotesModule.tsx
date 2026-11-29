@@ -84,6 +84,7 @@ import {
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import {
   extractPartyAutoFillDetails,
+  extractSixDigitPinCode,
   filterBillingCustomerParties,
   resolveGstStateCode,
 } from '../lib/partySeparation';
@@ -110,6 +111,7 @@ import { resolvePinSync, SupportedCountry } from '../lib/postalPinLookup';
 import { VoiceDraftFields } from '../lib/voicePilot';
 import {
   deleteIdbObject,
+  loadAllCollectionsFromIdb,
   loadIdbObject,
   saveIdbObject,
 } from '../lib/indexedDbStore';
@@ -267,6 +269,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     highestBillSeq: 0,
     highestCnSeq: 0,
   });
+  const [idbInvoicesArchive, setIdbInvoicesArchive] = useState<Invoice[]>([]);
+  const [idbConsignmentsArchive, setIdbConsignmentsArchive] = useState<ConsignmentNote[]>([]);
   useEffect(() => {
     let cancelled = false;
     void loadRawDbfArchiveFromIdb().then((tables) => {
@@ -277,10 +281,23 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
         highestCnSeq: summary.maxCnNum,
       });
     });
+    void loadAllCollectionsFromIdb()
+      .then((all) => {
+        if (cancelled) return;
+        if (Array.isArray(all.invoices)) {
+          setIdbInvoicesArchive(all.invoices as Invoice[]);
+        }
+        if (Array.isArray(all.consignments)) {
+          setIdbConsignmentsArchive(all.consignments as ConsignmentNote[]);
+        }
+      })
+      .catch(() => {
+        // Ignore offline archive read errors
+      });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [invoices.length, consignments.length]);
 
   const lrScanRef = useRef<HTMLInputElement | null>(null);
   const billDateInputRef = useRef<HTMLInputElement | null>(null);
@@ -1008,26 +1025,41 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     });
   }, [parties, drivers, lorryHires, invoices, consignments, unbilledPartyCounts]);
 
-  // Tax Invoice Party Dropdown: Show ONLY parties with Pending Unbilled CNs when creating a Tax Invoice;
-  // keep full customer list only when editing a historical invoice or drafting Credit/Debit Note.
+  const mergedAllInvoices = useMemo(() => {
+    const map = new Map<string, Invoice>();
+    idbInvoicesArchive.forEach((inv) => {
+      if (inv?.id) map.set(inv.id, inv);
+    });
+    invoices.forEach((inv) => {
+      if (inv?.id) map.set(inv.id, inv);
+    });
+    return Array.from(map.values());
+  }, [invoices, idbInvoicesArchive]);
+
+  const mergedAllConsignments = useMemo(() => {
+    const map = new Map<string, ConsignmentNote>();
+    idbConsignmentsArchive.forEach((cn) => {
+      if (cn?.id) map.set(cn.id, cn);
+    });
+    consignments.forEach((cn) => {
+      if (cn?.id) map.set(cn.id, cn);
+    });
+    return Array.from(map.values());
+  }, [consignments, idbConsignmentsArchive]);
+
+  // All Customer / Billing Parties unconditionally (no "Pending Unbilled Only" restriction)
   const taxInvoiceCustomerParties = useMemo(() => {
-    if (editingInvoiceId || docKind !== 'Tax Invoice') {
-      return billingCustomerParties;
-    }
-    const knownPending = billingCustomerParties.filter(
-      (p) => (unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0) > 0
-    );
-    const knownKeys = new Set(knownPending.map((p) => p.name.trim().toLowerCase()));
+    const knownKeys = new Set(billingCustomerParties.map((p) => p.name.trim().toLowerCase()));
     const syntheticExtras: Party[] = [];
     const seenExtra = new Set<string>();
-    consignments.forEach((c) => {
-      if (c.billed) return;
+
+    mergedAllConsignments.forEach((c) => {
       const label = resolveCnBillingParty(c);
       const key = label.toLowerCase();
       if (!key || knownKeys.has(key) || seenExtra.has(key)) return;
       seenExtra.add(key);
       syntheticExtras.push({
-        id: `__unbilled_party__:${key}`,
+        id: `__cn_party__:${key}`,
         name: label,
         partyType: 'Customer',
         address: c.consignorAddress || '',
@@ -1038,20 +1070,30 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
         ownerUid,
       });
     });
-    return [...knownPending, ...syntheticExtras].sort((a, b) => {
-      const ca = unbilledPartyCounts.get(a.name.trim().toLowerCase()) || 0;
-      const cb = unbilledPartyCounts.get(b.name.trim().toLowerCase()) || 0;
-      if (cb !== ca) return cb - ca;
-      return a.name.localeCompare(b.name);
+
+    mergedAllInvoices.forEach((inv) => {
+      const label = String(inv.partyName || '').trim();
+      const key = label.toLowerCase();
+      if (!key || knownKeys.has(key) || seenExtra.has(key)) return;
+      seenExtra.add(key);
+      syntheticExtras.push({
+        id: `__inv_party__:${key}`,
+        name: label,
+        partyType: 'Customer',
+        address: inv.partyAddress || '',
+        gstin: inv.partyGstin || '',
+        pan: inv.partyPan || '',
+        openingBalance: 0,
+        currentBalance: 0,
+        balanceType: 'Dr',
+        ownerUid,
+      });
     });
-  }, [
-    editingInvoiceId,
-    docKind,
-    billingCustomerParties,
-    unbilledPartyCounts,
-    consignments,
-    ownerUid,
-  ]);
+
+    return [...billingCustomerParties, ...syntheticExtras].sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
+    );
+  }, [billingCustomerParties, mergedAllConsignments, mergedAllInvoices, ownerUid]);
 
   // Strictly unbilled CNs ONLY — when a party is selected, show ONLY that party's unbilled CNs (never hide billed mixing)
   const modalUnbilledCns = useMemo(() => {
@@ -1070,6 +1112,35 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       .filter((c) => !c.billed && resolveCnBillingParty(c).toLowerCase() === partyClean)
       .sort((a, b) => (a.cnDate || '').localeCompare(b.cnDate || '') || a.cnNo.localeCompare(b.cnNo));
   }, [consignments, partyName]);
+
+  const selectedPartySavedInvoices = useMemo(() => {
+    const partyClean = partyName.trim().toLowerCase();
+    if (!partyClean) return [];
+    return mergedAllInvoices
+      .filter((inv) => (inv.partyName || '').trim().toLowerCase() === partyClean)
+      .sort(
+        (a, b) =>
+          (b.invoiceDate || '').localeCompare(a.invoiceDate || '') ||
+          (b.invoiceNo || '').localeCompare(a.invoiceNo || '')
+      );
+  }, [mergedAllInvoices, partyName]);
+
+  const selectedPartyBilledCns = useMemo(() => {
+    const partyClean = partyName.trim().toLowerCase();
+    if (!partyClean) return [];
+    return mergedAllConsignments
+      .filter(
+        (c) =>
+          c.billed &&
+          (resolveCnBillingParty(c).toLowerCase() === partyClean ||
+            (c.consignorName || '').trim().toLowerCase() === partyClean)
+      )
+      .sort(
+        (a, b) =>
+          (b.cnDate || '').localeCompare(a.cnDate || '') ||
+          (b.cnNo || '').localeCompare(a.cnNo || '')
+      );
+  }, [mergedAllConsignments, partyName]);
 
   const partyUnbilledTruckGroups = useMemo(() => {
     const map = new Map<
@@ -1567,26 +1638,43 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
 
   const applyPartyEntityDetails = (p: Party) => {
     const info = extractPartyAutoFillDetails(p);
+    const partyClean = p.name.trim().toLowerCase();
+    const histInv = mergedAllInvoices.find(
+      (inv) => (inv.partyName || '').trim().toLowerCase() === partyClean
+    );
+    const histCn = mergedAllConsignments.find(
+      (c) =>
+        resolveCnBillingParty(c).toLowerCase() === partyClean ||
+        (c.consignorName || '').trim().toLowerCase() === partyClean
+    );
+
     setPartyName(p.name);
     setSelectedInvPartyId(p.id);
-    const nextGstin = info.gstin;
-    const nextAddr = info.address;
+    const nextGstin = info.gstin || histInv?.partyGstin || histCn?.consignorGstin || '';
+    const nextAddr = info.address || histInv?.partyAddress || histCn?.consignorAddress || '';
     const pinHit = resolvePinSync(nextAddr);
     const detected =
       (p.country === 'Nepal' || p.country === 'Bangladesh' || p.country === 'Bhutan' || p.country === 'India'
         ? p.country
         : null) ||
+      (histInv?.billingCountry as 'India' | 'Nepal' | 'Bangladesh' | 'Bhutan' | undefined) ||
       pinHit?.country ||
       detectCountryFromText(nextAddr) ||
       (info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
         ? info.country
         : 'India');
     const stInfo = resolveGstStateCode(nextGstin, nextAddr, detected);
+    const nextPin =
+      info.pinCode ||
+      extractSixDigitPinCode(nextAddr) ||
+      pinHit?.pinCode ||
+      histCn?.consignorPinCode ||
+      '';
     setPartyAddress(nextAddr);
-    setPartyPinCode(info.pinCode || pinHit?.pinCode || '');
+    setPartyPinCode(nextPin);
     setPartyGstin(nextGstin);
     setPartyStateCode(info.stateCode || stInfo.code);
-    setPartyPan(info.pan);
+    setPartyPan(info.pan || histInv?.partyPan || '');
     setBillingCountry(detected);
     applyAutoGstRules(detected, nextGstin, gstPaidBy, info.stateCode || stInfo.code);
   };
@@ -1598,11 +1686,17 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       setSelectedInvPartyId('');
       return;
     }
-    const custMatches = billingCustomerParties.filter(
+    const custMatches = taxInvoiceCustomerParties.filter(
       (x) => x.name.trim().toLowerCase() === clean
     );
     if (custMatches.length === 1) {
       applyPartyEntityDetails(custMatches[0]);
+      return;
+    }
+    if (custMatches.length > 1) {
+      const richest =
+        custMatches.find((x) => Boolean(x.gstin?.trim() && x.address?.trim())) || custMatches[0];
+      applyPartyEntityDetails(richest);
       return;
     }
     setSelectedInvPartyId('');
@@ -3939,9 +4033,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   <label className="block font-semibold text-slate-700 mb-1">
                     Bill To Party *{' '}
                     <span className="text-[10px] font-bold text-blue-700">
-                      {editingInvoiceId || docKind !== 'Tax Invoice'
-                        ? `(All Billing Parties: ${taxInvoiceCustomerParties.length})`
-                        : `(Pending Unbilled Parties Only: ${taxInvoiceCustomerParties.length} of ${billingCustomerParties.length})`}
+                      (All Billing Parties: {taxInvoiceCustomerParties.length})
                     </span>
                   </label>
                   <div className="mb-1.5">
@@ -3961,25 +4053,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         const chosen = taxInvoiceCustomerParties.find((p) => p.id === nextId);
                         if (chosen) applyPartyEntityDetails(chosen);
                       }}
-                      placeholder={
-                        editingInvoiceId || docKind !== 'Tax Invoice'
-                          ? `-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`
-                          : `-- Select Party with Unbilled CN (${taxInvoiceCustomerParties.length} Pending) --`
-                      }
-                      searchPlaceholder="Search Party with Unbilled CNs..."
+                      placeholder={`-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`}
+                      searchPlaceholder={`Search All ${taxInvoiceCustomerParties.length} Billing Parties...`}
                       options={[
                         {
                           value: '',
-                          label:
-                            editingInvoiceId || docKind !== 'Tax Invoice'
-                              ? `-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`
-                              : `-- Select Party with Unbilled CN (${taxInvoiceCustomerParties.length} Pending) --`,
+                          label: `-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`,
                         },
                         ...taxInvoiceCustomerParties.map((p) => {
                           const unb = unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0;
                           return {
                             value: p.id,
-                            label: `${unb > 0 ? `[${unb} UNBILLED CN] ` : ''}${p.name} | ${formatPartyDetailsLine(p)}`,
+                            label: `${p.name}${unb > 0 ? ` [${unb} UNBILLED CN]` : ''} | ${formatPartyDetailsLine(p)}`,
                           };
                         }),
                       ]}
@@ -3993,21 +4078,19 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     onChangeText={(nextText) => handlePartySelect(nextText)}
                     onSelectEntity={(p) => applyPartyEntityDetails(p)}
                     items={taxInvoiceCustomerParties}
+                    maxResults={500}
                     getId={(p) => p.id}
                     getValue={(p) => p.name}
                     getSearchText={(p) =>
                       `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''}`
                     }
-                    renderTitle={(p) => {
-                      const unb = unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0;
-                      return unb > 0 ? `[${unb} UNBILLED] ${p.name}` : p.name;
-                    }}
+                    renderTitle={(p) => p.name}
                     renderBadge={(p) => {
                       const unb = unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0;
                       return unb > 0 ? `${unb} CN` : p.partyType;
                     }}
                     renderDetails={(p) => formatPartyDetailsLine(p)}
-                    placeholder="Or search Unbilled Customer by Name, GSTIN, City, Address or Phone..."
+                    placeholder="Or search Any Billing Party by Name, GSTIN, City, Address or Phone..."
                     required
                     quickPreview={(() => {
                       const clean = partyName.trim().toLowerCase();
@@ -4250,25 +4333,25 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 </div>
               </div>
 
-              {/* Smart Vehicle-Grouped Unbilled CN Panel, Combined vs Separate Bills & Unbilled CN Rectification */}
-              {docKind === 'Tax Invoice' && partyName.trim() && (
+              {/* Party Saved Bills, Unbilled CN Vehicle Groups & Billed CN Records */}
+              {partyName.trim() && (
                 <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <Truck className="w-4 h-4 text-indigo-700" />
                       <div>
                         <p className="text-xs font-extrabold text-indigo-950">
-                          Smart Vehicle-Grouped Billing &amp; Unbilled CN Rectification — {partyName.trim()}
+                          Party Bills &amp; CN / Bilty Records — {partyName.trim()}
                         </p>
                         <p className="text-[11px] text-indigo-800">
-                          {selectedPartyUnbilledCns.length > 0
-                            ? `${selectedPartyUnbilledCns.length} unbilled CN(s) across ${partyUnbilledTruckGroups.length} vehicle(s). Same-truck CNs can combine into 1 invoice, or generate 1 separate invoice per truck.`
-                            : 'No pending unbilled Bilty/CNs found for this party.'}
+                          {selectedPartySavedInvoices.length} Saved Bill(s) ·{' '}
+                          {selectedPartyUnbilledCns.length} Unbilled CN(s) ·{' '}
+                          {selectedPartyBilledCns.length} Billed CN(s)
                         </p>
                       </div>
                     </div>
 
-                    {!editingInvoiceId && partyUnbilledTruckGroups.length > 1 && !readOnly && (
+                    {docKind === 'Tax Invoice' && !editingInvoiceId && partyUnbilledTruckGroups.length > 1 && !readOnly && (
                       <button
                         type="button"
                         disabled={batchSavingTrucks}
@@ -4282,6 +4365,86 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {/* Saved Bills / Invoices for Selected Party */}
+                  {selectedPartySavedInvoices.length > 0 && (
+                    <div className="rounded-lg border border-blue-200 bg-white overflow-hidden">
+                      <div className="px-3 py-1.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-[#0D47A1]">
+                          Saved Bills / Invoices for {partyName.trim()} ({selectedPartySavedInvoices.length})
+                        </span>
+                        <span className="text-[10px] font-semibold text-blue-700">
+                          Click &ldquo;Recall Bill&rdquo; to load immediately into form
+                        </span>
+                      </div>
+                      <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                        {selectedPartySavedInvoices.map((inv) => {
+                          const bal = roundPaise(
+                            Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0))
+                          );
+                          const cnList = (inv.consignmentRows || [])
+                            .map((r) => r.cnNo)
+                            .filter(Boolean)
+                            .slice(0, 4)
+                            .join(', ');
+                          const isLoaded = editingInvoiceId === inv.id;
+                          return (
+                            <div
+                              key={inv.id}
+                              className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                                isLoaded ? 'bg-amber-50' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="min-w-[220px]">
+                                <span className="font-mono-num font-extrabold text-[#0D47A1]">
+                                  {inv.invoiceNo}
+                                </span>{' '}
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                                  {inv.docKind || 'Tax Invoice'}
+                                </span>{' '}
+                                <span className="text-slate-600 font-mono-num">
+                                  · {formatDateDDMMYYYY(inv.invoiceDate)}
+                                  {inv.financialYear ? ` · ${inv.financialYear}` : ''}
+                                </span>
+                                {cnList && (
+                                  <div className="text-[10px] text-slate-500 font-mono-num">
+                                    CN(s): {cnList}
+                                    {(inv.consignmentRows?.length || 0) > 4
+                                      ? ` +${(inv.consignmentRows?.length || 0) - 4}`
+                                      : ''}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono-num font-extrabold text-slate-900">
+                                  ₹{formatINR(inv.grandTotal)}
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    bal <= 0
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {bal <= 0 ? 'Paid' : `Bal ₹${formatINR(bal)}`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handleLoadInvoiceForEdit(inv);
+                                    playVerifiedBeep();
+                                  }}
+                                  className="px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[10px] font-extrabold cursor-pointer"
+                                >
+                                  {isLoaded ? 'Loaded' : 'Recall Bill'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {partyUnbilledTruckGroups.length > 0 && (
                     <div className="space-y-2.5">
@@ -4420,7 +4583,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                                               onChange={(val) =>
                                                 setRectifyPartyMap((prev) => ({ ...prev, [cn.id]: val }))
                                               }
-                                              options={billingCustomerParties.map((p) => ({
+                                              options={taxInvoiceCustomerParties.map((p) => ({
                                                 value: p.name,
                                                 label: p.name,
                                               }))}
@@ -4477,6 +4640,75 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {/* Billed / Saved CN & Bilty Records for Selected Party */}
+                  {selectedPartyBilledCns.length > 0 && (
+                    <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-slate-800">
+                          Billed / Saved CN &amp; Bilty Records for {partyName.trim()} ({selectedPartyBilledCns.length})
+                        </span>
+                      </div>
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                        {selectedPartyBilledCns.map((cn) => {
+                          const linkedInv =
+                            (cn.invoiceId
+                              ? mergedAllInvoices.find((inv) => inv.id === cn.invoiceId)
+                              : undefined) ||
+                            mergedAllInvoices.find((inv) =>
+                              (inv.consignmentRows || []).some(
+                                (r) => (r.cnNo || '').trim().toUpperCase() === cn.cnNo.trim().toUpperCase()
+                              )
+                            );
+                          return (
+                            <div
+                              key={cn.id}
+                              className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] hover:bg-slate-50"
+                            >
+                              <div className="min-w-[220px]">
+                                <span className="font-mono-num font-extrabold text-slate-900">
+                                  {cn.cnNo}
+                                </span>{' '}
+                                · {formatDateDDMMYYYY(cn.cnDate)} · {cn.truckNo || '—'} ·{' '}
+                                {cn.fromCity} → {cn.toCity} ·{' '}
+                                <span className="font-mono-num font-bold">
+                                  ₹{formatINR(cn.totalFreight)}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {linkedInv ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleLoadInvoiceForEdit(linkedInv);
+                                      playVerifiedBeep();
+                                    }}
+                                    className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    Recall Bill {linkedInv.invoiceNo}
+                                  </button>
+                                ) : (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                                    Billed
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    handlePasteSavedCN(cn);
+                                    playVerifiedBeep();
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold cursor-pointer"
+                                >
+                                  + Use CN Row
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
                 </div>

@@ -90,6 +90,11 @@ function parsePrefixAndSerialQuery(q: string): { prefix: string; serial: number 
     const serial = parseInt(clean, 10);
     return Number.isFinite(serial) && serial > 0 ? { prefix: '', serial } : null;
   }
+  const serialWithFy = clean.match(/^0*(\d+)\s*[\/\-]\s*\d{2}\s*[-–/]\s*\d{2}$/);
+  if (serialWithFy) {
+    const serial = parseInt(serialWithFy[1], 10);
+    if (Number.isFinite(serial) && serial > 0) return { prefix: '', serial };
+  }
   const m = clean.match(/^((?:(?:CRN|DRN)[\/\-])?[A-Z]{2,5})[\/\-]0*(\d+)$/);
   if (m) {
     const serial = parseInt(m[2], 10);
