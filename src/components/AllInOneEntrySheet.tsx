@@ -43,6 +43,7 @@ import {
   ExtraInsuranceItem,
   ExtraTaxInvoice,
   Invoice,
+  KantaSlipRow,
   LogisticsDocket,
   LogisticsDriver,
   LogisticsInvoice,
@@ -50,7 +51,9 @@ import {
   LogisticsVehicle,
   LorryAdvanceRow,
   LorryHire,
+  MultiDriverRow,
   MultiGoodsItem,
+  MultiVehicleDetailRow,
   MultiWeightRow,
   Party,
   PayInstallmentRow,
@@ -130,6 +133,15 @@ import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile } from '../lib/cameraHelper';
 import { scanPhysicalLR } from '../lib/ocrEngine';
 import { getEwayBillExpiryState, resolveEffectiveEwbValidUpto } from '../lib/ewayBillUtils';
+import {
+  computeKantaTotals,
+  MultiDriverRepeater,
+  MultiEwbRepeater,
+  MultiInvoiceRepeater,
+  MultiKantaRepeater,
+  MultiNoYesToggle,
+  MultiVehicleRepeater,
+} from './MultiFieldToggles';
 
 interface AllInOneEntrySheetProps {
   divisionMode: BusinessMode;
@@ -463,12 +475,13 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     return () => window.removeEventListener('drc:voice-draft-fill', onVoiceDraft);
   }, [readOnly]);
 
-  // Vehicle & Driver + Multi Lorry [Y/N]
+  // Vehicle & Driver + Multi-Vehicle & Multi-Driver [NO / YES]
   const [hasVehicleNo, setHasVehicleNo] = useState(true);
   const [hasMultiVehicle, setHasMultiVehicle] = useState(false);
   const [truckNo, setTruckNo] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [extraVehicles, setExtraVehicles] = useState<string[]>([]);
+  const [multiVehicleRows, setMultiVehicleRows] = useState<MultiVehicleDetailRow[]>([]);
   const [vehicleMake, setVehicleMake] = useState('');
   const [bodyType, setBodyType] = useState('');
   const [vehicleColor, setVehicleColor] = useState('');
@@ -477,6 +490,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [driverDlNo, setDriverDlNo] = useState('');
   const [driverDlExpiry, setDriverDlExpiry] = useState('');
   const [driverMobile, setDriverMobile] = useState('');
+  const [driverAadhaarNo, setDriverAadhaarNo] = useState('');
+  const [hasMultiDriver, setHasMultiDriver] = useState(false);
+  const [extraDrivers, setExtraDrivers] = useState<MultiDriverRow[]>([]);
 
   // Packages & Goods + Multi Package/Goods [Y/N]
   const [packages, setPackages] = useState('1');
@@ -485,14 +501,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [hasMultiGoods, setHasMultiGoods] = useState(false);
   const [multiGoodsItems, setMultiGoodsItems] = useState<MultiGoodsItem[]>([]);
 
-  // Supplier Tax Invoice + Multi Invoice [Y/N]
+  // Supplier Tax Invoice + Multi Invoice [NO / YES]
   const [taxInvNo, setTaxInvNo] = useState('');
   const [taxInvDate, setTaxInvDate] = useState('');
   const [valueOfGoods, setValueOfGoods] = useState('0');
   const [hasMultiTaxInv, setHasMultiTaxInv] = useState(false);
   const [extraTaxInvoices, setExtraTaxInvoices] = useState<ExtraTaxInvoice[]>([]);
 
-  // E-Way Bill + Multi EWB [Y/N] + Extension Log (1st/2nd/3rd)
+  // E-Way Bill + Multi EWB [NO / YES] + Extension Log (1st/2nd/3rd)
   const [ewayBillNo, setEwayBillNo] = useState('');
   const [ewayBillDate, setEwayBillDate] = useState('');
   const [ewayBillValidUpto, setEwayBillValidUpto] = useState('');
@@ -500,12 +516,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [extraEwayBills, setExtraEwayBills] = useState<ExtraEwayBill[]>([]);
   const [ewbExtensions, setEwbExtensions] = useState<EwbExtensionLog[]>([]);
 
-  // Unlocked Weights + Multi Weight [Y/N] + Editable Total Freight + Print Toggle
+  // Unlocked Weights + Kanta / Weighbridge Slip [NO / YES] + Editable Total Freight + Print Toggle
   const [nettWeight, setNettWeight] = useState('15');
   const [grossWeight, setGrossWeight] = useState('15.5');
   const [chargedWeight, setChargedWeight] = useState('15');
   const [hasMultiWeight, setHasMultiWeight] = useState(false);
   const [multiWeights, setMultiWeights] = useState<MultiWeightRow[]>([]);
+  const [hasMultiKanta, setHasMultiKanta] = useState(false);
+  const [kantaSlipNo, setKantaSlipNo] = useState('');
+  const [kantaLoadedWt, setKantaLoadedWt] = useState('');
+  const [kantaUnloadedWt, setKantaUnloadedWt] = useState('');
+  const [kantaSlips, setKantaSlips] = useState<KantaSlipRow[]>([]);
   const [rateMode, setRateMode] = useState('Fixed');
   const [ratePerUnit, setRatePerUnit] = useState('0');
   const [baseFreight, setBaseFreight] = useState('0');
@@ -910,14 +931,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Toggle Multi ADV to auto-expand to 4 rows when turned YES
-  const handleToggleMultiAdvance = () => {
-    const next = !hasMultiAdvance;
+  // Toggle Multi-Advance (NO / YES)
+  const handleToggleMultiAdvance = (nextVal?: boolean) => {
+    const next = typeof nextVal === 'boolean' ? nextVal : !hasMultiAdvance;
     setHasMultiAdvance(next);
-    if (next && hireAdvances.length < 4) {
+    if (next && hireAdvances.length < 2) {
       setHireAdvances((prev) => {
         const copy = [...prev];
-        while (copy.length < 4) copy.push(DEFAULT_ADV_ROW());
+        while (copy.length < 2) copy.push(DEFAULT_ADV_ROW());
         return copy;
       });
     }
@@ -965,20 +986,30 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     return autoDetentionCharge;
   }, [detentionChargeOverride, autoDetentionCharge]);
 
+  const multiVehicleExtraHire = useMemo(
+    () =>
+      hasMultiVehicle
+        ? Math.round(multiVehicleRows.reduce((s, r) => s + (Number(r.hireAmount) || 0), 0) * 100) / 100
+        : 0,
+    [hasMultiVehicle, multiVehicleRows]
+  );
+
   const effectiveHireGross = useMemo(() => {
     const rate = Number(hireRatePerUnit || 0);
+    let primaryHire = 0;
     if (!isLumpSumRateMode(hireRateMode) && rate > 0) {
-      return computeRateModeAmount({
+      primaryHire = computeRateModeAmount({
         rateMode: hireRateMode,
         ratePerUnit: rate,
         weightMt: Number(hireWeightMt || 0),
         packages: Number(packages || 0),
       });
+    } else {
+      const amt = Number(hireAmount || 0);
+      primaryHire = amt > 0 ? Math.round(amt * 100) / 100 : Math.round(rate * 100) / 100;
     }
-    const amt = Number(hireAmount || 0);
-    if (amt > 0) return Math.round(amt * 100) / 100;
-    return Math.round(rate * 100) / 100;
-  }, [hireRateMode, hireRatePerUnit, hireWeightMt, hireAmount, packages]);
+    return Math.round((primaryHire + multiVehicleExtraHire) * 100) / 100;
+  }, [hireRateMode, hireRatePerUnit, hireWeightMt, hireAmount, packages, multiVehicleExtraHire]);
 
   const effectiveTdsAmt = useMemo(() => {
     if (payTdsOverride.trim() !== '') {
@@ -990,9 +1021,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     return Math.round(((effectiveHireGross * pct) / 100) * 100) / 100;
   }, [effectiveHireGross, tdsRatePct, payTdsOverride]);
 
+  const activeHireAdvances = useMemo(
+    () => (hasMultiAdvance ? hireAdvances : hireAdvances.slice(0, 1)),
+    [hasMultiAdvance, hireAdvances]
+  );
+
   const totalMultiAdvancePaid = useMemo(
-    () => Math.round(hireAdvances.reduce((s, r) => s + Number(r.amount || 0), 0) * 100) / 100,
-    [hireAdvances]
+    () => Math.round(activeHireAdvances.reduce((s, r) => s + Number(r.amount || 0), 0) * 100) / 100,
+    [activeHireAdvances]
   );
 
   const totalPay1To12Paid = useMemo(
@@ -1070,6 +1106,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       if (recentCn.driverDlNo) setDriverDlNo(recentCn.driverDlNo);
       if (recentCn.driverDlExpiry) setDriverDlExpiry(recentCn.driverDlExpiry);
       if (recentCn.driverMobile) setDriverMobile(recentCn.driverMobile);
+      if (recentCn.driverAadhaarNo) setDriverAadhaarNo(recentCn.driverAadhaarNo);
     } else if (combinedDrivers.length > 0) {
       const matchedDrv = combinedDrivers.find((d) =>
         (d.address || '').toUpperCase().includes(v.truckNo.toUpperCase())
@@ -1080,6 +1117,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         setDriverDlNo(matchedDrv.dlNo || '');
         setDriverDlExpiry(matchedDrv.dlExpiry || '');
         setDriverMobile(matchedDrv.phone || '');
+        if ('aadhaarNo' in matchedDrv && matchedDrv.aadhaarNo) {
+          setDriverAadhaarNo(String(matchedDrv.aadhaarNo));
+        }
       }
     }
   };
@@ -1113,12 +1153,16 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setTruckNo('');
     setSelectedVehicleId('');
     setExtraVehicles([]);
+    setMultiVehicleRows([]);
     setHasMultiVehicle(false);
     setDriverName('');
     setSelectedDriverId('');
     setDriverDlNo('');
     setDriverDlExpiry('');
     setDriverMobile('');
+    setDriverAadhaarNo('');
+    setHasMultiDriver(false);
+    setExtraDrivers([]);
     setHasMultiGoods(false);
     setMultiGoodsItems([]);
     setTaxInvNo('');
@@ -1148,6 +1192,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setEwbExtensions([]);
     setHasMultiWeight(false);
     setMultiWeights([]);
+    setHasMultiKanta(false);
+    setKantaSlipNo('');
+    setKantaLoadedWt('');
+    setKantaUnloadedWt('');
+    setKantaSlips([]);
     setBaseFreight('0');
     setRatePerUnit('0');
     setOtherCharge('0');
@@ -1266,7 +1315,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         .slice(0, 100),
       valueOfGoods: Number(valueOfGoods || 0),
       truckNo: cnTruckValue,
-      extraVehicles: (hasMultiVehicle ? extraVehicles : []).slice(0, 50),
+      extraVehicles: (hasMultiVehicle ? extraVehicles : []).slice(0, 30),
+      multiVehicleRows: (hasMultiVehicle ? multiVehicleRows : [])
+        .filter((r) => r.truckNo.trim() || (r.hireAmount || 0) > 0)
+        .slice(0, 50),
       fromCity: fromCity.trim() || 'Kolkata',
       fromPinCode: fromPinCode.trim(),
       fromCountry,
@@ -1279,6 +1331,16 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       driverDlNo: hasVehicleNo ? driverDlNo.trim() : '',
       driverDlExpiry: hasVehicleNo ? driverDlExpiry : '',
       driverMobile: hasVehicleNo ? driverMobile.trim() : '',
+      driverAadhaarNo: hasVehicleNo ? driverAadhaarNo.trim() : '',
+      hasMultiDriver: hasVehicleNo ? hasMultiDriver : false,
+      extraDrivers: (hasVehicleNo && hasMultiDriver ? extraDrivers : [])
+        .filter((d) => d.name.trim() || d.mobile?.trim() || d.dlNo?.trim())
+        .slice(0, 30),
+      hasMultiKanta,
+      kantaSlipNo: kantaSlipNo.trim(),
+      kantaLoadedWt: Number(kantaLoadedWt || 0),
+      kantaUnloadedWt: Number(kantaUnloadedWt || 0),
+      kantaSlips: (hasMultiKanta ? kantaSlips : []).slice(0, 50),
       deliveryModeCode,
       gstPaidBy: gstPaidLabel,
       gstPaidByCode,
@@ -1315,13 +1377,19 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     consignorName,
     creditDays,
     consignorAddress,
+    consignorPinCode,
+    consignorCountry,
     consignorGstin,
     consignorHsn,
     consigneeName,
     consigneeAddress,
+    consigneePinCode,
+    consigneeCountry,
     consigneeGstin,
     consigneeHsn,
     deliverAt,
+    deliverAtPinCode,
+    deliverAtCountry,
     isChallanAttached,
     packages,
     packageMode,
@@ -1345,20 +1413,35 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     ewayBillNo,
     ewayBillDate,
     ewayBillValidUpto,
+    ewayPlace,
+    ewayPinCode,
     hasMultiEwb,
     extraEwayBills,
     ewbExtensions,
     valueOfGoods,
     truckNo,
     extraVehicles,
+    multiVehicleRows,
     fromCity,
+    fromPinCode,
+    fromCountry,
     toCity,
+    toPinCode,
+    toCountry,
     ownerName,
     brokerName,
     driverName,
     driverDlNo,
     driverDlExpiry,
     driverMobile,
+    driverAadhaarNo,
+    hasMultiDriver,
+    extraDrivers,
+    hasMultiKanta,
+    kantaSlipNo,
+    kantaLoadedWt,
+    kantaUnloadedWt,
+    kantaSlips,
     deliveryModeCode,
     gstPaidByCode,
     riskTakenBy,
@@ -1525,7 +1608,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         // 2. Save Band 1 + Band 3 (Lorry Hire, Multi-Advance, Pay 1-12 Installments)
         if (includeHireSection && (effectiveHireGross > 0 || totalMultiAdvancePaid > 0 || totalPay1To12Paid > 0)) {
           const lhId = editingHireId || makeSafeDocId('lh');
-          const cappedAdvs = hireAdvances
+          const cappedAdvs = activeHireAdvances
             .filter((a) => Number(a.amount || 0) > 0 || a.accountName.trim())
             .slice(0, 50)
             .map((a) => ({
@@ -1557,8 +1640,22 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             financialYear: fyNorm,
             division: divisionMode,
             truckNo: cnTruckValue,
+            hasMultiVehicle,
+            extraVehicles: (hasMultiVehicle ? extraVehicles : []).slice(0, 30),
+            multiVehicleRows: (hasMultiVehicle ? multiVehicleRows : [])
+              .filter((r) => r.truckNo.trim() || (r.hireAmount || 0) > 0)
+              .slice(0, 50),
             ownerName: ownerName.trim(),
             brokerName: brokerName.trim(),
+            driverName: hasVehicleNo ? driverName.trim() : '',
+            driverMobile: hasVehicleNo ? driverMobile.trim() : '',
+            driverDlNo: hasVehicleNo ? driverDlNo.trim() : '',
+            driverDlExpiry: hasVehicleNo ? driverDlExpiry : '',
+            driverAadhaarNo: hasVehicleNo ? driverAadhaarNo.trim() : '',
+            hasMultiDriver: hasVehicleNo ? hasMultiDriver : false,
+            extraDrivers: (hasVehicleNo && hasMultiDriver ? extraDrivers : [])
+              .filter((d) => d.name.trim() || d.mobile?.trim() || d.dlNo?.trim())
+              .slice(0, 30),
             fromCity: fromCity.trim(),
             fromPinCode: fromPinCode.trim(),
             fromCountry,
@@ -1568,6 +1665,24 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             weightMt: Number(hireWeightMt || nettWeight || 0),
             ratePerUnit: Number(hireRatePerUnit || 0),
             rateMode: hireRateMode,
+            hasTaxInvoice: hasMultiTaxInv || Boolean(taxInvNo.trim()),
+            taxInvNo: taxInvNo.trim(),
+            taxInvDate: taxInvDate.trim(),
+            valueOfGoods: Number(valueOfGoods || 0),
+            extraTaxInvoices: (hasMultiTaxInv ? extraTaxInvoices : []).slice(0, 50),
+            ewayBillNo: ewayBillNo.trim(),
+            ewayBillDate: ewayBillDate.trim(),
+            ewayBillValidUpto: ewayBillValidUpto.trim(),
+            hasMultiEwayBill: hasMultiEwb,
+            extraEwayBills: (hasMultiEwb ? extraEwayBills : []).slice(0, 50),
+            ewbExtensions: ewbExtensions
+              .filter((ex) => ex.validUpto.trim() || ex.extendedDate.trim())
+              .slice(0, 100),
+            hasMultiKanta,
+            kantaSlipNo: kantaSlipNo.trim(),
+            kantaLoadedWt: Number(kantaLoadedWt || 0),
+            kantaUnloadedWt: Number(kantaUnloadedWt || 0),
+            kantaSlips: (hasMultiKanta ? kantaSlips : []).slice(0, 50),
             hasMultiAdvance: hasMultiAdvance || cappedAdvs.length > 1,
             advances: cappedAdvs,
             hireAmount: effectiveHireGross,
@@ -1775,6 +1890,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       valueOfGoods,
       podReceived,
       cnRemarks,
+      fromPinCode,
+      fromCountry,
+      toPinCode,
+      toCountry,
       activeBranchCode,
       activeStaffCode,
       ownerUid,
@@ -1783,7 +1902,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       totalMultiAdvancePaid,
       totalPay1To12Paid,
       editingHireId,
-      hireAdvances,
+      activeHireAdvances,
       payInstallments,
       divisionMode,
       ownerName,
@@ -1792,6 +1911,28 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       hireRatePerUnit,
       hireRateMode,
       hasMultiAdvance,
+      extraVehicles,
+      multiVehicleRows,
+      driverName,
+      driverMobile,
+      driverDlNo,
+      driverDlExpiry,
+      driverAadhaarNo,
+      hasMultiDriver,
+      extraDrivers,
+      taxInvNo,
+      taxInvDate,
+      hasMultiTaxInv,
+      extraTaxInvoices,
+      ewayBillDate,
+      hasMultiEwb,
+      extraEwayBills,
+      ewbExtensions,
+      hasMultiKanta,
+      kantaSlipNo,
+      kantaLoadedWt,
+      kantaUnloadedWt,
+      kantaSlips,
       extraAdvanceAmt,
       hireLoadingCharge,
       hireUnloadingCharge,
@@ -2136,13 +2277,26 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setToPinCode(cn.toPinCode || '');
       setToCountry((cn.toCountry as SupportedCountry) || 'India');
       setHasVehicleNo(cn.hasVehicleNo !== false && cn.truckNo !== 'UNASSIGNED');
-      setHasMultiVehicle(Boolean(cn.hasMultiVehicle || (cn.extraVehicles && cn.extraVehicles.length > 0)));
+      const cnMultiVeh = Boolean(
+        cn.hasMultiVehicle ||
+          (cn.multiVehicleRows && cn.multiVehicleRows.length > 0) ||
+          (cn.extraVehicles && cn.extraVehicles.length > 0)
+      );
+      setHasMultiVehicle(cnMultiVeh);
       setTruckNo(cn.truckNo === 'UNASSIGNED' ? '' : cn.truckNo);
       setExtraVehicles(cn.extraVehicles || []);
+      setMultiVehicleRows(
+        cn.multiVehicleRows && cn.multiVehicleRows.length > 0
+          ? cn.multiVehicleRows
+          : (cn.extraVehicles || []).map((t) => ({ truckNo: t, transshipmentPoint: '', hireAmount: 0 }))
+      );
       setDriverName(cn.driverName || '');
       setDriverDlNo(cn.driverDlNo || '');
       setDriverDlExpiry(cn.driverDlExpiry || '');
       setDriverMobile(cn.driverMobile || '');
+      setDriverAadhaarNo(cn.driverAadhaarNo || '');
+      setHasMultiDriver(Boolean(cn.hasMultiDriver || (cn.extraDrivers && cn.extraDrivers.length > 0)));
+      setExtraDrivers(cn.extraDrivers || []);
       setPackages(cn.packages || '1');
       setPackageMode(cn.packageMode || 'PACKAGES');
       setParticulars(cn.particulars || '');
@@ -2166,6 +2320,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setChargedWeight(String(cn.chargedWeight || cn.nettWeight || 0));
       setHasMultiWeight(Boolean(cn.multiWeights && cn.multiWeights.length > 0));
       setMultiWeights(cn.multiWeights || []);
+      setHasMultiKanta(Boolean(cn.hasMultiKanta || (cn.kantaSlips && cn.kantaSlips.length > 0)));
+      setKantaSlipNo(cn.kantaSlipNo || '');
+      setKantaLoadedWt(cn.kantaLoadedWt ? String(cn.kantaLoadedWt) : '');
+      setKantaUnloadedWt(cn.kantaUnloadedWt ? String(cn.kantaUnloadedWt) : '');
+      setKantaSlips(cn.kantaSlips || []);
       setRateMode(cn.rateMode || 'Fixed');
       setRatePerUnit(String(cn.ratePerUnit || 0));
       setBaseFreight(String(Math.max(0, Number(cn.totalFreight || 0) - Number(cn.otherCharge || 0))));
@@ -2258,6 +2417,13 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setPodReceived(Boolean(lh.podReceived));
       setPodReceiveDate(lh.podReceiveDate || '');
       setPodRemarks(lh.podRemarks || '');
+      if (!row.cnRecord) {
+        setHasMultiKanta(Boolean(lh.hasMultiKanta || (lh.kantaSlips && lh.kantaSlips.length > 0)));
+        setKantaSlipNo(lh.kantaSlipNo || '');
+        setKantaLoadedWt(lh.kantaLoadedWt ? String(lh.kantaLoadedWt) : '');
+        setKantaUnloadedWt(lh.kantaUnloadedWt ? String(lh.kantaUnloadedWt) : '');
+        setKantaSlips(lh.kantaSlips || []);
+      }
     }
 
     if (row.staffRecord) {
@@ -2936,7 +3102,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             </div>
           )}
 
-          {/* Row 5: Vehicle + Driver + Inline Multi Lorry [Y/N] */}
+          {/* Row 5: Vehicle + Driver + Universal Multi [NO / YES] */}
           {hasVehicleNo && (
             <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2944,18 +3110,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   <Truck className="w-4 h-4" />
                   Vehicle &amp; Auto-Fetched Driver Details
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setHasMultiVehicle((v) => !v)}
-                  className={`px-2 py-0.5 rounded text-[11px] font-extrabold cursor-pointer ${
-                    hasMultiVehicle ? 'bg-blue-700 text-white' : 'bg-white border border-blue-300 text-blue-900'
-                  }`}
-                >
-                  Multi-Lorry [{hasMultiVehicle ? 'Y' : 'N'}]
-                </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Truck / Lorry No</label>
                   <RichEntityPicker
@@ -2977,6 +3134,21 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                     renderDetails={(v) => formatVehicleDetailsLine(v)}
                     placeholder="WB23D1234..."
                   />
+                  <MultiNoYesToggle
+                    label="Multi-Vehicle"
+                    value={hasMultiVehicle}
+                    onChange={(next) => {
+                      setHasMultiVehicle(next);
+                      if (next && multiVehicleRows.length === 0) {
+                        setMultiVehicleRows([{ truckNo: '', transshipmentPoint: '', hireAmount: 0 }]);
+                      }
+                    }}
+                    summaryText={
+                      hasMultiVehicle && multiVehicleRows.length > 0
+                        ? `${multiVehicleRows.length} extra`
+                        : undefined
+                    }
+                  />
                 </div>
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Driver Name (Auto-Fill)</label>
@@ -2994,6 +3166,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                       setDriverDlNo(d.dlNo || '');
                       setDriverDlExpiry(d.dlExpiry || '');
                       setDriverMobile(d.phone || '');
+                      if ('aadhaarNo' in d && d.aadhaarNo) setDriverAadhaarNo(String(d.aadhaarNo));
                     }}
                     items={combinedDrivers}
                     getId={(d) => d.id}
@@ -3032,7 +3205,50 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                     className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
                   />
                 </div>
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Driver Aadhaar No.</label>
+                  <input
+                    type="text"
+                    value={driverAadhaarNo}
+                    onChange={(e) => setDriverAadhaarNo(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                    placeholder="12-digit Aadhaar"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  />
+                </div>
               </div>
+
+              {hasMultiVehicle && (
+                <MultiVehicleRepeater
+                  rows={multiVehicleRows}
+                  onChange={(next) => {
+                    setMultiVehicleRows(next);
+                    setExtraVehicles(next.map((r) => r.truckNo.trim().toUpperCase()).filter(Boolean));
+                  }}
+                  vehicles={vehicles}
+                />
+              )}
+
+              <MultiNoYesToggle
+                label="Multi-Driver"
+                accent="indigo"
+                value={hasMultiDriver}
+                onChange={(next) => {
+                  setHasMultiDriver(next);
+                  if (next && extraDrivers.length === 0) {
+                    setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
+                  }
+                }}
+                summaryText={
+                  hasMultiDriver && extraDrivers.length > 0 ? `${extraDrivers.length} relief` : undefined
+                }
+              />
+              {hasMultiDriver && (
+                <MultiDriverRepeater
+                  rows={extraDrivers}
+                  onChange={setExtraDrivers}
+                  drivers={drivers}
+                />
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
@@ -3069,65 +3285,15 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                 </div>
               </div>
-
-              {hasMultiVehicle && (
-                <div className="pt-1 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold text-slate-700">
-                      Additional Multi-Lorries ({extraVehicles.length}/50)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (extraVehicles.length < 50) setExtraVehicles((prev) => [...prev, '']);
-                      }}
-                      className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      + Add Truck
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {extraVehicles.map((tv, idx) => (
-                      <div key={idx} className="inline-flex items-center gap-1 bg-white border border-slate-300 rounded px-2 py-1">
-                        <input
-                          type="text"
-                          value={tv}
-                          onChange={(e) =>
-                            setExtraVehicles((prev) => prev.map((x, i) => (i === idx ? e.target.value.toUpperCase() : x)))
-                          }
-                          placeholder={`Lorry #${idx + 2}`}
-                          className="w-28 text-xs font-mono-num focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setExtraVehicles((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-red-600 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
-          {/* Row 6: Supplier Invoice + E-Way Bill + Inline Multi [Y/N] & EWB Extension (1st/2nd/3rd) */}
+          {/* Row 6: Supplier Invoice + E-Way Bill + Universal Multi [NO / YES] & EWB Extension */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             {/* Supplier Tax Inv Card */}
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="font-extrabold text-slate-800">Supplier Invoice &amp; Goods Value</span>
-                <button
-                  type="button"
-                  onClick={() => setHasMultiTaxInv((v) => !v)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
-                    hasMultiTaxInv ? 'bg-blue-700 text-white' : 'bg-white border border-slate-300 text-slate-700'
-                  }`}
-                >
-                  Multi Invoice [{hasMultiTaxInv ? 'Y' : 'N'}]
-                </button>
               </div>
               <div className="grid grid-cols-3 gap-2">
                 <div>
@@ -3160,62 +3326,29 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                 </div>
               </div>
+              <MultiNoYesToggle
+                label="Multi-Invoice"
+                value={hasMultiTaxInv}
+                onChange={(next) => {
+                  setHasMultiTaxInv(next);
+                  if (next && extraTaxInvoices.length === 0) {
+                    setExtraTaxInvoices([{ no: '', date: taxInvDate || docDate || todayISO(), value: 0 }]);
+                  }
+                }}
+                summaryText={
+                  hasMultiTaxInv && extraTaxInvoices.length > 0
+                    ? `${extraTaxInvoices.length} extra`
+                    : undefined
+                }
+              />
               {hasMultiTaxInv && (
-                <div className="space-y-1 pt-1">
-                  <div className="flex justify-between items-center text-[10px] font-bold text-slate-600">
-                    <span>Extra Supplier Invoices ({extraTaxInvoices.length}/50)</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        extraTaxInvoices.length < 50 &&
-                        setExtraTaxInvoices((p) => [...p, { no: '', date: docDate, value: 0 }])
-                      }
-                      className="px-2 py-0.5 rounded bg-blue-600 text-white cursor-pointer"
-                    >
-                      + Add Inv
-                    </button>
-                  </div>
-                  {extraTaxInvoices.map((inv, idx) => (
-                    <div key={idx} className="flex gap-1 items-center">
-                      <input
-                        type="text"
-                        value={inv.no}
-                        placeholder="Inv No"
-                        onChange={(e) =>
-                          setExtraTaxInvoices((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, no: e.target.value.toUpperCase() } : x))
-                          )
-                        }
-                        className="flex-1 px-1.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
-                      />
-                      <input
-                        type="date"
-                        value={inv.date}
-                        onChange={(e) =>
-                          setExtraTaxInvoices((p) => p.map((x, i) => (i === idx ? { ...x, date: e.target.value } : x)))
-                        }
-                        className="w-28 px-1 py-1 rounded border border-slate-300 bg-white text-[11px]"
-                      />
-                      <input
-                        type="number"
-                        value={inv.value || 0}
-                        onChange={(e) =>
-                          setExtraTaxInvoices((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, value: Number(e.target.value || 0) } : x))
-                          )
-                        }
-                        className="w-24 px-1.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setExtraTaxInvoices((p) => p.filter((_, i) => i !== idx))}
-                        className="text-red-600 font-bold cursor-pointer px-1"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                <MultiInvoiceRepeater
+                  rows={extraTaxInvoices}
+                  onChange={setExtraTaxInvoices}
+                  defaultDate={taxInvDate || docDate}
+                  primaryValue={Number(valueOfGoods) || 0}
+                  onSyncTotalValue={(sum) => setValueOfGoods(String(sum))}
+                />
               )}
             </div>
 
@@ -3242,34 +3375,6 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                       </span>
                     );
                   })()}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setEwbExtensions((p) => [
-                        ...p,
-                        {
-                          extNo: p.length + 1,
-                          extendedDate: todayISO(),
-                          validUpto: '',
-                          reason: '',
-                        },
-                      ])
-                    }
-                    className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 text-[10px] font-extrabold cursor-pointer"
-                  >
-                    + Add EWB Extension ({ewbExtensions.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHasMultiEwb((v) => !v)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
-                      hasMultiEwb ? 'bg-blue-700 text-white' : 'bg-white border border-slate-300 text-slate-700'
-                    }`}
-                  >
-                    Multi EWB [{hasMultiEwb ? 'Y' : 'N'}]
-                  </button>
                 </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -3302,6 +3407,31 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                 </div>
               </div>
+              <MultiNoYesToggle
+                label="Multi-EWB / Extension"
+                accent="amber"
+                value={hasMultiEwb}
+                onChange={(next) => {
+                  setHasMultiEwb(next);
+                  if (next && extraEwayBills.length === 0 && ewbExtensions.length === 0) {
+                    setExtraEwayBills([{ no: '', date: ewayBillDate || docDate || todayISO(), validUpto: ewayBillValidUpto || '' }]);
+                  }
+                }}
+                summaryText={
+                  extraEwayBills.length > 0 || ewbExtensions.length > 0
+                    ? `${extraEwayBills.length} extra · ${ewbExtensions.length} ext`
+                    : undefined
+                }
+              />
+              {(hasMultiEwb || ewbExtensions.length > 0) && (
+                <MultiEwbRepeater
+                  extraEwbs={extraEwayBills}
+                  onChangeExtraEwbs={setExtraEwayBills}
+                  extensions={ewbExtensions}
+                  onChangeExtensions={setEwbExtensions}
+                  defaultDate={ewayBillDate || docDate}
+                />
+              )}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[10px] font-bold text-slate-600 mb-0.5">EWB Dispatch / ICP Place</label>
@@ -3326,107 +3456,6 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   />
                 </div>
               </div>
-
-              {ewbExtensions.length > 0 && (
-                <div className="space-y-1 bg-amber-50 border border-amber-200 rounded p-1.5">
-                  <div className="text-[10px] font-extrabold text-amber-900 uppercase">
-                    Extended Validity History ({ewbExtensions.length} Extension{ewbExtensions.length > 1 ? 's' : ''})
-                  </div>
-                  {ewbExtensions.map((ext, idx) => (
-                    <div key={idx} className="grid grid-cols-12 gap-1 items-center text-[10px]">
-                      <span className="col-span-2 font-extrabold text-amber-900">
-                        Ext #{idx + 1}
-                      </span>
-                      <input
-                        type="datetime-local"
-                        value={toDateTimeLocalInputValue(ext.validUpto || ext.extendedDate)}
-                        onChange={(e) =>
-                          setEwbExtensions((p) =>
-                            p.map((x, i) =>
-                              i === idx
-                                ? {
-                                    ...x,
-                                    validUpto: e.target.value,
-                                    extendedDate: e.target.value.slice(0, 10) || x.extendedDate,
-                                  }
-                                : x
-                            )
-                          )
-                        }
-                        title="Extended Valid Upto Date & Time"
-                        className="col-span-5 px-1 py-0.5 rounded border border-amber-300 bg-white font-mono-num"
-                      />
-                      <input
-                        type="text"
-                        value={ext.reason || ''}
-                        placeholder="Reason / Vehicle Note"
-                        onChange={(e) =>
-                          setEwbExtensions((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, reason: e.target.value } : x))
-                          )
-                        }
-                        className="col-span-4 px-1 py-0.5 rounded border border-amber-300 bg-white"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setEwbExtensions((p) => p.filter((_, i) => i !== idx))}
-                        className="col-span-1 text-red-600 font-bold cursor-pointer"
-                        title="Remove extension"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {hasMultiEwb && (
-                <div className="space-y-1 pt-1">
-                  <div className="flex justify-between items-center text-[10px] font-bold text-slate-600">
-                    <span>Extra E-Way Bills ({extraEwayBills.length}/50)</span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        extraEwayBills.length < 50 &&
-                        setExtraEwayBills((p) => [...p, { no: '', date: docDate, validUpto: '' }])
-                      }
-                      className="px-2 py-0.5 rounded bg-blue-600 text-white cursor-pointer"
-                    >
-                      + Add EWB
-                    </button>
-                  </div>
-                  {extraEwayBills.map((ewb, idx) => (
-                    <div key={idx} className="flex gap-1 items-center">
-                      <input
-                        type="text"
-                        value={ewb.no}
-                        placeholder="12-digit EWB No"
-                        onChange={(e) =>
-                          setExtraEwayBills((p) => p.map((x, i) => (i === idx ? { ...x, no: e.target.value } : x)))
-                        }
-                        className="flex-1 px-1.5 py-1 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
-                      />
-                      <input
-                        type="date"
-                        value={ewb.validUpto || ''}
-                        onChange={(e) =>
-                          setExtraEwayBills((p) =>
-                            p.map((x, i) => (i === idx ? { ...x, validUpto: e.target.value } : x))
-                          )
-                        }
-                        className="w-32 px-1 py-1 rounded border border-slate-300 bg-white text-[11px]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setExtraEwayBills((p) => p.filter((_, i) => i !== idx))}
-                        className="text-red-600 font-bold cursor-pointer px-1"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
           </div>
 
@@ -3636,6 +3665,101 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 ))}
               </div>
             )}
+
+            {/* Kanta / Weighbridge Slip + Multi-Kanta [NO / YES] */}
+            {(() => {
+              const pLoaded = Number(kantaLoadedWt || 0);
+              const pUnloaded = Number(kantaUnloadedWt || 0);
+              const pShort = Math.max(0, Math.round((pLoaded - pUnloaded) * 1000) / 1000);
+              const kTotals = computeKantaTotals({
+                primaryLoaded: pLoaded,
+                primaryUnloaded: pUnloaded,
+                hasMultiKanta,
+                slips: kantaSlips,
+              });
+              return (
+                <div className="rounded-lg border border-emerald-300 bg-emerald-50/40 p-2.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-emerald-950">
+                      Kanta / Weighbridge Slip Reconciliation
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-mono-num text-[10px] font-extrabold">
+                      Total Loaded: {kTotals.totalLoadedMt.toFixed(3)} MT · Unloaded:{' '}
+                      {kTotals.totalUnloadedMt.toFixed(3)} MT · Shortage: {kTotals.totalShortageMt.toFixed(3)} MT
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Kanta Slip No.</label>
+                      <input
+                        type="text"
+                        value={kantaSlipNo}
+                        onChange={(e) => setKantaSlipNo(e.target.value.toUpperCase())}
+                        placeholder="KS-101"
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num uppercase"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Loaded Wt (MT)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        value={kantaLoadedWt}
+                        onChange={(e) => setKantaLoadedWt(e.target.value)}
+                        placeholder="0.000"
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Unloaded Wt (MT)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        value={kantaUnloadedWt}
+                        onChange={(e) => setKantaUnloadedWt(e.target.value)}
+                        placeholder="0.000"
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Primary Shortage (MT)</label>
+                      <div
+                        className={`px-2 py-1 rounded border font-mono-num font-bold ${
+                          pShort > 0
+                            ? 'bg-red-50 border-red-300 text-red-700'
+                            : 'bg-white border-emerald-300 text-emerald-800'
+                        }`}
+                      >
+                        {pShort.toFixed(3)} MT
+                      </div>
+                    </div>
+                  </div>
+                  <MultiNoYesToggle
+                    label="Multi-Kanta"
+                    accent="emerald"
+                    value={hasMultiKanta}
+                    onChange={(next) => {
+                      setHasMultiKanta(next);
+                      if (next && kantaSlips.length === 0) {
+                        setKantaSlips([
+                          { slipNo: '', slipDate: docDate || todayISO(), loadedWtMt: 0, unloadedWtMt: 0, shortageWtMt: 0 },
+                        ]);
+                      }
+                    }}
+                    summaryText={
+                      hasMultiKanta && kantaSlips.length > 0 ? `${kantaSlips.length} extra slip(s)` : undefined
+                    }
+                  />
+                  {hasMultiKanta && (
+                    <MultiKantaRepeater
+                      rows={kantaSlips}
+                      onChange={setKantaSlips}
+                      defaultDate={docDate}
+                    />
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Row 8: Insurance + Multi Insurance [Y/N] + Codes + Adjustments */}
@@ -4194,36 +4318,28 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               </div>
             </div>
 
-            {/* Multi ADV [Y/N] (4-50 rows) */}
+            {/* Multi-Advance [NO / YES] (1–50 rows) */}
             <div className="rounded-lg border border-amber-200 bg-amber-50/40 p-2.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="font-extrabold text-amber-900">
-                    Advances Paid ({hireAdvances.length}/50 Rows) — Total: ₹ {formatINR(totalMultiAdvancePaid)}
+                    Advances Paid ({activeHireAdvances.length}/50 Rows) — Total: ₹ {formatINR(totalMultiAdvancePaid)}
                   </span>
+                </div>
+                {hasMultiAdvance && (
                   <button
                     type="button"
-                    onClick={handleToggleMultiAdvance}
-                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
-                      hasMultiAdvance ? 'bg-amber-700 text-white' : 'bg-white border border-amber-400 text-amber-900'
-                    }`}
+                    onClick={() => {
+                      if (hireAdvances.length < 50) {
+                        setHireAdvances((prev) => [...prev, DEFAULT_ADV_ROW()]);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
                   >
-                    Multi ADV [{hasMultiAdvance ? 'Y (4–50)' : 'N'}]
+                    <Plus className="w-3 h-3" />
+                    Add Advance Row
                   </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (hireAdvances.length < 50) {
-                      setHasMultiAdvance(true);
-                      setHireAdvances((prev) => [...prev, DEFAULT_ADV_ROW()]);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" />
-                  Add Advance Row
-                </button>
+                )}
               </div>
               <div className="space-y-2">
                 {(() => {
@@ -4237,7 +4353,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                     Number(hireDamageCharge || 0) +
                     effectiveTdsAmt;
                   let runningCum = 0;
-                  const rowsToRender = hasMultiAdvance ? hireAdvances : hireAdvances.slice(0, 1);
+                  const rowsToRender = activeHireAdvances;
                   return rowsToRender.map((adv, idx) => {
                     runningCum += Number(adv.amount || 0);
                     const rowBal = Math.max(
@@ -4465,6 +4581,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   });
                 })()}
               </div>
+              <MultiNoYesToggle
+                label="Multi-Advance"
+                accent="amber"
+                value={hasMultiAdvance}
+                onChange={(next) => handleToggleMultiAdvance(next)}
+                summaryText={
+                  hasMultiAdvance && activeHireAdvances.length > 1
+                    ? `${activeHireAdvances.length} rows · ₹ ${formatINR(totalMultiAdvancePaid)}`
+                    : undefined
+                }
+              />
               <div className="rounded bg-white border border-amber-200 px-2.5 py-2 space-y-1 text-[11px]">
                 <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num">
                   <span>

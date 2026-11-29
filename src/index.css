@@ -44,6 +44,25 @@
   font-variant-numeric: tabular-nums;
 }
 
+@page {
+  size: A4 portrait;
+  margin: 10mm;
+}
+
+.drc-a4-sheet {
+  min-height: 277mm;
+  display: flex;
+  flex-direction: column;
+}
+
+.drc-a4-sheet-body {
+  flex: 1 1 auto;
+}
+
+.drc-a4-sheet-footer {
+  margin-top: auto;
+}
+
 @media print {
   body {
     background: #ffffff !important;
@@ -51,6 +70,11 @@
   }
   .no-print {
     display: none !important;
+  }
+  .drc-a4-sheet {
+    min-height: 277mm !important;
+    display: flex !important;
+    flex-direction: column !important;
   }
 }
 
