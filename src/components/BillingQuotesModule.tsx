@@ -120,6 +120,7 @@ import {
 import { buildAutoCreditDebitNoteForRectifiedInvoice } from '../lib/autoCreditDebitNote';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile } from '../lib/cameraHelper';
+import { recallInvoiceWithIdbFallback } from '../lib/foxproRecall';
 
 interface BillingQuotesModuleProps {
   ownerUid: string;
@@ -1936,6 +1937,59 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     }
   };
 
+  const handleFoxProBillRecall = async (
+    rawQuery: string,
+    trigger: 'enter' | 'blur' | 'click' | 'bar'
+  ) => {
+    const query = rawQuery.trim();
+    if (!query) return;
+    if (trigger === 'blur' && (editingInvoiceId || !invoiceNoDirtyRef.current)) return;
+
+    const branchShortCode =
+      (billedAtBranch || branchTag || 'KOL')
+        .replace(/[^A-Z0-9]/gi, '')
+        .slice(0, 3)
+        .toUpperCase() || 'KOL';
+
+    const recalled = await recallInvoiceWithIdbFallback({
+      query,
+      activeBranchPrefix: branchShortCode,
+      activeFy,
+      invoices,
+      preferredDocKind: docKind,
+    });
+
+    if (recalled?.invoice) {
+      handleLoadInvoiceForEdit(recalled.invoice);
+      playVerifiedBeep();
+      return;
+    }
+
+    if (trigger === 'bar') {
+      const q = query.toUpperCase();
+      const partyFallback = invoices.find(
+        (x) =>
+          (x.invoiceNo || '').toUpperCase().includes(q) ||
+          (x.partyName || '').toUpperCase().includes(q)
+      );
+      if (partyFallback) {
+        handleLoadInvoiceForEdit(partyFallback);
+        playVerifiedBeep();
+        return;
+      }
+      playAlertBeep();
+      setScanMsg(`No Bill / Credit Note found matching "${rawQuery}".`);
+      return;
+    }
+
+    if (trigger !== 'blur') {
+      invoiceNoDirtyRef.current = true;
+      setScanMsg(
+        `No saved ${docKind} found for "${rawQuery}". Ready as new entry for ${invoiceNo.trim() || rawQuery}.`
+      );
+    }
+  };
+
   const handleStartCreditNoteRebill = (origInv: Invoice) => {
     handleLoadInvoiceForEdit(origInv);
     invoiceNoDirtyRef.current = false;
@@ -3527,23 +3581,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
-                        const q = directBillSearch.trim().toUpperCase();
-                        if (!q) return;
-                        const found =
-                          invoices.find((x) => (x.invoiceNo || '').toUpperCase() === q) ||
-                          invoices.find(
-                            (x) =>
-                              (x.invoiceNo || '').toUpperCase().includes(q) ||
-                              (x.billId || '').toUpperCase() === q ||
-                              (x.partyName || '').toUpperCase().includes(q)
-                          );
-                        if (found) {
-                          handleLoadInvoiceForEdit(found);
-                          playVerifiedBeep();
-                        } else {
-                          playAlertBeep();
-                          setScanMsg(`No Bill / Credit Note found matching "${directBillSearch}".`);
-                        }
+                        void handleFoxProBillRecall(directBillSearch, 'bar');
                       }
                     }}
                     placeholder="Bill / CRN No Load..."
@@ -3552,26 +3590,11 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const q = directBillSearch.trim().toUpperCase();
-                      if (!q) {
+                      if (!directBillSearch.trim()) {
                         invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                         return;
                       }
-                      const found =
-                        invoices.find((x) => (x.invoiceNo || '').toUpperCase() === q) ||
-                        invoices.find(
-                          (x) =>
-                            (x.invoiceNo || '').toUpperCase().includes(q) ||
-                            (x.billId || '').toUpperCase() === q ||
-                            (x.partyName || '').toUpperCase().includes(q)
-                        );
-                      if (found) {
-                        handleLoadInvoiceForEdit(found);
-                        playVerifiedBeep();
-                      } else {
-                        playAlertBeep();
-                        setScanMsg(`No Bill / Credit Note found matching "${directBillSearch}".`);
-                      }
+                      void handleFoxProBillRecall(directBillSearch, 'bar');
                     }}
                     className="px-2 py-0.5 rounded bg-amber-300 hover:bg-amber-200 text-slate-950 text-[11px] font-extrabold cursor-pointer"
                   >
@@ -3716,6 +3739,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     value={billId}
                     onChange={(e) => {
                       const nextId = e.target.value;
+                      invoiceNoDirtyRef.current = true;
                       setBillId(nextId);
                       if (!editingInvoiceId) {
                         const code =
@@ -3732,6 +3756,13 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         setInvoiceNo(`${pref}/${nextId || '105'}/${fyShort}`);
                       }
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleFoxProBillRecall(billId.trim() || invoiceNo, 'enter');
+                      }
+                    }}
+                    title="Type Bill ID (e.g. 105) and press Enter to recall saved Tax Invoice"
                     placeholder="Bill ID"
                     className="w-16 px-2 py-1.5 rounded bg-slate-800 border border-slate-600 text-white font-mono-num font-bold"
                   />
@@ -4102,18 +4133,39 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
-                    Invoice No * {!editingInvoiceId && docKind === 'Tax Invoice' ? '(Auto Last+1 · Editable)' : autoAtomicInvoice ? '(Atomic)' : ''}
+                    Invoice No * {!editingInvoiceId && docKind === 'Tax Invoice' ? '(Auto Last+1 · Enter Recalls)' : autoAtomicInvoice ? '(Atomic · Enter Recalls)' : ''}
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={invoiceNo}
-                    onChange={(e) => {
-                      invoiceNoDirtyRef.current = true;
-                      setInvoiceNo(e.target.value);
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num font-bold"
-                  />
+                  <div className="relative">
+                    <input
+                      type="text"
+                      required
+                      value={invoiceNo}
+                      onChange={(e) => {
+                        invoiceNoDirtyRef.current = true;
+                        setInvoiceNo(e.target.value.toUpperCase());
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleFoxProBillRecall(invoiceNo, 'enter');
+                        }
+                      }}
+                      onBlur={() => {
+                        void handleFoxProBillRecall(invoiceNo, 'blur');
+                      }}
+                      title="Type Bill / Invoice Number (e.g. 105 or KOL/105/26-27) and press Enter to recall saved Bill"
+                      className="w-full pl-2.5 pr-7 py-1.5 rounded border border-slate-300 font-mono-num font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleFoxProBillRecall(invoiceNo, 'click')}
+                      title="Recall Bill by Invoice No (Enter)"
+                      aria-label="Recall Bill by Invoice No"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-[#0D47A1] cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   <div>

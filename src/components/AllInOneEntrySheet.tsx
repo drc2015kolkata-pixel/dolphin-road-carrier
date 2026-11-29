@@ -149,6 +149,7 @@ import {
   MultiNoYesToggle,
   MultiVehicleRepeater,
 } from './MultiFieldToggles';
+import { recallCnWithIdbFallback } from '../lib/foxproRecall';
 
 interface AllInOneEntrySheetProps {
   divisionMode: BusinessMode;
@@ -2478,6 +2479,111 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     topFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const handleFoxProCnRecall = async (rawQuery: string, trigger: 'enter' | 'blur' | 'click') => {
+    const query = rawQuery.trim();
+    if (!query) return;
+    if (trigger === 'blur' && (editingCnId || editingDocketId || !docNoDirtyRef.current)) {
+      return;
+    }
+
+    const match = await recallCnWithIdbFallback({
+      query,
+      activeBranchShort:
+        branchShort || (activeBranchCode && activeBranchCode !== 'ALL' ? activeBranchCode : 'KOL'),
+      activeFy,
+      consignments,
+      dockets: logisticsDockets,
+      lorryHires,
+      staffCommissions,
+      invoices,
+      logisticsInvoices,
+      divisionMode,
+    });
+
+    if (match && (match.cnRecord || match.docketRecord)) {
+      const targetId = match.cnRecord?.id || match.docketRecord?.id;
+      const existingRow = targetId ? registerRows.find((r) => r.id === targetId) : undefined;
+      if (existingRow) {
+        loadRowForEdit(existingRow);
+      } else if (match.cnRecord) {
+        const cn = match.cnRecord;
+        const lh = match.lorryHireRecord;
+        const sc = match.staffRecord;
+        const inv = match.invoiceRecord;
+        const invBal = inv ? Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) : 0;
+        loadRowForEdit({
+          id: cn.id,
+          docNo: cn.cnNo,
+          docDate: cn.cnDate,
+          branch: cn.billedAtBranch || cn.branchCode || 'Kolkata',
+          consignorName: cn.consignorName,
+          consigneeName: cn.consigneeName,
+          billingPartyName: cn.billingPartyName || cn.consignorName,
+          route: `${cn.fromCity} → ${cn.toCity}`,
+          truckNo: cn.truckNo || 'UNASSIGNED',
+          driverName: cn.driverName || '-',
+          cnFreight: Number(cn.totalFreight || 0),
+          showFreightOnPrint: cn.showFreightOnPrint !== false,
+          hireGross: Number(lh?.hireAmount || 0),
+          hireBalance: Number(lh?.balancePayable || 0),
+          podReceived: Boolean(lh?.podReceived),
+          staffName: sc?.staffName || '-',
+          staffAmount: Number(sc?.amount || 0),
+          staffSettledZero: Boolean(sc?.settledZeroFlag || sc?.monthlyPaidDate),
+          billNo: inv?.invoiceNo || (cn.billed ? 'Billed' : 'Pending Billing Tab'),
+          billTotal: Number(inv?.grandTotal || 0),
+          billBalance: invBal,
+          cnRecord: cn,
+          lorryHireRecord: lh,
+          staffRecord: sc,
+          invoiceRecord: inv,
+        });
+      } else if (match.docketRecord) {
+        const dk = match.docketRecord;
+        const lh = match.lorryHireRecord;
+        const sc = match.staffRecord;
+        const inv = match.logiInvoiceRecord;
+        const invBal = inv ? Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) : 0;
+        loadRowForEdit({
+          id: dk.id,
+          docNo: dk.docketNo,
+          docDate: dk.docketDate,
+          branch: dk.billedAtBranch || dk.originBranch || 'Kolkata',
+          consignorName: dk.consignorName,
+          consigneeName: dk.consigneeName,
+          billingPartyName: dk.billingPartyName || dk.consignorName,
+          route: `${dk.originBranch} → ${dk.destBranch}`,
+          truckNo: lh?.truckNo || '-',
+          driverName: '-',
+          cnFreight: Number(dk.totalAmount || 0),
+          showFreightOnPrint: true,
+          hireGross: Number(lh?.hireAmount || 0),
+          hireBalance: Number(lh?.balancePayable || 0),
+          podReceived: Boolean(lh?.podReceived || dk.stockStage === 'Delivered'),
+          staffName: sc?.staffName || '-',
+          staffAmount: Number(sc?.amount || 0),
+          staffSettledZero: Boolean(sc?.settledZeroFlag || sc?.monthlyPaidDate),
+          billNo: inv?.docNo || (dk.billed ? 'Billed' : 'Pending Billing Tab'),
+          billTotal: Number(inv?.grandTotal || 0),
+          billBalance: invBal,
+          docketRecord: dk,
+          lorryHireRecord: lh,
+          staffRecord: sc,
+          logiInvoiceRecord: inv,
+        });
+      }
+      playVerifiedBeep();
+      return;
+    }
+
+    if (trigger !== 'blur') {
+      docNoDirtyRef.current = true;
+      setStatusToast(
+        `No saved ${isFtl ? 'Bilty (C/N)' : 'Docket'} found for "${query}". Ready as new entry for ${docNo.trim() || query}.`
+      );
+    }
+  };
+
   const buildPdfForRow = async (
     row: UnifiedRegisterRow
   ): Promise<{ pdf: GeneratedPdfResult; folder: AnyDriveFolderName } | null> => {
@@ -2538,6 +2644,12 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               onChange={(e) => {
                 setFindCnQuery(e.target.value);
                 setFindCnFocused(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && findCnQuery.trim()) {
+                  e.preventDefault();
+                  void handleFoxProCnRecall(findCnQuery, 'enter');
+                }
               }}
               placeholder="🔍 Find CN / LR No..."
               className="pl-8 pr-3 py-1.5 rounded-lg bg-amber-50 text-slate-900 placeholder:text-slate-600 text-xs font-bold w-48 sm:w-56 border border-amber-300 focus:outline-none"
@@ -2680,15 +2792,36 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               <label className="block font-bold text-slate-700 mb-1">
                 {isFtl ? 'C/N (Bilty) No *' : 'Docket / AWB No *'}
               </label>
-              <input
-                type="text"
-                value={docNo}
-                onChange={(e) => {
-                  docNoDirtyRef.current = true;
-                  setDocNo(e.target.value.toUpperCase());
-                }}
-                className="w-full px-2.5 py-1.5 rounded border border-slate-400 bg-amber-50/40 font-mono-num font-extrabold text-slate-950"
-              />
+              <div className="relative">
+                <input
+                  type="text"
+                  value={docNo}
+                  onChange={(e) => {
+                    docNoDirtyRef.current = true;
+                    setDocNo(e.target.value.toUpperCase());
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleFoxProCnRecall(docNo, 'enter');
+                    }
+                  }}
+                  onBlur={() => {
+                    void handleFoxProCnRecall(docNo, 'blur');
+                  }}
+                  title="Type C/N No (e.g. 133 or KOL-133/26-27) and press Enter to recall saved Bilty"
+                  className="w-full pl-2.5 pr-7 py-1.5 rounded border border-slate-400 bg-amber-50/40 font-mono-num font-extrabold text-slate-950"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleFoxProCnRecall(docNo, 'click')}
+                  title="Recall Bilty by C/N No (Enter)"
+                  aria-label="Recall Bilty by C/N No"
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-[#0D47A1] cursor-pointer"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <div>
               <label className="block font-bold text-slate-700 mb-1">Ref CN / Manual No</label>

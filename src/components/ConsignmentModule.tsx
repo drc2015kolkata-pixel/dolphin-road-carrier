@@ -141,6 +141,7 @@ import {
   MultiNoYesToggle,
   MultiVehicleRepeater,
 } from './MultiFieldToggles';
+import { recallCnWithIdbFallback } from '../lib/foxproRecall';
 
 const DEFAULT_CN_ADV_ROW = (): LorryAdvanceRow => ({
   payeeType: 'Driver',
@@ -1472,7 +1473,60 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     setInsuranceStatus(cn.insuranceStatus || 'The Customer has not insured the consignment');
     setRemarks(cn.remarks || '');
     setScannedLrDataUrl(cn.scannedLrDataUrl || '');
+    cnNoDirtyRef.current = false;
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleFoxProCnRecall = async (
+    rawQuery: string,
+    trigger: 'enter' | 'blur' | 'click' | 'bar'
+  ) => {
+    const query = rawQuery.trim();
+    if (!query) return;
+    if (trigger === 'blur' && (editingId || !cnNoDirtyRef.current)) return;
+
+    const branchShortCode =
+      (billedAtBranch || branchPrefix || 'KOL')
+        .replace(/[^A-Z0-9]/gi, '')
+        .slice(0, 3)
+        .toUpperCase() || 'KOL';
+
+    const match = await recallCnWithIdbFallback({
+      query,
+      activeBranchShort: branchShortCode,
+      activeFy,
+      consignments,
+      lorryHires,
+      divisionMode: 'FTL',
+    });
+
+    if (match?.cnRecord) {
+      if (!isMasterAdmin && match.cnRecord.billed) {
+        playAlertBeep();
+        setValidationError(
+          `C/N ${match.cnRecord.cnNo} is already billed (Locked — Master Admin required to edit).`
+        );
+        return;
+      }
+      handleLoadForEdit(match.cnRecord);
+      setDirectCnSearch(match.cnRecord.cnNo);
+      setValidationError(null);
+      setShareStatusMsg(`Recalled C/N ${match.cnRecord.cnNo} for viewing / printing / editing.`);
+      playVerifiedBeep();
+      return;
+    }
+
+    if (trigger === 'bar') {
+      playAlertBeep();
+      setValidationError(`No saved Consignment Note matching "${rawQuery}".`);
+    } else if (trigger !== 'blur') {
+      cnNoDirtyRef.current = true;
+      setAutoAtomicCn(false);
+      setValidationError(null);
+      setShareStatusMsg(
+        `No saved C/N found for "${rawQuery}". Ready as new entry for ${cnNo.trim() || rawQuery}.`
+      );
+    }
   };
 
   const validateMandatoryFields = (): boolean => {
@@ -2342,27 +2396,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  const q = directCnSearch.trim().toLowerCase();
-                  if (!q) return;
-                  const match =
-                    consignments.find(
-                      (c) =>
-                        (c.cnNo || '').toLowerCase() === q ||
-                        (c.refCnNo || '').toLowerCase() === q
-                    ) ||
-                    consignments.find(
-                      (c) =>
-                        (c.cnNo || '').toLowerCase().includes(q) ||
-                        (c.refCnNo || '').toLowerCase().includes(q)
-                    );
-                  if (match) {
-                    handleLoadForEdit(match);
-                    setDirectCnSearch(match.cnNo);
-                    setValidationError(null);
-                    setShareStatusMsg(`Barcode / CN Match Loaded: ${match.cnNo}`);
-                  } else {
-                    setValidationError(`No saved Consignment Note matching "${directCnSearch}".`);
-                  }
+                  void handleFoxProCnRecall(directCnSearch, 'bar');
                 }
               }}
               placeholder="Enter or scan C/N barcode (e.g. KOL-147/26-27)"
@@ -2370,29 +2404,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
             />
             <button
               type="button"
-              onClick={() => {
-                const q = directCnSearch.trim().toLowerCase();
-                if (!q) return;
-                const match =
-                  consignments.find(
-                    (c) =>
-                      (c.cnNo || '').toLowerCase() === q ||
-                      (c.refCnNo || '').toLowerCase() === q
-                  ) ||
-                  consignments.find(
-                    (c) =>
-                      (c.cnNo || '').toLowerCase().includes(q) ||
-                      (c.refCnNo || '').toLowerCase().includes(q)
-                  );
-                if (match) {
-                  handleLoadForEdit(match);
-                  setDirectCnSearch(match.cnNo);
-                  setValidationError(null);
-                  setShareStatusMsg(`Barcode / CN Match Loaded: ${match.cnNo}`);
-                } else {
-                  setValidationError(`No saved Consignment Note matching "${directCnSearch}".`);
-                }
-              }}
+              onClick={() => void handleFoxProCnRecall(directCnSearch, 'bar')}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white font-bold cursor-pointer"
             >
               <Search className="w-3 h-3" />
@@ -2601,19 +2613,40 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">
-              C/N Number * <span className="text-[10px] font-normal text-blue-700">(Auto Last+1 · Editable)</span>
+              C/N Number * <span className="text-[10px] font-normal text-blue-700">(Auto Last+1 · Enter Recalls)</span>
             </label>
-            <input
-              type="text"
-              required
-              value={cnNo}
-              onChange={(e) => {
-                cnNoDirtyRef.current = true;
-                setAutoAtomicCn(false);
-                setCnNo(e.target.value.toUpperCase());
-              }}
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-blue-900 bg-blue-50/40"
-            />
+            <div className="relative">
+              <input
+                type="text"
+                required
+                value={cnNo}
+                onChange={(e) => {
+                  cnNoDirtyRef.current = true;
+                  setAutoAtomicCn(false);
+                  setCnNo(e.target.value.toUpperCase());
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleFoxProCnRecall(cnNo, 'enter');
+                  }
+                }}
+                onBlur={() => {
+                  void handleFoxProCnRecall(cnNo, 'blur');
+                }}
+                title="Type C/N Number (e.g. 147 or KOL-147/26-27) and press Enter to recall saved Consignment Note"
+                className="w-full pl-2.5 pr-7 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-blue-900 bg-blue-50/40"
+              />
+              <button
+                type="button"
+                onClick={() => void handleFoxProCnRecall(cnNo, 'click')}
+                title="Recall C/N by Number (Enter)"
+                aria-label="Recall C/N by Number"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-[#0D47A1] cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
           <div>
             <label className="block font-semibold text-slate-700 mb-1">C/N Date *</label>
