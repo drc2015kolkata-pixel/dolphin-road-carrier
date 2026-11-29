@@ -44,6 +44,7 @@ export interface CustomAuthSession {
   workspaceUid: string;
   staffAccount: StaffAccount | null;
   loggedInAt: number;
+  adminToken?: string;
 }
 
 const SESSION_STORAGE_KEY = 'drc_erp_auth_session_v1';

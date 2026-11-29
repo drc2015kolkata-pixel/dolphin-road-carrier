@@ -511,16 +511,24 @@ export async function scanPhysicalLR(
       });
 
       if (resp.ok) {
-        const json = (await resp.json()) as { data?: ScannedLRResult };
+        const json = (await resp.json()) as {
+          data?: ScannedLRResult;
+          offlineFallback?: boolean;
+          provider?: string;
+        };
         if (json.data) {
           return {
             result: enrichScannedLR(json.data, dataUrl, appliedRotationDeg, rawText),
             compressedDataUrl: dataUrl,
           };
         }
+        if (json.offlineFallback) {
+          onStatus?.('AI offline/unreachable — extracted via local offline OCR cleanly.');
+        }
       }
     } catch {
       // Fall back to local Tesseract regex extraction if offline
+      onStatus?.('AI offline/unreachable — extracted via local offline OCR cleanly.');
     }
   }
 
@@ -587,7 +595,7 @@ export async function scanPODDocument(
       });
 
       if (resp.ok) {
-        const json = (await resp.json()) as { data?: ScannedPODResult };
+        const json = (await resp.json()) as { data?: ScannedPODResult; offlineFallback?: boolean };
         if (json.data) {
           const shortageCheck = detectPODShortageKeywords(`${json.data.remarks || ''} ${json.data.podRemarks || ''} ${rawText}`);
           const detected = Boolean(json.data.shortageBreakageLeakageDetected || shortageCheck.detected);
@@ -609,6 +617,9 @@ export async function scanPODDocument(
             },
             compressedDataUrl: dataUrl,
           };
+        }
+        if (json.offlineFallback) {
+          onStatus?.('AI offline — verified POD via local offline scanner cleanly.');
         }
       }
     } catch {
@@ -742,7 +753,7 @@ export async function extractKycFieldsFromDocument(params: {
         }),
       });
       if (resp.ok) {
-        const json = (await resp.json()) as { data?: ScannedKYCResult };
+        const json = (await resp.json()) as { data?: ScannedKYCResult; offlineFallback?: boolean };
         if (json.data) {
           return {
             ...fallbackRegexParseKYC(rawText),
@@ -752,6 +763,9 @@ export async function extractKycFieldsFromDocument(params: {
             rawTesseractText: rawText,
             dataUrl,
           };
+        }
+        if (json.offlineFallback) {
+          params.onStatus?.('AI offline — extracted KYC fields via local regex OCR cleanly.');
         }
       }
     } catch {

@@ -1,5 +1,13 @@
 import { Party } from '../types/erp';
 import { validateIndianGstin } from './gstinValidator';
+import {
+  flushOfflineSyncQueue,
+  repairAndInspectOfflineSyncQueue,
+} from './offlineSyncQueue';
+import {
+  flushAppsScriptSyncQueue,
+  repairAndInspectAppsScriptQueue,
+} from './indestructibleStorage';
 
 const LAST_90DAY_MAINT_KEY = 'drc_erp_last_90day_autofix_v1';
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
@@ -890,5 +898,183 @@ export async function runAiDeepFormulaAndBugRepair(params: {
 
   return report;
 }
+
+// ============================================================================
+// SILENT 60-SECOND SELF-HEALING WATCHDOG
+// Monitors & auto-repairs stuck IndexedDB/local sync queues, NaN/corrupted
+// records, scratch storage bloat, and stale UI modal/scroll locks silently.
+// ============================================================================
+
+const WATCHDOG_LAST_RUN_KEY = 'drc_silent_watchdog_last_v1';
+
+export interface SilentWatchdogResult {
+  checkedAt: number;
+  queueRepairs: number;
+  queuesFlushed: number;
+  dataRepairs: number;
+  uiUnlocks: number;
+  scratchCleaned: number;
+}
+
+export function getWatchdogSnapshot(): SilentWatchdogResult | null {
+  try {
+    const raw = localStorage.getItem(WATCHDOG_LAST_RUN_KEY);
+    return raw ? (JSON.parse(raw) as SilentWatchdogResult) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function runSilentSelfHealingWatchdog(params: {
+  activeFy: string;
+  allData: {
+    consignments: Array<Record<string, unknown>>;
+    lorryHires: Array<Record<string, unknown>>;
+    invoices: Array<Record<string, unknown>>;
+    transactions: Array<Record<string, unknown>>;
+  };
+  persistCollectionPatch?: (
+    collection: string,
+    docId: string,
+    patch: Record<string, unknown>
+  ) => Promise<void> | void;
+}): Promise<SilentWatchdogResult> {
+  const checkedAt = Date.now();
+  let queueRepairs = 0;
+  let queuesFlushed = 0;
+  let dataRepairs = 0;
+  let uiUnlocks = 0;
+  let scratchCleaned = 0;
+
+  // 1. Inspect & repair offline + IndexedDB Apps Script queues, flush if online
+  try {
+    const offlineCheck = repairAndInspectOfflineSyncQueue();
+    queueRepairs += offlineCheck.repairedCount;
+    const appsCheck = await repairAndInspectAppsScriptQueue();
+    queueRepairs += appsCheck.repairedCount;
+
+    const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+    if (online) {
+      if (offlineCheck.remainingCount > 0) {
+        const res = await flushOfflineSyncQueue();
+        queuesFlushed += res.flushed;
+      }
+      if (appsCheck.pendingCount > 0) {
+        queuesFlushed += await flushAppsScriptSyncQueue();
+      }
+    }
+  } catch {
+    // Silent non-blocking watchdog
+  }
+
+  // 2. Detect & repair corrupted numeric/FY fields in active ERP records silently
+  const healCollectionNumField = async (
+    rows: Array<Record<string, unknown>>,
+    collection: string,
+    numFields: string[]
+  ) => {
+    for (const row of rows || []) {
+      if (!row || typeof row !== 'object' || typeof row.id !== 'string') continue;
+      const patch: Record<string, unknown> = {};
+      for (const field of numFields) {
+        const val = row[field];
+        if (val !== undefined && val !== null && val !== '' && isCorruptNum(val)) {
+          patch[field] = 0;
+          row[field] = 0;
+        }
+      }
+      if (!row.financialYear && params.activeFy) {
+        patch.financialYear = params.activeFy;
+        row.financialYear = params.activeFy;
+      }
+      if (Object.keys(patch).length > 0) {
+        dataRepairs += 1;
+        await params.persistCollectionPatch?.(collection, row.id, patch);
+      }
+    }
+  };
+
+  try {
+    await healCollectionNumField(params.allData.consignments, 'consignments', [
+      'totalFreight',
+      'paidAmount',
+      'toPayAmount',
+      'nettWeight',
+      'grossWeight',
+    ]);
+    await healCollectionNumField(params.allData.lorryHires, 'lorry_hires', [
+      'hireAmount',
+      'advancePaid',
+      'balancePayable',
+      'detentionCharge',
+    ]);
+    await healCollectionNumField(params.allData.invoices, 'invoices', [
+      'freightCharges',
+      'cgstAmt',
+      'sgstAmt',
+      'igstAmt',
+      'totalTax',
+      'grandTotal',
+    ]);
+    await healCollectionNumField(params.allData.transactions, 'transactions', ['amount']);
+  } catch {
+    // Non-blocking
+  }
+
+  // 3. Auto-unfreeze stale body scroll/pointer locks when no modal dialog is open
+  try {
+    if (typeof document !== 'undefined' && document.body) {
+      const openModal = document.querySelector(
+        '[role="dialog"], [aria-modal="true"], [data-drc-modal="true"], .fixed.inset-0'
+      );
+      if (!openModal) {
+        if (document.body.style.overflow === 'hidden') {
+          document.body.style.overflow = '';
+          uiUnlocks += 1;
+        }
+        if (document.body.style.pointerEvents === 'none') {
+          document.body.style.pointerEvents = '';
+          uiUnlocks += 1;
+        }
+      }
+    }
+  } catch {
+    // Ignore DOM access issues
+  }
+
+  // 4. Cool excess blob URLs (>50) & scratch temp keys quietly
+  try {
+    if (trackedBlobUrls.size > 50) {
+      revokeThermalMemoryCooledUrls();
+    }
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith('drc_tmp_') || k.startsWith('drc_scratch_'))) {
+        localStorage.removeItem(k);
+        scratchCleaned += 1;
+      }
+    }
+  } catch {
+    // Ignore storage constraints
+  }
+
+  const result: SilentWatchdogResult = {
+    checkedAt,
+    queueRepairs,
+    queuesFlushed,
+    dataRepairs,
+    uiUnlocks,
+    scratchCleaned,
+  };
+
+  try {
+    localStorage.setItem(WATCHDOG_LAST_RUN_KEY, JSON.stringify(result));
+  } catch {
+    // Ignore
+  }
+
+  return result;
+}
+
 
 

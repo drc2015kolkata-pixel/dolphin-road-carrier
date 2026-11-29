@@ -159,6 +159,7 @@ import {
   revokeThermalMemoryCooledUrls,
   runAiDeepFormulaAndBugRepair,
   runDailyLocalJunkCleanup,
+  runSilentSelfHealingWatchdog,
   runStartupAndMonthlyFormulaGuard,
   runSystemAutoFixAndClean,
   shouldRun90DayMaintenance,
@@ -597,6 +598,65 @@ export default function App() {
       void flushOfflineSyncQueue();
     }
   }, [isOnline, erpSession]);
+
+  // Silent 60-Second Self-Healing Watchdog (repairs stuck IndexedDB/sync queues, NaN records & UI freezes)
+  const watchdogBusyRef = useRef(false);
+  const watchdogSnapshotRef = useRef({
+    activeFy: '',
+    consignments: consignments as unknown as Array<Record<string, unknown>>,
+    lorryHires: lorryHires as unknown as Array<Record<string, unknown>>,
+    invoices: invoices as unknown as Array<Record<string, unknown>>,
+    transactions: transactions as unknown as Array<Record<string, unknown>>,
+  });
+
+  useEffect(() => {
+    watchdogSnapshotRef.current = {
+      activeFy: selectedFy || getDynamicFinancialYear(),
+      consignments: consignments as unknown as Array<Record<string, unknown>>,
+      lorryHires: lorryHires as unknown as Array<Record<string, unknown>>,
+      invoices: invoices as unknown as Array<Record<string, unknown>>,
+      transactions: transactions as unknown as Array<Record<string, unknown>>,
+    };
+  }, [selectedFy, consignments, lorryHires, invoices, transactions]);
+
+  useEffect(() => {
+    if (!erpSession) return;
+    const executeWatchdog = async () => {
+      if (watchdogBusyRef.current) return;
+      watchdogBusyRef.current = true;
+      try {
+        const snap = watchdogSnapshotRef.current;
+        await runSilentSelfHealingWatchdog({
+          activeFy: snap.activeFy || getDynamicFinancialYear(),
+          allData: {
+            consignments: snap.consignments,
+            lorryHires: snap.lorryHires,
+            invoices: snap.invoices,
+            transactions: snap.transactions,
+          },
+          persistCollectionPatch: async (collection, docId, patch) => {
+            await upsertDocument(collection, docId, patch, false);
+          },
+        });
+      } catch {
+        // Silent watchdog never throws into UI
+      } finally {
+        watchdogBusyRef.current = false;
+      }
+    };
+
+    const initialTimer = window.setTimeout(() => {
+      void executeWatchdog();
+    }, 10000);
+    const intervalId = window.setInterval(() => {
+      void executeWatchdog();
+    }, 60000);
+
+    return () => {
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [erpSession]);
 
   const runFormulaGuardScan = useCallback(
     (manual = false) => {

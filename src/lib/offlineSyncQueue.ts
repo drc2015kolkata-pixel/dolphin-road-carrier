@@ -214,6 +214,64 @@ export async function flushOfflineSyncQueue(): Promise<{
   return { flushed, remaining: remaining.length };
 }
 
+export function repairAndInspectOfflineSyncQueue(): {
+  repairedCount: number;
+  remainingCount: number;
+} {
+  let repairedCount = 0;
+  try {
+    const rawQueue = readQueue();
+    if (rawQueue.length === 0) {
+      return { repairedCount: 0, remainingCount: 0 };
+    }
+    const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const dedupeMap = new Map<string, OfflineQueuedOp>();
+    const nonDedupe: OfflineQueuedOp[] = [];
+
+    for (const item of rawQueue) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        typeof item.opType !== 'string' ||
+        typeof item.collectionName !== 'string' ||
+        !item.collectionName.trim()
+      ) {
+        repairedCount += 1;
+        continue;
+      }
+      const attempts = Number.isFinite(Number(item.attempts)) ? Number(item.attempts) : 0;
+      const createdAt = Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : now;
+      if (attempts >= 30 && now - createdAt > maxAgeMs) {
+        repairedCount += 1;
+        continue;
+      }
+      const normalized: OfflineQueuedOp = {
+        ...item,
+        id: item.id || `q_${now}_${Math.random().toString(36).slice(2, 7)}`,
+        createdAt,
+        attempts,
+      };
+      if (normalized.docId && (normalized.opType === 'upsert' || normalized.opType === 'delete')) {
+        const key = `${normalized.collectionName}:${normalized.docId}:${normalized.opType}`;
+        if (dedupeMap.has(key)) repairedCount += 1;
+        dedupeMap.set(key, normalized);
+      } else {
+        nonDedupe.push(normalized);
+      }
+    }
+
+    const cleaned = [...nonDedupe, ...Array.from(dedupeMap.values())];
+    if (repairedCount > 0 || cleaned.length !== rawQueue.length) {
+      writeQueue(cleaned);
+      emitStatus();
+    }
+    return { repairedCount, remainingCount: cleaned.length };
+  } catch {
+    return { repairedCount: 0, remainingCount: readQueue().length };
+  }
+}
+
 export function subscribeOfflineSyncStatus(cb: SyncListener): () => void {
   if (typeof window !== 'undefined' && !listenersBound) {
     listenersBound = true;

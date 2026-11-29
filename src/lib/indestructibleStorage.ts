@@ -274,6 +274,69 @@ if (typeof window !== 'undefined') {
   });
 }
 
+export async function repairAndInspectAppsScriptQueue(): Promise<{
+  repairedCount: number;
+  pendingCount: number;
+}> {
+  if (typeof indexedDB === 'undefined') {
+    return { repairedCount: 0, pendingCount: 0 };
+  }
+  let repairedCount = 0;
+  let pendingCount = 0;
+  try {
+    const db = await openJournalDb();
+    const items = await new Promise<AppsScriptQueueItem[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_APPS_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_APPS_QUEUE).getAll();
+      req.onsuccess = () => resolve((req.result as AppsScriptQueueItem[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    const toDelete: string[] = [];
+    const now = Date.now();
+    const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
+
+    for (const item of items) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        typeof item.id !== 'string' ||
+        !item.id ||
+        typeof item.action !== 'string' ||
+        typeof item.collectionName !== 'string'
+      ) {
+        if (item && typeof (item as { id?: unknown }).id === 'string') {
+          toDelete.push((item as { id: string }).id);
+        }
+        repairedCount += 1;
+        continue;
+      }
+      const createdAtMs = Date.parse(item.createdAtIso || '');
+      if (Number(item.attempts || 0) >= 30 && Number.isFinite(createdAtMs) && now - createdAtMs > maxAgeMs) {
+        toDelete.push(item.id);
+        repairedCount += 1;
+        continue;
+      }
+      pendingCount += 1;
+    }
+
+    if (toDelete.length > 0) {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_APPS_QUEUE, 'readwrite');
+        const store = tx.objectStore(STORE_APPS_QUEUE);
+        for (const id of toDelete) {
+          store.delete(id);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      dispatchSyncEvent();
+    }
+  } catch {
+    // Non-blocking
+  }
+  return { repairedCount, pendingCount };
+}
+
 export async function getIndestructibleSyncStats(): Promise<IndestructibleSyncStats> {
   const lastSyncedAtIso =
     typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_SYNC_STORAGE_KEY) : null;
@@ -490,6 +553,46 @@ async function writeFileToSubfolder(
   await writable.close();
 }
 
+function escapeCsvCell(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  let str: string;
+  if (typeof raw === 'object') {
+    try {
+      str = JSON.stringify(raw);
+    } catch {
+      str = String(raw);
+    }
+  } else {
+    str = String(raw);
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function serializeRecordsToPortableCsv(
+  rows: Array<Record<string, unknown>>,
+  fallbackHeaders: string[] = ['id', 'note']
+): Uint8Array {
+  const encoder = new TextEncoder();
+  const headerSet = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    for (const k of Object.keys(row)) {
+      headerSet.add(k);
+    }
+  }
+  const headers = headerSet.size > 0 ? Array.from(headerSet) : fallbackHeaders;
+  const lines: string[] = [headers.map((h) => escapeCsvCell(h)).join(',')];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    lines.push(headers.map((h) => escapeCsvCell(row[h])).join(','));
+  }
+  // Prepend UTF-8 BOM (\uFEFF) so Microsoft Excel & Calc decode Unicode/Indian symbols cleanly for decades
+  return encoder.encode(`\uFEFF${lines.join('\r\n')}`);
+}
+
 export async function saveAllFilesToLocalDrive(
   input: LocalDriveExportPayload,
   onProgress?: (msg: string) => void
@@ -579,8 +682,18 @@ export async function saveAllFilesToLocalDrive(
       data: encoder.encode(JSON.stringify(obj, null, 2)),
     });
   };
+  const pushCsv = (folder: string, fileName: string, rows: unknown[], fallbackHeaders?: string[]) => {
+    files.push({
+      folder,
+      fileName,
+      data: serializeRecordsToPortableCsv(
+        rows.map((r) => (r && typeof r === 'object' ? (r as Record<string, unknown>) : { value: r })),
+        fallbackHeaders
+      ),
+    });
+  };
 
-  onProgress?.(`Preparing ${activeFy} separate files...`);
+  onProgress?.(`Preparing ${activeFy} separate files (JSON + Excel CSV)...`);
   pushJson('Master_Data', 'company_settings.json', input.company);
   pushJson('Master_Data', `master_data_${fyShort}.json`, {
     financialYear: activeFy,
@@ -594,15 +707,39 @@ export async function saveAllFilesToLocalDrive(
     },
     parties: fyParties,
   });
+  pushCsv('Master_Data', `parties_master_${fyShort}.csv`, fyParties, ['id', 'name', 'partyType', 'gstin', 'pan', 'phone', 'address']);
+  files.push({
+    folder: 'Master_Data',
+    fileName: 'README_50_YEAR_ARCHIVE.txt',
+    data: encoder.encode(
+      [
+        `DOLPHIN ROAD CARRIER — 50-YEAR FUTURE-PROOF ARCHIVE (${activeFy})`,
+        `Exported At (ISO-8601 UTC): ${new Date().toISOString()}`,
+        `Formats Included: UTF-8 JSON (RFC 8259) + UTF-8 BOM CSV (RFC 4180 / Excel-Compatible) + PDF (ISO 32000)`,
+        `No proprietary database engine required — open any .csv directly in Microsoft Excel, LibreOffice Calc, or Google Sheets, and any .json in any text editor.`,
+        `Privacy Rule: Tax_Invoice_Bill_File strictly excludes Broker Name and Lorry Hire Freight.`,
+      ].join('\r\n')
+    ),
+  });
   pushJson('Driver_File', `drivers_${fyShort}.json`, fyDrivers);
+  pushCsv('Driver_File', `drivers_${fyShort}.csv`, fyDrivers);
   pushJson('Owner_File', `owners_${fyShort}.json`, fyOwners);
+  pushCsv('Owner_File', `owners_${fyShort}.csv`, fyOwners);
   pushJson('Broker_File', `brokers_${fyShort}.json`, fyBrokers);
+  pushCsv('Broker_File', `brokers_${fyShort}.csv`, fyBrokers);
   pushJson('Vehicles_File', `vehicles_${fyShort}.json`, fyVehicles);
+  pushCsv('Vehicles_File', `vehicles_${fyShort}.csv`, fyVehicles);
   pushJson('Quotation_File', `quotations_${fyShort}.json`, fyQuotes);
+  pushCsv('Quotation_File', `quotations_${fyShort}.csv`, fyQuotes);
   pushJson('Declaration_File', `declarations_194c_${fyShort}.json`, fyDecls);
+  pushCsv('Declaration_File', `declarations_194c_${fyShort}.csv`, fyDecls);
   pushJson('Ledger_Folder', `ledger_transactions_${fyShort}.json`, fyTxns);
+  pushCsv('Ledger_Folder', `ledger_transactions_${fyShort}.csv`, fyTxns);
   pushJson('LR_File', `lr_master_summary_${fyShort}.json`, lrSummaryRows);
+  pushCsv('LR_File', `lr_master_summary_${fyShort}.csv`, lrSummaryRows);
+  pushCsv('LR_File', `consignments_full_${fyShort}.csv`, fyCns);
   pushJson('Tax_Invoice_Bill_File', `tax_invoices_party_freight_${fyShort}.json`, cleanInvoicesForFile);
+  pushCsv('Tax_Invoice_Bill_File', `tax_invoices_party_freight_${fyShort}.csv`, cleanInvoicesForFile);
 
   let pdfCount = 0;
   const addedPdfKeys = new Set<string>();
@@ -731,4 +868,69 @@ export async function saveAllFilesToLocalDrive(
     filesWritten: files.length,
     pdfCount,
   };
+}
+
+export function exportPortableCsvPackZip(params: {
+  activeFy: string;
+  parties: Party[];
+  vehicles: Vehicle[];
+  drivers: Driver[];
+  consignments: ConsignmentNote[];
+  invoices: Invoice[];
+  lorryHires: LorryHire[];
+  transactions: TransactionRecord[];
+  quotations: Quotation[];
+  declarations: Declaration194C[];
+}): { fileName: string; fileCount: number } {
+  const fyShort = getFyShortCode(params.activeFy || getDynamicFinancialYear());
+  const cleanInvoices = params.invoices.map((inv) => scrubTaxInvoiceRecordForExport(inv));
+  const entries: ZipInputEntry[] = [
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/01_parties_master.csv`,
+      data: serializeRecordsToPortableCsv(params.parties as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/02_vehicles.csv`,
+      data: serializeRecordsToPortableCsv(params.vehicles as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/03_drivers.csv`,
+      data: serializeRecordsToPortableCsv(params.drivers as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/04_consignments_lr.csv`,
+      data: serializeRecordsToPortableCsv(params.consignments as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/05_lorry_hires_pod.csv`,
+      data: serializeRecordsToPortableCsv(params.lorryHires as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/06_tax_invoices_party_freight.csv`,
+      data: serializeRecordsToPortableCsv(cleanInvoices),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/07_vouchers_ledgers.csv`,
+      data: serializeRecordsToPortableCsv(params.transactions as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/08_quotations.csv`,
+      data: serializeRecordsToPortableCsv(params.quotations as unknown as Array<Record<string, unknown>>),
+    },
+    {
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/09_declarations_194c.csv`,
+      data: serializeRecordsToPortableCsv(params.declarations as unknown as Array<Record<string, unknown>>),
+    },
+  ];
+  const zipBlob = buildStoreZipBlob(entries);
+  const url = URL.createObjectURL(zipBlob);
+  const fileName = `Dolphin_ERP_Portable_CSV_${fyShort}_${todayISO()}.zip`;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return { fileName, fileCount: entries.length };
 }

@@ -1,4 +1,5 @@
-import express, { type Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -424,6 +425,7 @@ app.post('/api/erp/auth/login', (req, res) => {
         workspaceUid: 'drc_master_workspace',
         staffAccount: null,
         loggedInAt: Date.now(),
+        adminToken: issueAdminToken(adminCreds.userId),
       },
     });
     return;
@@ -490,6 +492,7 @@ app.post('/api/erp/auth/reset-admin-default', async (_req, res) => {
       workspaceUid: 'drc_master_workspace',
       staffAccount: null,
       loggedInAt: Date.now(),
+      adminToken: issueAdminToken('admin'),
     };
   });
 
@@ -550,6 +553,7 @@ app.post('/api/erp/auth/update-admin', async (req, res) => {
         workspaceUid: 'drc_master_workspace',
         staffAccount: null,
         loggedInAt: Date.now(),
+        adminToken: issueAdminToken(nextUid),
       };
     });
 
@@ -1380,8 +1384,277 @@ app.post('/api/erp/restore', async (req, res) => {
 });
 
 // ============================================================================
-// Gemini AI Vision OCR & CA MIS Advisor Routes
+// Autonomous Multi-AI Engine (24h ListModels Cache + Universal AI Fallback)
+// Primary: Auto-selected newest active Gemini (via ListModels API, 24h cached)
+// Fallback 1: Optional OpenAI (ChatGPT) | Fallback 2: Optional Anthropic (Claude)
+// Fallback 3: 100% Graceful Offline / Manual ERP Mode (zero crashes)
 // ============================================================================
+
+const AI_CONFIG_FILE = path.join(DATA_DIR, 'drc-ai-fallback-config.json');
+const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const BASELINE_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+interface ServerAiFallbackConfig {
+  signingSecret: string;
+  openaiApiKey: string;
+  openaiModel: string;
+  anthropicApiKey: string;
+  anthropicModel: string;
+  updatedAt: number;
+}
+
+function loadServerAiConfig(): ServerAiFallbackConfig {
+  const fallback: ServerAiFallbackConfig = {
+    signingSecret: crypto.randomBytes(32).toString('hex'),
+    openaiApiKey: '',
+    openaiModel: 'gpt-4o-mini',
+    anthropicApiKey: '',
+    anthropicModel: 'claude-sonnet-4-20250514',
+    updatedAt: Date.now(),
+  };
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(AI_CONFIG_FILE)) {
+      fs.writeFileSync(AI_CONFIG_FILE, JSON.stringify(fallback, null, 2), 'utf8');
+      return fallback;
+    }
+    const parsed = JSON.parse(fs.readFileSync(AI_CONFIG_FILE, 'utf8')) as Partial<ServerAiFallbackConfig>;
+    return {
+      signingSecret:
+        typeof parsed.signingSecret === 'string' && parsed.signingSecret.length >= 32
+          ? parsed.signingSecret
+          : fallback.signingSecret,
+      openaiApiKey: typeof parsed.openaiApiKey === 'string' ? parsed.openaiApiKey.trim() : '',
+      openaiModel:
+        typeof parsed.openaiModel === 'string' && parsed.openaiModel.trim()
+          ? parsed.openaiModel.trim()
+          : 'gpt-4o-mini',
+      anthropicApiKey: typeof parsed.anthropicApiKey === 'string' ? parsed.anthropicApiKey.trim() : '',
+      anthropicModel:
+        typeof parsed.anthropicModel === 'string' && parsed.anthropicModel.trim()
+          ? parsed.anthropicModel.trim()
+          : 'claude-sonnet-4-20250514',
+      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+let serverAiConfig: ServerAiFallbackConfig = loadServerAiConfig();
+
+async function saveServerAiConfig(next: ServerAiFallbackConfig): Promise<void> {
+  serverAiConfig = next;
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      await fsp.mkdir(DATA_DIR, { recursive: true });
+    }
+    const tmp = `${AI_CONFIG_FILE}.${process.pid}.tmp`;
+    await fsp.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8');
+    await fsp.rename(tmp, AI_CONFIG_FILE);
+  } catch (err) {
+    console.error('AI fallback config persist warning:', err);
+  }
+}
+
+function issueAdminToken(userId: string): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: userId,
+      role: 'master_admin',
+      iat: Date.now(),
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', serverAiConfig.signingSecret)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyAdminToken(token: string | undefined): boolean {
+  if (!token || !token.includes('.')) return false;
+  const [payload, sig] = token.split('.', 2);
+  if (!payload || !sig) return false;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', serverAiConfig.signingSecret)
+      .update(payload)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return decoded.role === 'master_admin' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function isMasterAdminAuthorized(req: Request, bodyAdminPassword?: unknown): boolean {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    if (verifyAdminToken(token)) return true;
+  }
+  const pwd = typeof bodyAdminPassword === 'string' ? bodyAdminPassword.trim() : '';
+  if (pwd && pwd === erpDb.adminCredentials.password) {
+    return true;
+  }
+  return false;
+}
+
+function maskKeyHint(key: string): string {
+  const clean = key.trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return '****';
+  return `${clean.slice(0, 5)}...${clean.slice(-4)}`;
+}
+
+interface CachedGeminiModelSelection {
+  selectedModel: string;
+  source: 'list-models-api' | 'baseline-fallback';
+  fetchedAt: number;
+  expiresAt: number;
+  candidateModels: string[];
+  lastError: string | null;
+}
+
+let cachedGeminiModel: CachedGeminiModelSelection = {
+  selectedModel: BASELINE_GEMINI_MODEL,
+  source: 'baseline-fallback',
+  fetchedAt: 0,
+  expiresAt: 0,
+  candidateModels: [BASELINE_GEMINI_MODEL],
+  lastError: null,
+};
+
+let lastProviderRuntimeInfo: {
+  provider: 'gemini' | 'openai' | 'anthropic' | 'manual';
+  model: string;
+  usedAt: number;
+} = {
+  provider: 'gemini',
+  model: BASELINE_GEMINI_MODEL,
+  usedAt: 0,
+};
+
+function isForbiddenOrSpecializedGeminiModel(shortName: string): boolean {
+  const lower = shortName.toLowerCase();
+  if (!lower.startsWith('gemini-')) return true;
+  // Never select deprecated or legacy models
+  if (/^gemini-(1\.0|1\.5|2\.0|pro(?:-vision)?$)/.test(lower)) return true;
+  // Skip audio/TTS/image-only/video/world/embedding/specialized agent models
+  if (
+    /(embedding|aqa|tts|native-audio|transcribe|imagen|veo|lyria|genie|robotics|computer-use|deep-research|decision|customtools|live|nano-banana|-image(?:-|$)|-lite(?:-|$))/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function scoreGeminiCandidate(shortName: string): number {
+  const lower = shortName.toLowerCase();
+  const genMatch = lower.match(/^gemini-(\d+)(?:\.(\d+))?/);
+  const major = genMatch ? Number(genMatch[1]) : 0;
+  const minor = genMatch && genMatch[2] ? Number(genMatch[2]) : 0;
+  let score = major * 1000 + minor * 100;
+
+  if (lower.includes('hydrogen')) score += 45;
+  else if (lower.includes('flash')) score += 40;
+  else if (lower.includes('pro')) score += 35;
+  else score += 20;
+
+  // Prefer general production aliases over preview/exp snapshots within same generation
+  if (/(preview|exp|experimental)/.test(lower)) score -= 12;
+  if (lower === BASELINE_GEMINI_MODEL) score += 25;
+  return score;
+}
+
+async function resolveBestActiveGeminiModel(forceRefresh = false): Promise<CachedGeminiModelSelection> {
+  const now = Date.now();
+  if (!forceRefresh && cachedGeminiModel.expiresAt > now && cachedGeminiModel.selectedModel) {
+    return cachedGeminiModel;
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    cachedGeminiModel = {
+      selectedModel: BASELINE_GEMINI_MODEL,
+      source: 'baseline-fallback',
+      fetchedAt: now,
+      expiresAt: now + MODEL_CACHE_TTL_MS,
+      candidateModels: [BASELINE_GEMINI_MODEL],
+      lastError: 'GEMINI_API_KEY not configured; using baseline default.',
+    };
+    return cachedGeminiModel;
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=100&key=${encodeURIComponent(
+      apiKey
+    )}`;
+    const resp = await fetch(url, {
+      headers: { 'User-Agent': 'aistudio-build' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      throw new Error(`ListModels HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    const candidates = (body.models || [])
+      .filter(
+        (m) =>
+          typeof m.name === 'string' &&
+          Array.isArray(m.supportedGenerationMethods) &&
+          m.supportedGenerationMethods.includes('generateContent')
+      )
+      .map((m) => String(m.name).replace(/^models\//, '').trim())
+      .filter((name) => name.length > 0 && !isForbiddenOrSpecializedGeminiModel(name));
+
+    candidates.sort((a, b) => scoreGeminiCandidate(b) - scoreGeminiCandidate(a));
+    const chosen = candidates[0] || BASELINE_GEMINI_MODEL;
+
+    cachedGeminiModel = {
+      selectedModel: chosen,
+      source: candidates.length > 0 ? 'list-models-api' : 'baseline-fallback',
+      fetchedAt: now,
+      expiresAt: now + MODEL_CACHE_TTL_MS,
+      candidateModels: candidates.length > 0 ? candidates.slice(0, 8) : [BASELINE_GEMINI_MODEL],
+      lastError: null,
+    };
+    return cachedGeminiModel;
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'ListModels lookup failed';
+    cachedGeminiModel = {
+      selectedModel: BASELINE_GEMINI_MODEL,
+      source: 'baseline-fallback',
+      fetchedAt: now,
+      expiresAt: now + 15 * 60 * 1000, // Retry sooner on transient network error
+      candidateModels: [BASELINE_GEMINI_MODEL],
+      lastError: errMsg,
+    };
+    return cachedGeminiModel;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -1398,6 +1671,423 @@ function getGeminiClient() {
   });
 }
 
+function extractJsonTextSafely(rawText: string): string {
+  const trimmed = String(rawText || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) return fenced[1].trim();
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return trimmed.slice(firstBrace, lastBrace + 1);
+  }
+  return trimmed || '{}';
+}
+
+function getEffectiveOpenAiKey(): { key: string; source: 'admin' | 'env' | 'none' } {
+  if (serverAiConfig.openaiApiKey) return { key: serverAiConfig.openaiApiKey, source: 'admin' };
+  if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim()) {
+    return { key: process.env.OPENAI_API_KEY.trim(), source: 'env' };
+  }
+  return { key: '', source: 'none' };
+}
+
+function getEffectiveAnthropicKey(): { key: string; source: 'admin' | 'env' | 'none' } {
+  if (serverAiConfig.anthropicApiKey) return { key: serverAiConfig.anthropicApiKey, source: 'admin' };
+  if (process.env.ANTHROPIC_API_KEY && process.env.ANTHROPIC_API_KEY.trim()) {
+    return { key: process.env.ANTHROPIC_API_KEY.trim(), source: 'env' };
+  }
+  return { key: '', source: 'none' };
+}
+
+async function callOpenAiFallback(params: {
+  promptText: string;
+  systemInstruction?: string;
+  imageBase64?: string;
+  mimeType?: string;
+  jsonMode?: boolean;
+}): Promise<{ model: string; text: string }> {
+  const { key } = getEffectiveOpenAiKey();
+  if (!key) throw new Error('OpenAI key not configured');
+  const model = serverAiConfig.openaiModel || 'gpt-4o-mini';
+
+  const userContent: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image_url'; image_url: { url: string } }
+  > = [{ type: 'text', text: params.promptText }];
+
+  if (params.imageBase64 && params.mimeType) {
+    userContent.unshift({
+      type: 'image_url',
+      image_url: { url: `data:${params.mimeType};base64,${params.imageBase64}` },
+    });
+  }
+
+  const messages: Array<{ role: 'system' | 'user'; content: unknown }> = [];
+  if (params.systemInstruction) {
+    messages.push({ role: 'system', content: params.systemInstruction });
+  } else if (params.jsonMode) {
+    messages.push({
+      role: 'system',
+      content: 'Respond strictly with a single valid JSON object matching the requested fields.',
+    });
+  }
+  messages.push({ role: 'user', content: userContent });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        ...(params.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`OpenAI HTTP ${resp.status}: ${errBody.slice(0, 160)}`);
+    }
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = data.choices?.[0]?.message?.content || '';
+    if (!text.trim()) throw new Error('OpenAI returned empty response');
+    return { model, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callAnthropicFallback(params: {
+  promptText: string;
+  systemInstruction?: string;
+  imageBase64?: string;
+  mimeType?: string;
+  jsonMode?: boolean;
+}): Promise<{ model: string; text: string }> {
+  const { key } = getEffectiveAnthropicKey();
+  if (!key) throw new Error('Anthropic key not configured');
+  const model = serverAiConfig.anthropicModel || 'claude-sonnet-4-20250514';
+
+  const content: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
+  > = [];
+
+  if (params.imageBase64 && params.mimeType) {
+    content.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: params.mimeType,
+        data: params.imageBase64,
+      },
+    });
+  }
+  content.push({ type: 'text', text: params.promptText });
+
+  const systemPrompt = [
+    params.systemInstruction || '',
+    params.jsonMode ? 'Return ONLY a valid raw JSON object without markdown fences or prose.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const resp = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: 4096,
+        ...(systemPrompt ? { system: systemPrompt } : {}),
+        messages: [{ role: 'user', content }],
+      }),
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text().catch(() => '');
+      throw new Error(`Anthropic HTTP ${resp.status}: ${errBody.slice(0, 160)}`);
+    }
+    const data = (await resp.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const text = (data.content || [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n')
+      .trim();
+    if (!text) throw new Error('Anthropic returned empty response');
+    return { model, text };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runAutonomousAiTask(params: {
+  promptText: string;
+  systemInstruction?: string;
+  imageBase64?: string;
+  mimeType?: string;
+  jsonMode?: boolean;
+  responseSchema?: Record<string, unknown>;
+  thinkingHigh?: boolean;
+}): Promise<{
+  ok: boolean;
+  provider: 'gemini' | 'openai' | 'anthropic' | 'manual';
+  model: string;
+  text: string;
+  offlineFallback?: boolean;
+  warnings: string[];
+}> {
+  const warnings: string[] = [];
+
+  // 1. Primary: Autonomous Gemini Engine (ListModels 24h cache)
+  if ((process.env.GEMINI_API_KEY || '').trim()) {
+    try {
+      let resolved = await resolveBestActiveGeminiModel(false);
+      const ai = getGeminiClient();
+      const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+      if (params.imageBase64 && params.mimeType) {
+        parts.push({ inlineData: { mimeType: params.mimeType, data: params.imageBase64 } });
+      }
+      parts.push({ text: params.promptText });
+
+      const invokeGemini = async (modelId: string) => {
+        const config: Record<string, unknown> = {};
+        if (params.thinkingHigh) {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+        }
+        if (params.systemInstruction) {
+          config.systemInstruction = params.systemInstruction;
+        }
+        if (params.jsonMode) {
+          config.responseMimeType = 'application/json';
+          if (params.responseSchema) {
+            config.responseSchema = params.responseSchema;
+          }
+        }
+        return ai.models.generateContent({
+          model: modelId,
+          contents: parts.length === 1 && !params.imageBase64 ? params.promptText : { parts },
+          config,
+        });
+      };
+
+      let response;
+      try {
+        response = await invokeGemini(resolved.selectedModel);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : '';
+        if (/404|not found|unsupported/i.test(msg)) {
+          resolved = await resolveBestActiveGeminiModel(true);
+          response = await invokeGemini(resolved.selectedModel);
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const text = (response.text ?? '').trim();
+      if (text) {
+        lastProviderRuntimeInfo = {
+          provider: 'gemini',
+          model: resolved.selectedModel,
+          usedAt: Date.now(),
+        };
+        return {
+          ok: true,
+          provider: 'gemini',
+          model: resolved.selectedModel,
+          text: params.jsonMode ? extractJsonTextSafely(text) : text,
+          warnings,
+        };
+      }
+    } catch (err) {
+      warnings.push(`Gemini unavailable: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    }
+  } else {
+    warnings.push('GEMINI_API_KEY not configured on server.');
+  }
+
+  // 2. Fallback 1: OpenAI (ChatGPT)
+  if (getEffectiveOpenAiKey().key) {
+    try {
+      const res = await callOpenAiFallback({
+        promptText: params.promptText,
+        systemInstruction: params.systemInstruction,
+        imageBase64: params.imageBase64,
+        mimeType: params.mimeType,
+        jsonMode: params.jsonMode,
+      });
+      lastProviderRuntimeInfo = {
+        provider: 'openai',
+        model: res.model,
+        usedAt: Date.now(),
+      };
+      return {
+        ok: true,
+        provider: 'openai',
+        model: res.model,
+        text: params.jsonMode ? extractJsonTextSafely(res.text) : res.text,
+        warnings,
+      };
+    } catch (err) {
+      warnings.push(`OpenAI fallback failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  }
+
+  // 3. Fallback 2: Anthropic (Claude)
+  if (getEffectiveAnthropicKey().key) {
+    try {
+      const res = await callAnthropicFallback({
+        promptText: params.promptText,
+        systemInstruction: params.systemInstruction,
+        imageBase64: params.imageBase64,
+        mimeType: params.mimeType,
+        jsonMode: params.jsonMode,
+      });
+      lastProviderRuntimeInfo = {
+        provider: 'anthropic',
+        model: res.model,
+        usedAt: Date.now(),
+      };
+      return {
+        ok: true,
+        provider: 'anthropic',
+        model: res.model,
+        text: params.jsonMode ? extractJsonTextSafely(res.text) : res.text,
+        warnings,
+      };
+    } catch (err) {
+      warnings.push(`Anthropic fallback failed: ${err instanceof Error ? err.message : 'Error'}`);
+    }
+  }
+
+  // 4. Fallback 3: 100% Graceful Offline / Manual Mode
+  lastProviderRuntimeInfo = {
+    provider: 'manual',
+    model: 'offline-manual',
+    usedAt: Date.now(),
+  };
+  return {
+    ok: false,
+    provider: 'manual',
+    model: 'offline-manual',
+    text: '',
+    offlineFallback: true,
+    warnings,
+  };
+}
+
+function buildPublicAiStatus() {
+  const openAi = getEffectiveOpenAiKey();
+  const anthropic = getEffectiveAnthropicKey();
+  return {
+    ok: true,
+    geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+    activeGeminiModel: cachedGeminiModel.selectedModel,
+    geminiModelSource: cachedGeminiModel.source,
+    geminiFetchedAt: cachedGeminiModel.fetchedAt || null,
+    geminiCacheExpiresAt: cachedGeminiModel.expiresAt || null,
+    candidateModels: cachedGeminiModel.candidateModels,
+    geminiListError: cachedGeminiModel.lastError,
+    openaiConfigured: Boolean(openAi.key),
+    openaiHint: maskKeyHint(openAi.key),
+    openaiSource: openAi.source,
+    openaiModel: serverAiConfig.openaiModel,
+    anthropicConfigured: Boolean(anthropic.key),
+    anthropicHint: maskKeyHint(anthropic.key),
+    anthropicSource: anthropic.source,
+    anthropicModel: serverAiConfig.anthropicModel,
+    lastProviderUsed: lastProviderRuntimeInfo.provider,
+    lastModelUsed: lastProviderRuntimeInfo.model,
+    lastUsedAt: lastProviderRuntimeInfo.usedAt || null,
+  };
+}
+
+app.get('/api/ai/status', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (cachedGeminiModel.fetchedAt === 0 && (process.env.GEMINI_API_KEY || '').trim()) {
+    await resolveBestActiveGeminiModel(false);
+  }
+  res.json(buildPublicAiStatus());
+});
+
+app.post('/api/ai/refresh-models', async (req, res) => {
+  const { adminPassword } = (req.body || {}) as { adminPassword?: string };
+  if (!isMasterAdminAuthorized(req, adminPassword)) {
+    res.status(403).json({ error: 'Master Admin authorization required to refresh AI model cache.' });
+    return;
+  }
+  await resolveBestActiveGeminiModel(true);
+  res.json(buildPublicAiStatus());
+});
+
+app.post('/api/ai/fallback-config', async (req, res) => {
+  const {
+    adminPassword,
+    openaiApiKey,
+    openaiModel,
+    anthropicApiKey,
+    anthropicModel,
+    clearOpenAi,
+    clearAnthropic,
+  } = (req.body || {}) as {
+    adminPassword?: string;
+    openaiApiKey?: string;
+    openaiModel?: string;
+    anthropicApiKey?: string;
+    anthropicModel?: string;
+    clearOpenAi?: boolean;
+    clearAnthropic?: boolean;
+  };
+
+  if (!isMasterAdminAuthorized(req, adminPassword)) {
+    res.status(403).json({
+      error: 'Master Admin authorization required. Enter current Master Admin Password or re-sign in as Master Admin.',
+    });
+    return;
+  }
+
+  const next: ServerAiFallbackConfig = {
+    ...serverAiConfig,
+    openaiApiKey: clearOpenAi
+      ? ''
+      : typeof openaiApiKey === 'string' && openaiApiKey.trim()
+      ? openaiApiKey.trim()
+      : serverAiConfig.openaiApiKey,
+    openaiModel:
+      typeof openaiModel === 'string' && openaiModel.trim()
+        ? openaiModel.trim()
+        : serverAiConfig.openaiModel,
+    anthropicApiKey: clearAnthropic
+      ? ''
+      : typeof anthropicApiKey === 'string' && anthropicApiKey.trim()
+      ? anthropicApiKey.trim()
+      : serverAiConfig.anthropicApiKey,
+    anthropicModel:
+      typeof anthropicModel === 'string' && anthropicModel.trim()
+        ? anthropicModel.trim()
+        : serverAiConfig.anthropicModel,
+    updatedAt: Date.now(),
+  };
+
+  await saveServerAiConfig(next);
+  res.json(buildPublicAiStatus());
+});
+
 app.post('/api/gemini/ocr-lr', async (req, res) => {
   try {
     const { imageBase64, mimeType, tesseractText } = req.body as {
@@ -1411,116 +2101,110 @@ app.post('/api/gemini/ocr-lr', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-
-    if (imageBase64 && mimeType) {
-      parts.push({
-        inlineData: {
-          mimeType,
-          data: imageBase64,
-        },
-      });
-    }
-
-    parts.push({
-      text: [
+    const aiRes = await runAutonomousAiTask({
+      imageBase64,
+      mimeType,
+      jsonMode: true,
+      thinkingHigh: true,
+      promptText: [
         'You are an expert Indian road transport Consignment Note (LR / Bilty) extraction engine for Dolphin Road Carrier.',
         'If the photo is slightly tilted or rotated, read it accurately regardless of orientation.',
-        'Extract all handwritten and printed fields carefully:',
-        '- Vehicle / Lorry Number (normalized uppercase without spaces e.g. WB51B0800)',
-        '- Packages count & Package Mode (NOS, BOXES, BAGS, ROLLS, DRUMS, LOOSE, MULTI, etc.), Goods / HSN description & remarks',
-        '- Fixed rate vs Weight rate, Actual/Nett Weight, Gross Weight, Charged Weight, and Total Freight',
-        '- Ticked/circled GST Paid By box: R = Consignor, E = Consignee, T = Transporter',
-        '- Stock Transfer [Yes/No] checkbox or mention',
-        '- Multiple E-Way Bill numbers (12 digits) & validity dates, plus multiple Tax Invoice numbers & dates',
+        'Extract all handwritten and printed fields carefully into JSON:',
+        '- cnNo, cnDate (YYYY-MM-DD), consignorName, consignorAddress, consignorGstin, consigneeName, consigneeAddress, consigneeGstin',
+        '- packages, packageMode (NOS, BOXES, BAGS, ROLLS, DRUMS, LOOSE, MULTI), particulars, goodsRemarks',
+        '- nettWeight, grossWeight, chargedWeight, rateType (Fixed / Per MT / Per Kg / Per Package), fixedOrWeightRate, totalFreight',
+        '- gstPaidByCode (R = Consignor, E = Consignee, T = Transporter), stockTransfer (boolean)',
+        '- truckNo, vehicleNo (normalized uppercase without spaces e.g. WB51B0800), fromCity, toCity',
+        '- ewayBillNo, ewayBillDate, ewayBillValidUpto, extraEwayBills ([{no,date,validUpto}]), taxInvNo, taxInvDate, extraTaxInvoices ([{no,date,amount}])',
+        '- valueOfGoods, ownerName, driverName, driverDlNo, isCrossBorder (boolean), destinationCountry, missingOrUnclearFields (string[]), confidenceNote',
         '- Detect Cross-Border destination (Bangladesh / Petrapole / Benapole / Dhaka, Nepal / Raxaul / Birgunj / Sonauli / Kathmandu, Bhutan / Jaigaon / Phuentsholing). If cross-border, always extract handwritten Total Freight; if domestic and no freight is printed/written, return totalFreight as 0 and list Total Freight in missingOrUnclearFields.',
-        '- Normalize dates to YYYY-MM-DD (e.g. 10/11/2026 -> 2026-11-10).',
+        '- Normalize all dates strictly to YYYY-MM-DD.',
         tesseractText ? `Tesseract OCR raw text hint:\n${tesseractText}` : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
-    });
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            cnNo: { type: Type.STRING, description: 'Consignment Note / LR number e.g. KOL-146/26-27' },
-            cnDate: { type: Type.STRING, description: 'CN Date in YYYY-MM-DD format' },
-            consignorName: { type: Type.STRING },
-            consignorAddress: { type: Type.STRING },
-            consignorGstin: { type: Type.STRING },
-            consigneeName: { type: Type.STRING },
-            consigneeAddress: { type: Type.STRING },
-            consigneeGstin: { type: Type.STRING },
-            packages: { type: Type.STRING },
-            packageMode: { type: Type.STRING },
-            particulars: { type: Type.STRING },
-            goodsRemarks: { type: Type.STRING },
-            nettWeight: { type: Type.NUMBER },
-            grossWeight: { type: Type.NUMBER },
-            chargedWeight: { type: Type.NUMBER },
-            rateType: { type: Type.STRING, description: 'Fixed / Per MT / Per Kg / Per Package' },
-            fixedOrWeightRate: { type: Type.NUMBER },
-            totalFreight: { type: Type.NUMBER },
-            gstPaidByCode: { type: Type.STRING, description: 'R, E, or T if ticked' },
-            stockTransfer: { type: Type.BOOLEAN },
-            truckNo: { type: Type.STRING },
-            vehicleNo: { type: Type.STRING },
-            fromCity: { type: Type.STRING },
-            toCity: { type: Type.STRING },
-            ewayBillNo: { type: Type.STRING },
-            ewayBillDate: { type: Type.STRING },
-            ewayBillValidUpto: { type: Type.STRING },
-            extraEwayBills: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  no: { type: Type.STRING },
-                  date: { type: Type.STRING },
-                  validUpto: { type: Type.STRING },
-                },
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          cnNo: { type: Type.STRING, description: 'Consignment Note / LR number e.g. KOL-146/26-27' },
+          cnDate: { type: Type.STRING, description: 'CN Date in YYYY-MM-DD format' },
+          consignorName: { type: Type.STRING },
+          consignorAddress: { type: Type.STRING },
+          consignorGstin: { type: Type.STRING },
+          consigneeName: { type: Type.STRING },
+          consigneeAddress: { type: Type.STRING },
+          consigneeGstin: { type: Type.STRING },
+          packages: { type: Type.STRING },
+          packageMode: { type: Type.STRING },
+          particulars: { type: Type.STRING },
+          goodsRemarks: { type: Type.STRING },
+          nettWeight: { type: Type.NUMBER },
+          grossWeight: { type: Type.NUMBER },
+          chargedWeight: { type: Type.NUMBER },
+          rateType: { type: Type.STRING, description: 'Fixed / Per MT / Per Kg / Per Package' },
+          fixedOrWeightRate: { type: Type.NUMBER },
+          totalFreight: { type: Type.NUMBER },
+          gstPaidByCode: { type: Type.STRING, description: 'R, E, or T if ticked' },
+          stockTransfer: { type: Type.BOOLEAN },
+          truckNo: { type: Type.STRING },
+          vehicleNo: { type: Type.STRING },
+          fromCity: { type: Type.STRING },
+          toCity: { type: Type.STRING },
+          ewayBillNo: { type: Type.STRING },
+          ewayBillDate: { type: Type.STRING },
+          ewayBillValidUpto: { type: Type.STRING },
+          extraEwayBills: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                no: { type: Type.STRING },
+                date: { type: Type.STRING },
+                validUpto: { type: Type.STRING },
               },
             },
-            taxInvNo: { type: Type.STRING },
-            taxInvDate: { type: Type.STRING },
-            extraTaxInvoices: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  no: { type: Type.STRING },
-                  date: { type: Type.STRING },
-                  amount: { type: Type.NUMBER },
-                },
-              },
-            },
-            valueOfGoods: { type: Type.NUMBER },
-            ownerName: { type: Type.STRING },
-            driverName: { type: Type.STRING },
-            driverDlNo: { type: Type.STRING },
-            isCrossBorder: { type: Type.BOOLEAN },
-            destinationCountry: { type: Type.STRING },
-            missingOrUnclearFields: { type: Type.ARRAY, items: { type: Type.STRING } },
-            confidenceNote: { type: Type.STRING, description: 'Brief note on extracted fields or unclear handwriting' },
           },
+          taxInvNo: { type: Type.STRING },
+          taxInvDate: { type: Type.STRING },
+          extraTaxInvoices: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                no: { type: Type.STRING },
+                date: { type: Type.STRING },
+                amount: { type: Type.NUMBER },
+              },
+            },
+          },
+          valueOfGoods: { type: Type.NUMBER },
+          ownerName: { type: Type.STRING },
+          driverName: { type: Type.STRING },
+          driverDlNo: { type: Type.STRING },
+          isCrossBorder: { type: Type.BOOLEAN },
+          destinationCountry: { type: Type.STRING },
+          missingOrUnclearFields: { type: Type.ARRAY, items: { type: Type.STRING } },
+          confidenceNote: { type: Type.STRING, description: 'Brief note on extracted fields or unclear handwriting' },
         },
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json({ data: parsed });
+    if (aiRes.offlineFallback) {
+      res.json({
+        ok: false,
+        offlineFallback: true,
+        provider: 'manual',
+        warnings: aiRes.warnings,
+      });
+      return;
+    }
+
+    const parsed = JSON.parse(aiRes.text || '{}');
+    res.json({ data: parsed, provider: aiRes.provider, model: aiRes.model });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to parse LR document';
-    console.error('OCR LR error:', message);
-    res.status(500).json({ error: message });
+    console.error('OCR LR warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });
 
@@ -1537,57 +2221,50 @@ app.post('/api/gemini/ocr-pod', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-
-    if (imageBase64 && mimeType) {
-      parts.push({ inlineData: { mimeType, data: imageBase64 } });
-    }
-
-    parts.push({
-      text: [
+    const aiRes = await runAutonomousAiTask({
+      imageBase64,
+      mimeType,
+      jsonMode: true,
+      thinkingHigh: true,
+      promptText: [
         'Inspect this Proof of Delivery (POD / Received Challan) scan for a freight truck consignment regardless of photo angle/orientation.',
-        'Extract:',
-        '1. Whether a receiver signature or rubber stamp is visible (signedDetected).',
-        '2. Received Challan Date (podDate in YYYY-MM-DD format).',
-        '3. CN / LR number and Truck / Vehicle number.',
-        '4. Carefully read ALL handwritten receiver endorsements for Shortage, Breakage, Damaged, Wet, Seal Broken, or Leakage. If ANY shortage/breakage/leakage/damage note exists, set shortageBreakageLeakageDetected = true, describe it in shortageBreakageReason, and populate podRemarks & remarks.',
-        '5. List any unreadable or missing fields in missingOrUnclearFields.',
+        'Return JSON with fields:',
+        '1. signedDetected (boolean): Whether a receiver signature or rubber stamp is visible.',
+        '2. podDate (string YYYY-MM-DD): Received Challan Date.',
+        '3. cnNo, truckNo.',
+        '4. shortageBreakageLeakageDetected (boolean), shortageBreakageReason, podRemarks, remarks.',
+        '5. missingOrUnclearFields (string[]).',
         tesseractText ? `Tesseract OCR text:\n${tesseractText}` : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
-    });
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            signedDetected: { type: Type.BOOLEAN },
-            podDate: { type: Type.STRING },
-            cnNo: { type: Type.STRING },
-            truckNo: { type: Type.STRING },
-            shortageBreakageLeakageDetected: { type: Type.BOOLEAN },
-            shortageBreakageReason: { type: Type.STRING },
-            podRemarks: { type: Type.STRING },
-            remarks: { type: Type.STRING },
-            missingOrUnclearFields: { type: Type.ARRAY, items: { type: Type.STRING } },
-          },
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          signedDetected: { type: Type.BOOLEAN },
+          podDate: { type: Type.STRING },
+          cnNo: { type: Type.STRING },
+          truckNo: { type: Type.STRING },
+          shortageBreakageLeakageDetected: { type: Type.BOOLEAN },
+          shortageBreakageReason: { type: Type.STRING },
+          podRemarks: { type: Type.STRING },
+          remarks: { type: Type.STRING },
+          missingOrUnclearFields: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json({ data: parsed });
+    if (aiRes.offlineFallback) {
+      res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: aiRes.warnings });
+      return;
+    }
+
+    const parsed = JSON.parse(aiRes.text || '{}');
+    res.json({ data: parsed, provider: aiRes.provider, model: aiRes.model });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to verify POD scan';
-    console.error('OCR POD error:', message);
-    res.status(500).json({ error: message });
+    console.error('OCR POD warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });
 
@@ -1603,22 +2280,38 @@ app.post('/api/gemini/mis-advice', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Financial & Fleet Context (Dolphin Road Carrier, Kolkata):\n${JSON.stringify(summaryData ?? {}, null, 2)}\n\nUser Question:\n${query}`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        systemInstruction:
-          'You are the Senior Chartered Accountant & Logistics MIS Advisor for Dolphin Road Carrier (Kolkata, PAN DOTPS3540M, GSTIN 19DOTPS3540M1ZZ). Provide concise, actionable, tabular/bulleted answers grounded strictly in the provided ERP financial metrics, Indian GST GTA Reverse Charge (RCM 5% vs FCM 12%), Section 194C TDS rules, party payment aging, lorry profitability, and POD lock status.',
-      },
+    const aiRes = await runAutonomousAiTask({
+      thinkingHigh: true,
+      jsonMode: false,
+      systemInstruction:
+        'You are the Senior Chartered Accountant & Logistics MIS Advisor for Dolphin Road Carrier (Kolkata, PAN DOTPS3540M, GSTIN 19DOTPS3540M1ZZ). Provide concise, actionable, tabular/bulleted answers grounded strictly in the provided ERP financial metrics, Indian GST GTA Reverse Charge (RCM 5% vs FCM 12%), Section 194C TDS rules, party payment aging, lorry profitability, and POD lock status.',
+      promptText: `Financial & Fleet Context (Dolphin Road Carrier, Kolkata):\n${JSON.stringify(
+        summaryData ?? {},
+        null,
+        2
+      )}\n\nUser Question:\n${query}`,
     });
 
-    res.json({ answer: response.text ?? 'No analysis returned.' });
+    if (aiRes.offlineFallback) {
+      res.json({
+        ok: false,
+        offlineFallback: true,
+        provider: 'manual',
+        warnings: aiRes.warnings,
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      answer: aiRes.text || 'No analysis returned.',
+      provider: aiRes.provider,
+      model: aiRes.model,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to run MIS analysis';
-    console.error('MIS Advice error:', message);
-    res.status(500).json({ error: message });
+    console.error('MIS Advice warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });
 
@@ -1632,52 +2325,53 @@ app.post('/api/gemini/system-doctor', async (req, res) => {
       activeFy?: string;
     };
 
-    const ai = getGeminiClient();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
+    const aiRes = await runAutonomousAiTask({
+      jsonMode: true,
+      thinkingHigh: true,
+      promptText: [
         `Dolphin Road Carriers ERP — System Doctor Diagnostic Context (${activeFy || 'FY 2026-27'}):`,
         `Division Metrics:\n${JSON.stringify(divisionMetrics ?? {}, null, 2)}`,
         `Deterministic Formula Repairs Applied:\n${JSON.stringify(formulaFixesApplied ?? [], null, 2)}`,
         `Remaining Accounting / Data Anomalies:\n${JSON.stringify(remainingAnomalies ?? [], null, 2)}`,
         `Captured Runtime Client Errors:\n${JSON.stringify((runtimeErrors ?? []).slice(-20), null, 2)}`,
-        'Return a structured bilingual English + Bengali (বাংলা) system health audit and actionable fix guide.',
+        'Return a structured bilingual English + Bengali (বাংলা) system health audit JSON with healthScore, statusLabel, summaryEn, summaryBn, fixesAppliedEn, fixesAppliedBn, recommendationsEn, recommendationsBn.',
       ].join('\n\n'),
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            healthScore: { type: Type.NUMBER, description: '0 to 100 overall ERP integrity score' },
-            statusLabel: { type: Type.STRING, description: 'e.g. 100% Error-Free | Auto-Healed | Attention Needed' },
-            summaryEn: { type: Type.STRING },
-            summaryBn: { type: Type.STRING },
-            fixesAppliedEn: { type: Type.ARRAY, items: { type: Type.STRING } },
-            fixesAppliedBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-            recommendationsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
-            recommendationsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
-          },
-          required: [
-            'healthScore',
-            'statusLabel',
-            'summaryEn',
-            'summaryBn',
-            'fixesAppliedEn',
-            'fixesAppliedBn',
-            'recommendationsEn',
-            'recommendationsBn',
-          ],
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          healthScore: { type: Type.NUMBER, description: '0 to 100 overall ERP integrity score' },
+          statusLabel: { type: Type.STRING, description: 'e.g. 100% Error-Free | Auto-Healed | Attention Needed' },
+          summaryEn: { type: Type.STRING },
+          summaryBn: { type: Type.STRING },
+          fixesAppliedEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+          fixesAppliedBn: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recommendationsEn: { type: Type.ARRAY, items: { type: Type.STRING } },
+          recommendationsBn: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
+        required: [
+          'healthScore',
+          'statusLabel',
+          'summaryEn',
+          'summaryBn',
+          'fixesAppliedEn',
+          'fixesAppliedBn',
+          'recommendationsEn',
+          'recommendationsBn',
+        ],
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json({ data: parsed });
+    if (aiRes.offlineFallback) {
+      res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: aiRes.warnings });
+      return;
+    }
+
+    const parsed = JSON.parse(aiRes.text || '{}');
+    res.json({ data: parsed, provider: aiRes.provider, model: aiRes.model });
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to run Gemini System Doctor';
-    console.error('Gemini System Doctor error:', message);
-    res.status(500).json({ error: message });
+    const message = err instanceof Error ? err.message : 'Failed to run System Doctor';
+    console.error('System Doctor warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });
 
@@ -1695,66 +2389,59 @@ app.post('/api/gemini/ocr-kyc', async (req, res) => {
       return;
     }
 
-    const ai = getGeminiClient();
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-
-    if (imageBase64 && mimeType) {
-      parts.push({ inlineData: { mimeType, data: imageBase64 } });
-    }
-
-    parts.push({
-      text: [
-        `Extract Indian Transport KYC & Compliance fields for entity role: ${entityRole || 'Driver/Broker/Owner/Vehicle'}.`,
+    const aiRes = await runAutonomousAiTask({
+      imageBase64,
+      mimeType,
+      jsonMode: true,
+      thinkingHigh: true,
+      promptText: [
+        `Extract Indian Transport KYC & Compliance JSON fields for entity role: ${entityRole || 'Driver/Broker/Owner/Vehicle'}.`,
         'Document may be Driving License (DL), Aadhaar Card, PAN Card, GST Certificate, Trade License, Truck RC Book, Insurance Policy, Permit, Fitness, Road Tax, PUC, or Bank Passbook/Cancelled Cheque.',
         'Normalize all dates strictly to YYYY-MM-DD, truckNo uppercase without spaces (e.g. WB51B0800), PAN 10-char uppercase, GSTIN 15-char uppercase, IFSC 11-char uppercase, Aadhaar 12 digits.',
         tesseractText ? `Tesseract OCR text hint:\n${tesseractText}` : '',
       ]
         .filter(Boolean)
         .join('\n\n'),
-    });
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            name: { type: Type.STRING },
-            phone: { type: Type.STRING },
-            address: { type: Type.STRING },
-            pinCode: { type: Type.STRING },
-            panNo: { type: Type.STRING },
-            gstin: { type: Type.STRING },
-            aadhaarNo: { type: Type.STRING },
-            dlNo: { type: Type.STRING },
-            dlExpiry: { type: Type.STRING },
-            tradeLicenseNo: { type: Type.STRING },
-            bankName: { type: Type.STRING },
-            bankAccountNo: { type: Type.STRING },
-            bankIfsc: { type: Type.STRING },
-            truckNo: { type: Type.STRING },
-            engineNo: { type: Type.STRING },
-            chassisNo: { type: Type.STRING },
-            ownerName: { type: Type.STRING },
-            fitnessExpiry: { type: Type.STRING },
-            insuranceExpiry: { type: Type.STRING },
-            permitExpiry: { type: Type.STRING },
-            roadTaxExpiry: { type: Type.STRING },
-            pucExpiry: { type: Type.STRING },
-          },
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING },
+          phone: { type: Type.STRING },
+          address: { type: Type.STRING },
+          pinCode: { type: Type.STRING },
+          panNo: { type: Type.STRING },
+          gstin: { type: Type.STRING },
+          aadhaarNo: { type: Type.STRING },
+          dlNo: { type: Type.STRING },
+          dlExpiry: { type: Type.STRING },
+          tradeLicenseNo: { type: Type.STRING },
+          bankName: { type: Type.STRING },
+          bankAccountNo: { type: Type.STRING },
+          bankIfsc: { type: Type.STRING },
+          truckNo: { type: Type.STRING },
+          engineNo: { type: Type.STRING },
+          chassisNo: { type: Type.STRING },
+          ownerName: { type: Type.STRING },
+          fitnessExpiry: { type: Type.STRING },
+          insuranceExpiry: { type: Type.STRING },
+          permitExpiry: { type: Type.STRING },
+          roadTaxExpiry: { type: Type.STRING },
+          pucExpiry: { type: Type.STRING },
         },
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json({ data: parsed });
+    if (aiRes.offlineFallback) {
+      res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: aiRes.warnings });
+      return;
+    }
+
+    const parsed = JSON.parse(aiRes.text || '{}');
+    res.json({ data: parsed, provider: aiRes.provider, model: aiRes.model });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to parse KYC document';
-    console.error('OCR KYC error:', message);
-    res.status(500).json({ error: message });
+    console.error('OCR KYC warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });
 

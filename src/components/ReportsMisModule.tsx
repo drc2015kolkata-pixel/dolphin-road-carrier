@@ -1274,6 +1274,20 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   const executeAskAi = async () => {
     setAiLoading(true);
     setAiAnswer(null);
+    const buildOfflineMisFallback = () => {
+      const podLockedCount = lorryHires.filter((h) => !h.podReceived).length;
+      const topDebtor = agingRows[0];
+      return [
+        `[Offline CA MIS Summary — All billing & ledger calculations running locally]`,
+        `• Total Revenue (${activeFy}): ₹${Number(financials.totalRevenue || 0).toLocaleString('en-IN')} | Net Profit: ₹${Number(financials.netProfit || 0).toLocaleString('en-IN')}`,
+        `• Receivables Outstanding: ₹${Number(financials.receivables || 0).toLocaleString('en-IN')} | Lorry Payables: ₹${Number(financials.payables || 0).toLocaleString('en-IN')}`,
+        `• POD-Locked Trips Pending: ${podLockedCount} lorry hire(s)`,
+        topDebtor
+          ? `• Oldest Pending Party Bill: ${topDebtor.partyName} (₹${Number(topDebtor.outstanding || 0).toLocaleString('en-IN')} · ${topDebtor.ageDays}d)`
+          : `• Aging Ledgers: ${agingRows.length} pending invoice(s) tracked`,
+      ].join('\n');
+    };
+
     try {
       const res = await fetch('/api/gemini/mis-advice', {
         method: 'POST',
@@ -1288,11 +1302,21 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           },
         }),
       });
-      const json = (await res.json()) as { answer?: string; error?: string };
-      if (!res.ok) throw new Error(json.error || 'Failed to get MIS advice');
-      setAiAnswer(json.answer || 'No response.');
-    } catch (err) {
-      setAiAnswer(err instanceof Error ? err.message : 'Error querying AI Advisor');
+      const json = (await res.json()) as {
+        answer?: string;
+        error?: string;
+        offlineFallback?: boolean;
+        provider?: string;
+        model?: string;
+      };
+      if (!res.ok || json.offlineFallback || !json.answer) {
+        setAiAnswer(buildOfflineMisFallback());
+      } else {
+        const tag = json.provider && json.provider !== 'gemini' ? ` [${json.provider.toUpperCase()} Fallback: ${json.model}]` : '';
+        setAiAnswer(`${json.answer}${tag}`);
+      }
+    } catch {
+      setAiAnswer(buildOfflineMisFallback());
     } finally {
       setAiLoading(false);
     }

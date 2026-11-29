@@ -129,6 +129,7 @@ import {
   bulkUpsertDocuments,
   CustomAuthSession,
   forceTwoWaySyncAndMerge,
+  loadSavedErpSession,
   removeDocument,
   restoreErpBackupBundle,
   restoreLogisticsBackupBundle,
@@ -194,6 +195,7 @@ import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { SearchableSelect } from './SearchableSelect';
 import { PdfStoreVaultPanel } from './PdfStoreVaultPanel';
 import { SeparateFilesVaultSection } from './SeparateFilesVaultSection';
+import { exportPortableCsvPackZip } from '../lib/indestructibleStorage';
 
 interface BackupSettingsModuleProps {
   mode: 'backup' | 'settings';
@@ -432,6 +434,32 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const [ddEditingText, setDdEditingText] = useState('');
   const [ddNewCreditDay, setDdNewCreditDay] = useState('45');
 
+  // Autonomous Multi-AI Engine & Universal AI Fallback Adapter State (Master Admin only)
+  const [aiStatus, setAiStatus] = useState<{
+    geminiConfigured: boolean;
+    activeGeminiModel: string;
+    geminiModelSource: string;
+    geminiFetchedAt: number | null;
+    openaiConfigured: boolean;
+    openaiHint: string;
+    openaiSource: string;
+    openaiModel: string;
+    anthropicConfigured: boolean;
+    anthropicHint: string;
+    anthropicSource: string;
+    anthropicModel: string;
+    lastProviderUsed?: string;
+    lastModelUsed?: string;
+  } | null>(null);
+  const [openaiKeyInput, setOpenaiKeyInput] = useState('');
+  const [openaiModelInput, setOpenaiModelInput] = useState('gpt-4o-mini');
+  const [anthropicKeyInput, setAnthropicKeyInput] = useState('');
+  const [anthropicModelInput, setAnthropicModelInput] = useState('claude-sonnet-4-20250514');
+  const [aiFallbackPwd, setAiFallbackPwd] = useState('');
+  const [aiFallbackBusy, setAiFallbackBusy] = useState(false);
+  const [aiFallbackMsg, setAiFallbackMsg] = useState<string | null>(null);
+  const [aiFallbackErr, setAiFallbackErr] = useState<string | null>(null);
+
   const fyChoices = useMemo(() => {
     const set = new Set<string>([...PRECREATED_FYS, ...(compState.availableFys || []), activeFy]);
     return Array.from(set).sort();
@@ -448,6 +476,25 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   useEffect(() => {
     return subscribeVersionStatus(setVersionInfo);
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'settings' || !isMasterAdmin || activeStaffSession) return;
+    let active = true;
+    fetch('/api/ai/status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setAiStatus(data);
+        if (data.openaiModel) setOpenaiModelInput(String(data.openaiModel));
+        if (data.anthropicModel) setAnthropicModelInput(String(data.anthropicModel));
+      })
+      .catch(() => {
+        // Offline graceful mode
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode, isMasterAdmin, activeStaffSession]);
 
   const filteredStaff = useMemo(() => {
     const q = debouncedStaffSearch.trim().toLowerCase();
@@ -2622,6 +2669,31 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    const pack = exportPortableCsvPackZip({
+                      activeFy,
+                      parties: allData.parties,
+                      vehicles: allData.vehicles,
+                      drivers: allData.drivers,
+                      consignments: allData.consignments,
+                      invoices: allData.invoices,
+                      lorryHires: allData.lorryHires,
+                      transactions: allData.transactions,
+                      quotations: allData.quotations,
+                      declarations: allData.declarations,
+                    });
+                    playVerifiedBeep();
+                    setDriveStatus(
+                      `Exported 50-Year Portable Excel CSV Pack "${pack.fileName}" (${pack.fileCount} UTF-8 BOM CSV files).`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  Export Open CSV Pack (.zip)
+                </button>
+                <button
+                  type="button"
                   disabled={busyDrive}
                   onClick={() => localJsonInputRef.current?.click()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-bold cursor-pointer disabled:opacity-60"
@@ -3409,6 +3481,281 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 </div>
               </div>
             </form>
+          )}
+
+          {/* Autonomous Multi-AI Engine & Universal AI Fallback Adapter (Master Admin Settings Only) */}
+          {isMasterAdmin && !activeStaffSession && (
+            <div className="bg-white rounded-xl border border-indigo-200 shadow-sm overflow-hidden">
+              <div className="bg-gradient-to-r from-[#0F172A] to-[#1E3A8A] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <Cpu className="w-4 h-4 text-cyan-300" />
+                  <span>Autonomous Multi-AI Engine &amp; Universal AI Fallback Adapter</span>
+                </div>
+                <span className="text-[11px] text-cyan-100 font-mono-num">
+                  Active Gemini: {aiStatus?.activeGeminiModel || 'gemini-4-hydrogen'} (24h ListModels Cache)
+                </span>
+              </div>
+              <div className="p-4 space-y-3 text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5 text-slate-700">
+                    <div>
+                      <strong>Primary Engine:</strong> Auto-selected via Google ListModels API (24h cache) —{' '}
+                      <span className="font-mono-num font-bold text-blue-900">
+                        {aiStatus?.activeGeminiModel || 'gemini-4-hydrogen'}
+                      </span>{' '}
+                      <span className="text-[11px] text-slate-500">
+                        ({aiStatus?.geminiConfigured ? 'Server Connected' : 'Offline Manual Fallback Ready'})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Fallback Chain: 1. Gemini (Auto-Latest) → 2. OpenAI (ChatGPT) → 3. Anthropic (Claude) → 4. 100% Offline Manual/Tesseract Mode.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={aiFallbackBusy}
+                    onClick={async () => {
+                      setAiFallbackBusy(true);
+                      setAiFallbackErr(null);
+                      setAiFallbackMsg(null);
+                      try {
+                        const tok = loadSavedErpSession()?.adminToken;
+                        const resp = await fetch('/api/ai/refresh-models', {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/json',
+                            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+                          },
+                          body: JSON.stringify({ adminPassword: aiFallbackPwd || undefined }),
+                        });
+                        const data = await resp.json();
+                        if (!resp.ok) {
+                          throw new Error(data.error || 'Failed to refresh ListModels cache');
+                        }
+                        setAiStatus(data);
+                        setAiFallbackMsg(`Refreshed active Gemini model: ${data.activeGeminiModel}`);
+                      } catch (err) {
+                        setAiFallbackErr(err instanceof Error ? err.message : 'Unable to refresh models');
+                      } finally {
+                        setAiFallbackBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Refresh Model Cache</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* OpenAI (ChatGPT) Optional Fallback */}
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">OpenAI (ChatGPT) Fallback (Optional)</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          aiStatus?.openaiConfigured
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {aiStatus?.openaiConfigured ? `Configured (${aiStatus.openaiHint})` : 'Not Set'}
+                      </span>
+                    </div>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={openaiKeyInput}
+                      onChange={(e) => setOpenaiKeyInput(e.target.value)}
+                      placeholder="Optional OpenAI API Key (sk-...)"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+                    />
+                    <input
+                      type="text"
+                      value={openaiModelInput}
+                      onChange={(e) => setOpenaiModelInput(e.target.value)}
+                      placeholder="Model (default: gpt-4o-mini)"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+                    />
+                  </div>
+
+                  {/* Anthropic (Claude) Optional Fallback */}
+                  <div className="p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900">Anthropic (Claude) Fallback (Optional)</span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          aiStatus?.anthropicConfigured
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {aiStatus?.anthropicConfigured ? `Configured (${aiStatus.anthropicHint})` : 'Not Set'}
+                      </span>
+                    </div>
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={anthropicKeyInput}
+                      onChange={(e) => setAnthropicKeyInput(e.target.value)}
+                      placeholder="Optional Anthropic API Key (sk-ant-...)"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+                    />
+                    <input
+                      type="text"
+                      value={anthropicModelInput}
+                      onChange={(e) => setAnthropicModelInput(e.target.value)}
+                      placeholder="Model (default: claude-sonnet-4-20250514)"
+                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!loadSavedErpSession()?.adminToken && (
+                      <input
+                        type="password"
+                        autoComplete="current-password"
+                        value={aiFallbackPwd}
+                        onChange={(e) => setAiFallbackPwd(e.target.value)}
+                        placeholder="Master Admin Password (to authorize)"
+                        className="px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num w-60"
+                      />
+                    )}
+                    <span className="text-[11px] text-slate-500">
+                      Keys are stored strictly on server and never exported into backups.
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {aiStatus?.openaiConfigured && (
+                      <button
+                        type="button"
+                        disabled={aiFallbackBusy}
+                        onClick={async () => {
+                          setAiFallbackBusy(true);
+                          setAiFallbackErr(null);
+                          setAiFallbackMsg(null);
+                          try {
+                            const tok = loadSavedErpSession()?.adminToken;
+                            const resp = await fetch('/api/ai/fallback-config', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+                              },
+                              body: JSON.stringify({
+                                adminPassword: aiFallbackPwd || undefined,
+                                clearOpenAi: true,
+                              }),
+                            });
+                            const data = await resp.json();
+                            if (!resp.ok) throw new Error(data.error || 'Failed to clear OpenAI key');
+                            setAiStatus(data);
+                            setAiFallbackMsg('Cleared OpenAI fallback key.');
+                          } catch (err) {
+                            setAiFallbackErr(err instanceof Error ? err.message : 'Failed');
+                          } finally {
+                            setAiFallbackBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                      >
+                        Clear OpenAI
+                      </button>
+                    )}
+                    {aiStatus?.anthropicConfigured && (
+                      <button
+                        type="button"
+                        disabled={aiFallbackBusy}
+                        onClick={async () => {
+                          setAiFallbackBusy(true);
+                          setAiFallbackErr(null);
+                          setAiFallbackMsg(null);
+                          try {
+                            const tok = loadSavedErpSession()?.adminToken;
+                            const resp = await fetch('/api/ai/fallback-config', {
+                              method: 'POST',
+                              headers: {
+                                'Content-Type': 'application/json',
+                                ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+                              },
+                              body: JSON.stringify({
+                                adminPassword: aiFallbackPwd || undefined,
+                                clearAnthropic: true,
+                              }),
+                            });
+                            const data = await resp.json();
+                            if (!resp.ok) throw new Error(data.error || 'Failed to clear Anthropic key');
+                            setAiStatus(data);
+                            setAiFallbackMsg('Cleared Anthropic fallback key.');
+                          } catch (err) {
+                            setAiFallbackErr(err instanceof Error ? err.message : 'Failed');
+                          } finally {
+                            setAiFallbackBusy(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                      >
+                        Clear Claude
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={aiFallbackBusy}
+                      onClick={async () => {
+                        setAiFallbackBusy(true);
+                        setAiFallbackErr(null);
+                        setAiFallbackMsg(null);
+                        try {
+                          const tok = loadSavedErpSession()?.adminToken;
+                          const resp = await fetch('/api/ai/fallback-config', {
+                            method: 'POST',
+                            headers: {
+                              'Content-Type': 'application/json',
+                              ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+                            },
+                            body: JSON.stringify({
+                              adminPassword: aiFallbackPwd || undefined,
+                              openaiApiKey: openaiKeyInput.trim() || undefined,
+                              openaiModel: openaiModelInput.trim() || undefined,
+                              anthropicApiKey: anthropicKeyInput.trim() || undefined,
+                              anthropicModel: anthropicModelInput.trim() || undefined,
+                            }),
+                          });
+                          const data = await resp.json();
+                          if (!resp.ok) throw new Error(data.error || 'Failed to save fallback configuration');
+                          setAiStatus(data);
+                          setOpenaiKeyInput('');
+                          setAnthropicKeyInput('');
+                          setAiFallbackPwd('');
+                          setAiFallbackMsg('Universal AI Fallback configuration saved cleanly on server.');
+                        } catch (err) {
+                          setAiFallbackErr(err instanceof Error ? err.message : 'Failed to save fallback keys');
+                        } finally {
+                          setAiFallbackBusy(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>{aiFallbackBusy ? 'Saving...' : 'Save Fallback Adapter'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {aiFallbackMsg && (
+                  <p className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                    {aiFallbackMsg}
+                  </p>
+                )}
+                {aiFallbackErr && (
+                  <p className="text-[11px] font-bold text-red-800 bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                    {aiFallbackErr}
+                  </p>
+                )}
+              </div>
+            </div>
           )}
 
           {/* Staff Operator Session Switcher (50+ Branch Staff Logins) */}
