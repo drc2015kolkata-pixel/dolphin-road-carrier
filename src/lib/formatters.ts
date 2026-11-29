@@ -111,6 +111,40 @@ export function matchesSelectedFinancialYear(
   return resolveFinancialYearFromDate(dateStr) === target;
 }
 
+export function getCurrentIndianFyShort(dateStr?: string): string {
+  return getFyShortCode(getDynamicFinancialYear(dateStr));
+}
+
+export function getAvailableFinancialYears(extraFys: Array<string | undefined | null> = []): string[] {
+  const currentFy = getDynamicFinancialYear();
+  const currentMatch = currentFy.match(/(\d{4})/);
+  const currentStart = currentMatch ? Number(currentMatch[1]) : 2026;
+  const set = new Set<string>([
+    ...PRECREATED_FYS,
+    currentFy,
+    `FY ${currentStart - 1}-${String(currentStart % 100).padStart(2, '0')}`,
+    `FY ${currentStart + 1}-${String((currentStart + 2) % 100).padStart(2, '0')}`,
+  ]);
+  for (const raw of extraFys) {
+    if (raw && String(raw).trim()) {
+      set.add(normalizeFyLabel(String(raw)));
+    }
+  }
+  return Array.from(set).sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Keeps legacy/untagged master records (e.g. 237 DBF parties without explicit financialYear)
+ * accessible in every FY while cleanly isolating FY-specific masters created per Financial Year.
+ */
+export function matchesMasterFinancialYear(
+  explicitFy: string | undefined | null,
+  activeFy: string
+): boolean {
+  if (!explicitFy || !String(explicitFy).trim()) return true;
+  return normalizeFyLabel(String(explicitFy)) === normalizeFyLabel(activeFy);
+}
+
 export function daysUntilDate(dateStr?: string): number | null {
   if (!dateStr || !String(dateStr).trim()) return null;
   const clean = String(dateStr).trim();
@@ -204,6 +238,28 @@ export function sanitizeFileName(name: string | undefined | null): string {
     .replace(/[^a-zA-Z0-9_\-]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 80);
+}
+
+/**
+ * Formats strict human-readable PDF names such as "Party Name - LR Number" or "Party Name - Bill Number",
+ * preserving clean spaces and hyphens while stripping only OS-forbidden path characters.
+ */
+export function formatReadablePdfName(
+  partyName: string | undefined | null,
+  docNo: string | undefined | null,
+  fallbackParty = 'Party',
+  fallbackDoc = 'Document'
+): string {
+  const cleanSegment = (raw: string | undefined | null, fallback: string, maxLen: number) => {
+    const cleaned = String(raw ?? '')
+      .replace(/[\/\\]+/g, '-')
+      .replace(/[<>:"|?*\x00-\x1f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^[-.\s]+|[-.\s]+$/g, '')
+      .slice(0, maxLen);
+    return cleaned || fallback;
+  };
+  return `${cleanSegment(partyName, fallbackParty, 70)} - ${cleanSegment(docNo, fallbackDoc, 45)}`;
 }
 
 export function makeSafeDocId(prefix: string): string {

@@ -21,6 +21,7 @@ import {
 } from './pdfBuilders';
 import type { TallyLedgerStatement } from './tallyLedgerEngine';
 import { savePdfToVault } from './pdfVaultStorage';
+import { resolveFinancialYearFromDate } from './formatters';
 
 const DRC_RING_LOGO_URL = '/assets/aistudio/WhatsApp_Image_2026-11-16_at_11.55.22_PM__2__3293db0a.jpeg';
 const FALLBACK_LOGO_PNG = '/pwa-192x192.png';
@@ -230,6 +231,7 @@ export interface PdfVaultSaveContext {
   phone?: string;
   email?: string;
   createdDate?: string;
+  financialYear?: string;
 }
 
 function normalizeDivisionCode(raw?: string, docId?: string): BusinessMode {
@@ -250,8 +252,10 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       folder: '1. LR_Copy_PDFs',
       division: normalizeDivisionCode(task.cn.division, task.cn.id),
       docNo: task.cn.cnNo,
-      partyName: task.cn.consigneeName || task.cn.billingPartyName || task.cn.consignorName,
+      partyName: task.cn.billingPartyName || task.cn.consignorName || task.cn.consigneeName,
       truckNo: task.cn.truckNo,
+      createdDate: task.cn.cnDate,
+      financialYear: task.cn.financialYear || resolveFinancialYearFromDate(task.cn.cnDate),
     };
   }
   if (task.kind === 'logisticsDocket') {
@@ -262,8 +266,10 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
         task.docket.id
       ),
       docNo: task.docket.docketNo,
-      partyName: task.docket.consigneeName || task.docket.billingPartyName || task.docket.consignorName,
+      partyName: task.docket.billingPartyName || task.docket.consigneeName || task.docket.consignorName,
       truckNo: task.docket.manifestNo,
+      createdDate: task.docket.docketDate,
+      financialYear: task.docket.financialYear || resolveFinancialYearFromDate(task.docket.docketDate),
     };
   }
   if (task.kind === 'invoice') {
@@ -272,6 +278,8 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       division: normalizeDivisionCode(task.invoice.division, task.invoice.id),
       docNo: task.invoice.invoiceNo,
       partyName: task.invoice.partyName,
+      createdDate: task.invoice.invoiceDate,
+      financialYear: task.invoice.financialYear || resolveFinancialYearFromDate(task.invoice.invoiceDate),
     };
   }
   if (task.kind === 'logisticsInvoice') {
@@ -283,6 +291,8 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       ),
       docNo: task.invoice.docNo,
       partyName: task.invoice.partyName,
+      createdDate: task.invoice.docDate,
+      financialYear: task.invoice.financialYear || resolveFinancialYearFromDate(task.invoice.docDate),
     };
   }
   if (task.kind === 'quotation') {
@@ -293,6 +303,8 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       partyName: task.quote.partyName,
       phone: task.quote.partyPhone,
       email: task.quote.partyEmail,
+      createdDate: task.quote.quotationDate,
+      financialYear: resolveFinancialYearFromDate(task.quote.quotationDate),
     };
   }
   if (task.kind === 'declaration194c') {
@@ -301,6 +313,8 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       division: normalizeDivisionCode(task.decl.division, task.decl.id),
       docNo: `194C-${task.decl.financialYear}`,
       partyName: task.decl.partyName,
+      createdDate: task.decl.declarationDate,
+      financialYear: task.decl.financialYear,
     };
   }
   if (task.kind === 'podScan') {
@@ -310,6 +324,8 @@ function resolveVaultContextFromTask(task: PdfTaskPayload): PdfVaultSaveContext 
       docNo: task.cnNo,
       truckNo: task.truckNo,
       partyName: task.partyName,
+      createdDate: task.podDate,
+      financialYear: resolveFinancialYearFromDate(task.podDate),
     };
   }
   return null;

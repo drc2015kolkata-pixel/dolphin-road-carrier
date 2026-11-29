@@ -193,6 +193,7 @@ import { useDebouncedValue } from '../hooks/useDebounce';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { SearchableSelect } from './SearchableSelect';
 import { PdfStoreVaultPanel } from './PdfStoreVaultPanel';
+import { SeparateFilesVaultSection } from './SeparateFilesVaultSection';
 
 interface BackupSettingsModuleProps {
   mode: 'backup' | 'settings';
@@ -2838,6 +2839,24 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
               </table>
             </div>
           )}
+          <SeparateFilesVaultSection
+            activeFy={activeFy}
+            company={company}
+            parties={allData.parties}
+            vehicles={allData.vehicles}
+            drivers={allData.drivers}
+            consignments={allData.consignments}
+            invoices={allData.invoices}
+            quotations={allData.quotations}
+            lorryHires={allData.lorryHires}
+            transactions={allData.transactions}
+            declarations={allData.declarations}
+            onPreviewPdf={
+              onPreviewPdf
+                ? (res) => onPreviewPdf(res, 'Reports_Ledgers')
+                : undefined
+            }
+          />
           <PdfStoreVaultPanel
             company={company}
             parties={allData.parties}

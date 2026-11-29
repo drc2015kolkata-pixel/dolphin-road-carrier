@@ -1,5 +1,5 @@
 import { BusinessMode, PdfVaultFolder } from '../types/erp';
-import { todayISO } from './formatters';
+import { normalizeFyLabel, resolveFinancialYearFromDate, todayISO } from './formatters';
 
 export const PDF_VAULT_FOLDERS: readonly PdfVaultFolder[] = [
   '1. LR_Copy_PDFs',
@@ -57,6 +57,7 @@ export interface PdfVaultMetadata {
   truckNo?: string;
   phone?: string;
   email?: string;
+  financialYear?: string;
   driveSynced?: boolean;
   driveFileId?: string;
   driveWebViewLink?: string;
@@ -117,6 +118,7 @@ export async function savePdfToVault(params: {
   phone?: string;
   email?: string;
   createdDate?: string;
+  financialYear?: string;
 }): Promise<PdfVaultMetadata | null> {
   if (typeof indexedDB === 'undefined') return null;
   try {
@@ -128,6 +130,9 @@ export async function savePdfToVault(params: {
         : todayISO();
     const createdAtIso = new Date().toISOString();
     const sizeKB = Math.max(1, Math.round(params.blob.size / 1024));
+    const financialYear = params.financialYear
+      ? normalizeFyLabel(params.financialYear)
+      : resolveFinancialYearFromDate(createdDate);
 
     const record: StoredVaultRecord = {
       id,
@@ -142,6 +147,7 @@ export async function savePdfToVault(params: {
       truckNo: params.truckNo,
       phone: params.phone,
       email: params.email,
+      financialYear,
       driveSynced: false,
       blob: params.blob,
     };
@@ -177,6 +183,7 @@ export async function savePdfToVault(params: {
 export async function listVaultPdfs(filters?: {
   folder?: PdfVaultFolder;
   division?: BusinessMode | 'ALL';
+  financialYear?: string;
 }): Promise<PdfVaultMetadata[]> {
   if (typeof indexedDB === 'undefined') return [];
   try {
@@ -189,11 +196,19 @@ export async function listVaultPdfs(filters?: {
       req.onerror = () => reject(req.error);
     });
 
+    const targetFy = filters?.financialYear ? normalizeFyLabel(filters.financialYear) : '';
+
     return all
       .filter((item) => {
         if (filters?.folder && item.folder !== filters.folder) return false;
         if (filters?.division && filters.division !== 'ALL' && item.division !== filters.division) {
           return false;
+        }
+        if (targetFy) {
+          const itemFy = item.financialYear
+            ? normalizeFyLabel(item.financialYear)
+            : resolveFinancialYearFromDate(item.createdDate);
+          if (itemFy !== targetFy) return false;
         }
         return true;
       })

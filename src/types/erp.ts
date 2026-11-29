@@ -111,6 +111,7 @@ export interface Party {
   openingBalance: number;
   currentBalance: number;
   balanceType: 'Dr' | 'Cr';
+  financialYear?: string;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -142,6 +143,7 @@ export interface Vehicle {
   rcExpiry?: string;
   roadTaxExpiry?: string;
   pucExpiry?: string;
+  financialYear?: string;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -161,6 +163,7 @@ export interface Driver {
   bankName?: string;
   bankAccountNo?: string;
   bankIfsc?: string;
+  financialYear?: string;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;

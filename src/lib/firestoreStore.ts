@@ -27,6 +27,10 @@ import {
   flushOfflineSyncQueue,
   markCloudSyncedNow,
 } from './offlineSyncQueue';
+import {
+  appendImmutableJournalEntry,
+  enqueueAppsScriptSync,
+} from './indestructibleStorage';
 import { SheetAccessLevel, SheetPermissionKey, StaffAccount } from '../types/erp';
 
 export type CounterSerialType = 'cn' | 'invoice' | 'quotation' | 'tx';
@@ -862,6 +866,20 @@ export async function upsertDocument(
   }
   notifyCollection(collectionName, currentList);
 
+  // Indestructible local-first append-only IndexedDB journal & background Apps Script sync
+  void appendImmutableJournalEntry({
+    collectionName,
+    docId: safeId,
+    opType: 'upsert',
+    payload,
+  });
+  void enqueueAppsScriptSync({
+    action: 'upsert',
+    collectionName,
+    docId: safeId,
+    payload,
+  });
+
   try {
     const res = await fetch('/api/erp/upsert', {
       method: 'POST',
@@ -986,6 +1004,19 @@ export async function bulkUpsertDocuments(
   }
   notifyCollection(collectionName, Array.from(map.values()));
 
+  void appendImmutableJournalEntry({
+    collectionName,
+    docId: `bulk_${items.length}_${now}`,
+    opType: 'bulk-upsert',
+    payload: items,
+    summary: `bulk-upsert:${collectionName}:${items.length}`,
+  });
+  void enqueueAppsScriptSync({
+    action: 'bulk-upsert',
+    collectionName,
+    payload: items,
+  });
+
   let apiSynced = false;
   try {
     const res = await fetch('/api/erp/bulk-upsert', {
@@ -1061,6 +1092,19 @@ export async function saveSettingsDocument(
     currentSettings.push({ ...payload, id: safeId, updatedAt: now });
   }
   notifyCollection('settings', currentSettings);
+
+  void appendImmutableJournalEntry({
+    collectionName: 'settings',
+    docId: safeId,
+    opType: 'settings',
+    payload,
+  });
+  void enqueueAppsScriptSync({
+    action: 'settings',
+    collectionName: 'settings',
+    docId: safeId,
+    payload,
+  });
 
   try {
     const res = await fetch('/api/erp/settings', {

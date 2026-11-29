@@ -83,6 +83,7 @@ import {
 } from '../lib/dropdownMasterStore';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import {
+  extractPartyAutoFillDetails,
   filterBillingCustomerParties,
   resolveGstStateCode,
 } from '../lib/partySeparation';
@@ -1564,10 +1565,11 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   });
 
   const applyPartyEntityDetails = (p: Party) => {
+    const info = extractPartyAutoFillDetails(p);
     setPartyName(p.name);
     setSelectedInvPartyId(p.id);
-    const nextGstin = (p.gstin || '').trim().toUpperCase();
-    const nextAddr = p.address || '';
+    const nextGstin = info.gstin;
+    const nextAddr = info.address;
     const pinHit = resolvePinSync(nextAddr);
     const detected =
       (p.country === 'Nepal' || p.country === 'Bangladesh' || p.country === 'Bhutan' || p.country === 'India'
@@ -1575,15 +1577,17 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
         : null) ||
       pinHit?.country ||
       detectCountryFromText(nextAddr) ||
-      'India';
+      (info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
+        ? info.country
+        : 'India');
     const stInfo = resolveGstStateCode(nextGstin, nextAddr, detected);
     setPartyAddress(nextAddr);
-    setPartyPinCode(p.pinCode || pinHit?.pinCode || '');
+    setPartyPinCode(info.pinCode || pinHit?.pinCode || '');
     setPartyGstin(nextGstin);
-    setPartyStateCode(stInfo.code);
-    setPartyPan((p.pan || '').trim().toUpperCase());
+    setPartyStateCode(info.stateCode || stInfo.code);
+    setPartyPan(info.pan);
     setBillingCountry(detected);
-    applyAutoGstRules(detected, nextGstin, gstPaidBy, stInfo.code);
+    applyAutoGstRules(detected, nextGstin, gstPaidBy, info.stateCode || stInfo.code);
   };
 
   const handlePartySelect = (name: string) => {
@@ -1601,12 +1605,6 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       return;
     }
     setSelectedInvPartyId('');
-    if (custMatches.length === 0) {
-      const fallback = parties.filter((x) => x.name.trim().toLowerCase() === clean);
-      if (fallback.length === 1) {
-        applyPartyEntityDetails(fallback[0]);
-      }
-    }
   };
 
   const applyQuotationSmartAutoFill = (partyVal: string, destVal: string) => {
@@ -5528,25 +5526,27 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     );
                     if (matches.length === 1) {
                       const p = matches[0];
+                      const info = extractPartyAutoFillDetails(p);
                       setSelectedQPartyId(p.id);
-                      setQAddr(p.address || '');
-                      setQGstin(p.gstin || '');
-                      setQPhone(p.phone || '');
-                      setQEmail(p.email || '');
-                      applyQuotationGstFromParty(p.gstin || '', p.address || '');
+                      setQAddr(info.address);
+                      setQGstin(info.gstin);
+                      setQPhone(info.phone);
+                      setQEmail(info.email);
+                      applyQuotationGstFromParty(info.gstin, info.address);
                     } else {
                       setSelectedQPartyId('');
                     }
                     applyQuotationSmartAutoFill(nextVal, qDest);
                   }}
                   onSelectEntity={(p) => {
+                    const info = extractPartyAutoFillDetails(p);
                     setQParty(p.name);
                     setSelectedQPartyId(p.id);
-                    setQAddr(p.address || '');
-                    setQGstin(p.gstin || '');
-                    setQPhone(p.phone || '');
-                    setQEmail(p.email || '');
-                    applyQuotationGstFromParty(p.gstin || '', p.address || '');
+                    setQAddr(info.address);
+                    setQGstin(info.gstin);
+                    setQPhone(info.phone);
+                    setQEmail(info.email);
+                    applyQuotationGstFromParty(info.gstin, info.address);
                     applyQuotationSmartAutoFill(p.name, qDest);
                   }}
                   items={billingCustomerParties}
@@ -6328,18 +6328,34 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                       (x) => x.name.trim().toLowerCase() === nextVal.trim().toLowerCase()
                     );
                     if (matches.length === 1) {
+                      const info = extractPartyAutoFillDetails(matches[0]);
                       setSelectedDPartyId(matches[0].id);
-                      setDAddr(matches[0].address || '');
-                      setDGstin(matches[0].gstin || '');
+                      setDAddr(info.address);
+                      setDGstin(info.gstin);
+                      if (info.city) setDPlace(info.city);
+                      if (info.pinCode) setDPlacePinCode(info.pinCode);
+                      setDPlaceCountry(
+                        info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
+                          ? info.country
+                          : 'India'
+                      );
                     } else {
                       setSelectedDPartyId('');
                     }
                   }}
                   onSelectEntity={(p) => {
+                    const info = extractPartyAutoFillDetails(p);
                     setDParty(p.name);
                     setSelectedDPartyId(p.id);
-                    setDAddr(p.address || '');
-                    setDGstin(p.gstin || '');
+                    setDAddr(info.address);
+                    setDGstin(info.gstin);
+                    if (info.city) setDPlace(info.city);
+                    if (info.pinCode) setDPlacePinCode(info.pinCode);
+                    setDPlaceCountry(
+                      info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
+                        ? info.country
+                        : 'India'
+                    );
                   }}
                   items={billingCustomerParties}
                   getId={(p) => p.id}

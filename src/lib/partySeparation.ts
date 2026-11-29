@@ -1162,5 +1162,199 @@ export function cleanAndDeduplicateVehicles(vehicles: Vehicle[]): VehicleCleanup
   };
 }
 
+// ============================================================================
+// STRICT ROLE-WISE DROPDOWN ISOLATION & FULL AUTO-FILL HELPERS
+// ============================================================================
+
+/**
+ * Extracts a 6-digit Indian PIN code from a string (e.g. an address) if explicit pinCode is empty.
+ */
+export function extractSixDigitPinCode(raw?: string | null): string {
+  const m = String(raw || '').match(/\b([1-9]\d{5})\b/);
+  return m ? m[1] : '';
+}
+
+/**
+ * Infers country cleanly from address/country text when Party or Driver record omits country.
+ */
+export function inferCountryFromText(country?: string | null, address?: string | null): string {
+  const c = String(country || '').trim();
+  if (c) return c;
+  const addr = String(address || '').toUpperCase();
+  if (/\b(BANGLADESH|DHAKA|BENAPOLE|PETRAPOLE\s*BD|CHATTOGRAM|CHITTAGONG)\b/.test(addr)) return 'Bangladesh';
+  if (/\b(NEPAL|KATHMANDU|BIRGUNJ|BIRATNAGAR|RAXAUL\s*NP)\b/.test(addr)) return 'Nepal';
+  if (/\b(BHUTAN|PHUENTSHOLING|THIMPHU|JAIGAON\s*BT)\b/.test(addr)) return 'Bhutan';
+  return 'India';
+}
+
+const NON_CUSTOMER_ROLE_SET = new Set(['TruckOwner', 'Broker', 'Vendor']);
+
+/**
+ * STRICT Consignor list: ONLY `Customer` / `Consignor` parties. NEVER TruckOwner, Broker, Vendor, or Consignee-only.
+ */
+export function filterConsignorParties(parties: Party[]): Party[] {
+  return parties.filter((p) => {
+    if (NON_CUSTOMER_ROLE_SET.has(p.partyType)) return false;
+    if (p.partyType === 'Consignee') return false;
+    return p.partyType === 'Customer' || p.partyType === 'Consignor' || isBillingCustomerOriginId(p.id);
+  });
+}
+
+/**
+ * STRICT Consignee list: ONLY `Customer` / `Consignee` parties. NEVER TruckOwner, Broker, Vendor, or Consignor-only.
+ */
+export function filterConsigneeParties(parties: Party[]): Party[] {
+  return parties.filter((p) => {
+    if (NON_CUSTOMER_ROLE_SET.has(p.partyType)) return false;
+    if (p.partyType === 'Consignor') return false;
+    return p.partyType === 'Customer' || p.partyType === 'Consignee' || isBillingCustomerOriginId(p.id);
+  });
+}
+
+/**
+ * STRICT Billing / Customer list: ONLY `Customer` / `Consignor` / `Consignee`. NEVER TruckOwner, Broker, Vendor.
+ */
+export function filterStrictBillingCustomers(parties: Party[]): Party[] {
+  return parties.filter(
+    (p) =>
+      !NON_CUSTOMER_ROLE_SET.has(p.partyType) &&
+      (p.partyType === 'Customer' || p.partyType === 'Consignor' || p.partyType === 'Consignee')
+  );
+}
+
+/**
+ * STRICT Truck Owner list: ONLY `TruckOwner` records. Never Brokers, Vendors, or Customers.
+ */
+export function filterStrictTruckOwners(parties: Party[]): Party[] {
+  return parties.filter((p) => p.partyType === 'TruckOwner');
+}
+
+/**
+ * STRICT Broker list: ONLY `Broker` records. Never TruckOwners, Vendors, or Customers.
+ */
+export function filterStrictBrokers(parties: Party[]): Party[] {
+  return parties.filter((p) => p.partyType === 'Broker');
+}
+
+/**
+ * STRICT Driver list: ONLY valid human Driver records, excluding companies/brokers/owners/unspecified placeholders.
+ */
+export function filterStrictDrivers(drivers: Driver[], parties: Party[] = []): Driver[] {
+  const nonDriverKeys = new Set<string>();
+  for (const p of parties) {
+    if (p.partyType === 'Broker' || p.partyType === 'TruckOwner') {
+      const k = normalizePartyMatchKey(p.name);
+      if (k) nonDriverKeys.add(k);
+    }
+  }
+  return drivers.filter((d) => {
+    const rawName = String(d.name || '').trim();
+    if (!isIndividualHumanDriverName(rawName)) return false;
+    const idStr = String(d.id || '');
+    if (
+      idStr.startsWith('dbf_head_') ||
+      idStr.startsWith('dbf_marparty_') ||
+      idStr.startsWith('dbf_ledger_') ||
+      idStr.startsWith('dbf_party_') ||
+      idStr.startsWith('dbf_acct_') ||
+      idStr.startsWith('dbf_brk_') ||
+      idStr.startsWith('dbf_own_')
+    ) {
+      return false;
+    }
+    const key = normalizePartyMatchKey(rawName);
+    if (nonDriverKeys.has(key) && !isValidRealDlNo(d.dlNo)) return false;
+    return true;
+  });
+}
+
+export interface AutoFilledPartyDetails {
+  name: string;
+  gstin: string;
+  address: string;
+  city: string;
+  pinCode: string;
+  country: string;
+  stateCode: string;
+  stateName: string;
+  phone: string;
+  pan: string;
+  email: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+}
+
+export function extractPartyAutoFillDetails(party?: Partial<Party> | null): AutoFilledPartyDetails {
+  const rawAddress = String(party?.address || '').trim();
+  const city = String(party?.city || '').trim();
+  const stateName = String(party?.stateName || party?.gstStateName || '').trim();
+  const explicitPin = String(party?.pinCode || '').trim();
+  const pinCode = explicitPin || extractSixDigitPinCode(rawAddress) || '';
+  const country = inferCountryFromText(party?.country, rawAddress);
+  const fullAddress =
+    rawAddress ||
+    [city, stateName].filter(Boolean).join(', ') ||
+    '';
+  const gstin = String(party?.gstin || '').trim().toUpperCase();
+  const stateCode =
+    String(party?.stateCode || party?.gstStateCode || '').trim() ||
+    (/^\d{2}/.test(gstin) ? gstin.slice(0, 2) : '');
+  const pan =
+    String(party?.pan || '').trim().toUpperCase() ||
+    (gstin.length >= 12 ? gstin.slice(2, 12) : '');
+
+  return {
+    name: String(party?.name || '').trim(),
+    gstin,
+    address: fullAddress,
+    city,
+    pinCode,
+    country,
+    stateCode,
+    stateName,
+    phone: String(party?.phone || '').trim(),
+    pan,
+    email: String(party?.email || '').trim(),
+    bankName: String(party?.bankName || '').trim(),
+    bankAccountNo: String(party?.bankAccountNo || '').trim(),
+    bankIfsc: String(party?.bankIfsc || '').trim(),
+  };
+}
+
+export interface AutoFilledDriverDetails {
+  name: string;
+  phone: string;
+  dlNo: string;
+  dlExpiry: string;
+  aadhaarNo: string;
+  panNo: string;
+  address: string;
+  pinCode: string;
+  country: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+}
+
+export function extractDriverAutoFillDetails(driver?: Partial<Driver> | null): AutoFilledDriverDetails {
+  const address = String(driver?.address || '').trim();
+  return {
+    name: String(driver?.name || '').trim(),
+    phone: String(driver?.phone || '').trim(),
+    dlNo: String(driver?.dlNo || '').trim().toUpperCase(),
+    dlExpiry: String(driver?.dlExpiry || '').trim(),
+    aadhaarNo: String(driver?.aadhaarNo || '').trim(),
+    panNo: String(driver?.panNo || '').trim().toUpperCase(),
+    address,
+    pinCode: String(driver?.pinCode || '').trim() || extractSixDigitPinCode(address) || '',
+    country: inferCountryFromText(driver?.country, address),
+    bankName: String(driver?.bankName || '').trim(),
+    bankAccountNo: String(driver?.bankAccountNo || '').trim(),
+    bankIfsc: String(driver?.bankIfsc || '').trim().toUpperCase(),
+  };
+}
+
+
 
 

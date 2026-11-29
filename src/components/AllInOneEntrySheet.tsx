@@ -98,7 +98,14 @@ import {
   loadRawDbfArchiveFromIdb,
 } from '../lib/foxproDbfImport';
 import {
+  extractDriverAutoFillDetails,
+  extractPartyAutoFillDetails,
   filterBillingCustomerParties,
+  filterConsigneeParties,
+  filterConsignorParties,
+  filterStrictBrokers,
+  filterStrictDrivers,
+  filterStrictTruckOwners,
   normalizePartyMatchKey,
 } from '../lib/partySeparation';
 import {
@@ -816,17 +823,29 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     [parties, drivers, lorryHires, invoices, consignments]
   );
 
+  const consignorParties = useMemo(
+    () => filterConsignorParties(combinedParties as Party[]),
+    [combinedParties]
+  );
+
+  const consigneeParties = useMemo(
+    () => filterConsigneeParties(combinedParties as Party[]),
+    [combinedParties]
+  );
+
   const brokerParties = useMemo(
-    () => combinedParties.filter((p) => p.partyType === 'Broker'),
+    () => filterStrictBrokers(combinedParties as Party[]),
     [combinedParties]
   );
 
   const ownerParties = useMemo(
-    () =>
-      combinedParties.filter(
-        (p) => p.partyType === 'TruckOwner' || p.partyType === 'Vendor' || p.partyType === 'Broker'
-      ),
+    () => filterStrictTruckOwners(combinedParties as Party[]),
     [combinedParties]
+  );
+
+  const strictDrivers = useMemo(
+    () => filterStrictDrivers(combinedDrivers as Driver[], parties),
+    [combinedDrivers, parties]
   );
 
   const goodsOptions = useMemo(() => getEffectiveDropdownList(company, 'goodsTypes'), [company]);
@@ -1107,18 +1126,19 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       if (recentCn.driverDlExpiry) setDriverDlExpiry(recentCn.driverDlExpiry);
       if (recentCn.driverMobile) setDriverMobile(recentCn.driverMobile);
       if (recentCn.driverAadhaarNo) setDriverAadhaarNo(recentCn.driverAadhaarNo);
-    } else if (combinedDrivers.length > 0) {
-      const matchedDrv = combinedDrivers.find((d) =>
+    } else if (strictDrivers.length > 0) {
+      const matchedDrv = strictDrivers.find((d) =>
         (d.address || '').toUpperCase().includes(v.truckNo.toUpperCase())
       );
       if (matchedDrv) {
-        setDriverName(matchedDrv.name);
+        const info = extractDriverAutoFillDetails(matchedDrv);
+        setDriverName(info.name);
         setSelectedDriverId(matchedDrv.id);
-        setDriverDlNo(matchedDrv.dlNo || '');
-        setDriverDlExpiry(matchedDrv.dlExpiry || '');
-        setDriverMobile(matchedDrv.phone || '');
-        if ('aadhaarNo' in matchedDrv && matchedDrv.aadhaarNo) {
-          setDriverAadhaarNo(String(matchedDrv.aadhaarNo));
+        setDriverDlNo(info.dlNo);
+        setDriverDlExpiry(info.dlExpiry);
+        setDriverMobile(info.phone);
+        if (info.aadhaarNo) {
+          setDriverAadhaarNo(info.aadhaarNo);
         }
       }
     }
@@ -2834,24 +2854,40 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 selectedId={selectedConsignorId}
                 onChangeText={(txt) => {
                   setConsignorName(txt);
-                  setSelectedConsignorId('');
+                  const clean = txt.trim().toLowerCase();
+                  const matches = consignorParties.filter((p) => p.name.trim().toLowerCase() === clean);
+                  if (matches.length === 1) {
+                    const info = extractPartyAutoFillDetails(matches[0]);
+                    setSelectedConsignorId(matches[0].id);
+                    setConsignorAddress(info.address);
+                    setConsignorGstin(info.gstin);
+                    if (info.pinCode) setConsignorPinCode(info.pinCode);
+                    const c = info.country;
+                    setConsignorCountry(c === 'Bangladesh' || c === 'Nepal' || c === 'Bhutan' ? c : 'India');
+                  } else {
+                    setSelectedConsignorId('');
+                  }
                 }}
                 onSelectEntity={(p) => {
+                  const info = extractPartyAutoFillDetails(p as Party);
                   setConsignorName(p.name);
                   setSelectedConsignorId(p.id);
-                  setConsignorAddress(p.address || '');
-                  setConsignorGstin(p.gstin || '');
+                  setConsignorAddress(info.address);
+                  setConsignorGstin(info.gstin);
+                  setConsignorPinCode(info.pinCode);
+                  const c = info.country;
+                  setConsignorCountry(c === 'Bangladesh' || c === 'Nepal' || c === 'Bhutan' ? c : 'India');
                 }}
-                items={combinedParties}
+                items={consignorParties}
                 getId={(p) => p.id}
                 getValue={(p) => p.name}
                 getSearchText={(p) => `${p.name} ${p.gstin || ''} ${p.address || ''} ${p.phone || ''}`}
                 renderTitle={(p) => p.name}
                 renderBadge={(p) => p.partyType}
                 renderDetails={(p) => formatPartyDetailsLine(p)}
-                placeholder="Search Consignor Name, GSTIN, City or Phone..."
+                placeholder="Search Consignor Customer / Party Name, GSTIN, City or Phone..."
                 quickPreview={(() => {
-                  const matched = combinedParties.find(
+                  const matched = consignorParties.find(
                     (p) => p.id === selectedConsignorId || p.name.toLowerCase() === consignorName.trim().toLowerCase()
                   );
                   return matched ? <EntityQuickPreviewCard kind="party" party={matched} compact /> : null;
@@ -2901,24 +2937,40 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 selectedId={selectedConsigneeId}
                 onChangeText={(txt) => {
                   setConsigneeName(txt);
-                  setSelectedConsigneeId('');
+                  const clean = txt.trim().toLowerCase();
+                  const matches = consigneeParties.filter((p) => p.name.trim().toLowerCase() === clean);
+                  if (matches.length === 1) {
+                    const info = extractPartyAutoFillDetails(matches[0]);
+                    setSelectedConsigneeId(matches[0].id);
+                    setConsigneeAddress(info.address);
+                    setConsigneeGstin(info.gstin);
+                    if (info.pinCode) setConsigneePinCode(info.pinCode);
+                    const c = info.country;
+                    setConsigneeCountry(c === 'Bangladesh' || c === 'Nepal' || c === 'Bhutan' ? c : 'India');
+                  } else {
+                    setSelectedConsigneeId('');
+                  }
                 }}
                 onSelectEntity={(p) => {
+                  const info = extractPartyAutoFillDetails(p as Party);
                   setConsigneeName(p.name);
                   setSelectedConsigneeId(p.id);
-                  setConsigneeAddress(p.address || '');
-                  setConsigneeGstin(p.gstin || '');
+                  setConsigneeAddress(info.address);
+                  setConsigneeGstin(info.gstin);
+                  setConsigneePinCode(info.pinCode);
+                  const c = info.country;
+                  setConsigneeCountry(c === 'Bangladesh' || c === 'Nepal' || c === 'Bhutan' ? c : 'India');
                 }}
-                items={combinedParties}
+                items={consigneeParties}
                 getId={(p) => p.id}
                 getValue={(p) => p.name}
                 getSearchText={(p) => `${p.name} ${p.gstin || ''} ${p.address || ''} ${p.phone || ''}`}
                 renderTitle={(p) => p.name}
                 renderBadge={(p) => p.partyType}
                 renderDetails={(p) => formatPartyDetailsLine(p)}
-                placeholder="Search Consignee Name, GSTIN, City or Phone..."
+                placeholder="Search Consignee Customer / Party Name, GSTIN, City or Phone..."
                 quickPreview={(() => {
-                  const matched = combinedParties.find(
+                  const matched = consigneeParties.find(
                     (p) => p.id === selectedConsigneeId || p.name.toLowerCase() === consigneeName.trim().toLowerCase()
                   );
                   return matched ? <EntityQuickPreviewCard kind="party" party={matched} compact /> : null;
@@ -3158,23 +3210,35 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                     selectedId={selectedDriverId}
                     onChangeText={(txt) => {
                       setDriverName(txt);
-                      setSelectedDriverId('');
+                      const clean = txt.trim().toLowerCase();
+                      const matches = strictDrivers.filter((d) => d.name.trim().toLowerCase() === clean);
+                      if (matches.length === 1) {
+                        const info = extractDriverAutoFillDetails(matches[0] as Driver);
+                        setSelectedDriverId(matches[0].id);
+                        setDriverDlNo(info.dlNo);
+                        setDriverDlExpiry(info.dlExpiry);
+                        setDriverMobile(info.phone);
+                        setDriverAadhaarNo(info.aadhaarNo);
+                      } else {
+                        setSelectedDriverId('');
+                      }
                     }}
                     onSelectEntity={(d) => {
-                      setDriverName(d.name);
+                      const info = extractDriverAutoFillDetails(d as Driver);
+                      setDriverName(info.name);
                       setSelectedDriverId(d.id);
-                      setDriverDlNo(d.dlNo || '');
-                      setDriverDlExpiry(d.dlExpiry || '');
-                      setDriverMobile(d.phone || '');
-                      if ('aadhaarNo' in d && d.aadhaarNo) setDriverAadhaarNo(String(d.aadhaarNo));
+                      setDriverDlNo(info.dlNo);
+                      setDriverDlExpiry(info.dlExpiry);
+                      setDriverMobile(info.phone);
+                      setDriverAadhaarNo(info.aadhaarNo);
                     }}
-                    items={combinedDrivers}
+                    items={strictDrivers}
                     getId={(d) => d.id}
                     getValue={(d) => d.name}
                     getSearchText={(d) => `${d.name} ${d.dlNo} ${d.phone || ''}`}
                     renderTitle={(d) => d.name}
                     renderDetails={(d) => formatDriverDetailsLine(d)}
-                    placeholder="Select / type Driver..."
+                    placeholder="Select / type Driver (Human Drivers Only)..."
                   />
                 </div>
                 <div>

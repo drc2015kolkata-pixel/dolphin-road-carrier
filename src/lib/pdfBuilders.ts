@@ -18,6 +18,7 @@ import {
   formatDateDDMMYYYY,
   formatDateHyphenDDMMYYYY,
   formatINR,
+  formatReadablePdfName,
   getDynamicFinancialYear,
   sanitizeFileName,
   todayISO,
@@ -1163,10 +1164,15 @@ function buildInvoiceDoc(
 
   stampAllPageNumbers(doc, 'THIS IS A SYSTEM GENERATED PRINT AUTHORISED BY DOLPHIN ROAD CARRIER.', M, 3.8);
 
-  const billDateTag = formatDateHyphenDDMMYYYY(invoice.invoiceDate || todayISO());
+  const cleanBillName = formatReadablePdfName(
+    invoice.partyName || 'Party',
+    invoice.invoiceNo || 'Bill',
+    'Party',
+    'Bill'
+  );
   return {
     buffer: doc.output('arraybuffer'),
-    fileName: `${sanitizeFileName(invoice.partyName || 'Party')}_${sanitizeFileName(invoice.invoiceNo || 'Bill')}_${billDateTag}.pdf`,
+    fileName: `${cleanBillName}.pdf`,
     title: `${invoice.docKind || 'Tax Invoice'} - ${invoice.invoiceNo} (${copyCount} ${copyCount === 1 ? 'Copy' : 'Copies'})`,
     orientation,
     copyCount,
@@ -1670,10 +1676,15 @@ function buildLR3CopyDoc(
 
   stampAllPageNumbers(doc, `Bilty / LR ${cn.cnNo} — Dolphin Road Carrier`);
 
-  const lrDateTag = formatDateHyphenDDMMYYYY(cn.cnDate || todayISO());
+  const cleanLrName = formatReadablePdfName(
+    cn.billingPartyName || cn.consignorName || cn.consigneeName || 'Party',
+    cn.cnNo || 'LR',
+    'Party',
+    'LR'
+  );
   return {
     buffer: doc.output('arraybuffer'),
-    fileName: `${sanitizeFileName(cn.consigneeName || cn.billingPartyName || 'Consignee')}_${sanitizeFileName(cn.cnNo || 'LR')}_${lrDateTag}.pdf`,
+    fileName: `${cleanLrName}.pdf`,
     title: singleCopyOnly ? `Consignment Note (LR Copy) - ${cn.cnNo}` : `Consignment Note (4 Copies) - ${cn.cnNo}`,
     orientation,
   };

@@ -44,7 +44,15 @@ import {
   TransactionRecord,
   Vehicle,
 } from '../types/erp';
-import { daysUntilDate, formatDateDDMMYYYY, formatINR, makeSafeDocId, normalizeFyLabel, todayISO } from '../lib/formatters';
+import {
+  daysUntilDate,
+  formatDateDDMMYYYY,
+  formatINR,
+  makeSafeDocId,
+  matchesMasterFinancialYear,
+  normalizeFyLabel,
+  todayISO,
+} from '../lib/formatters';
 import { bulkUpsertDocuments, removeDocument, upsertDocument } from '../lib/firestoreStore';
 import { scanPartiesForContactIssues, validateAndNormalizeContact } from '../lib/selfHealing';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
@@ -56,6 +64,9 @@ import {
 import { GstinInputField } from './GstinInputField';
 import {
   analyzeAndSeparateMisclassifiedParties,
+  filterStrictBrokers,
+  filterStrictDrivers,
+  filterStrictTruckOwners,
   isBillingCustomerType,
 } from '../lib/partySeparation';
 import {
@@ -383,19 +394,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setDCountry(country);
   });
 
+  const fyScopedParties = useMemo(
+    () =>
+      activeFy
+        ? parties.filter((p) => matchesMasterFinancialYear(p.financialYear, activeFy))
+        : parties,
+    [parties, activeFy]
+  );
+
   const ownersList = useMemo(
-    () => parties.filter((p) => p.partyType === 'TruckOwner'),
-    [parties]
+    () => filterStrictTruckOwners(fyScopedParties),
+    [fyScopedParties]
   );
 
   const brokersList = useMemo(
-    () => parties.filter((p) => p.partyType === 'Broker'),
-    [parties]
+    () => filterStrictBrokers(fyScopedParties),
+    [fyScopedParties]
   );
 
   const customerPartiesList = useMemo(
     () =>
-      parties.filter(
+      fyScopedParties.filter(
         (p) =>
           isBillingCustomerType(p.partyType) &&
           !p.id.startsWith('dbf_brk_') &&
@@ -403,7 +422,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
           !p.id.startsWith('dbf_own_') &&
           !p.id.startsWith('own_')
       ),
-    [parties]
+    [fyScopedParties]
   );
 
   const partySeparationPreview = useMemo(
@@ -420,8 +439,8 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   );
 
   const activePartyDirectory = useMemo(
-    () => (partyFilterMode === 'customers' ? customerPartiesList : parties),
-    [partyFilterMode, customerPartiesList, parties]
+    () => (partyFilterMode === 'customers' ? customerPartiesList : fyScopedParties),
+    [partyFilterMode, customerPartiesList, fyScopedParties]
   );
 
   const filteredParties = useMemo(() => {
@@ -455,20 +474,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   }, [brokersList, debouncedSearch]);
 
   const filteredVehicles = useMemo(() => {
+    const base = activeFy
+      ? vehicles.filter((v) => matchesMasterFinancialYear(v.financialYear, activeFy))
+      : vehicles;
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return vehicles;
-    return vehicles.filter((v) =>
+    if (!q) return base;
+    return base.filter((v) =>
       `${v.truckNo} ${v.ownerName} ${v.vehicleType || ''} ${v.ownerPhone || ''}`.toLowerCase().includes(q)
     );
-  }, [vehicles, debouncedSearch]);
+  }, [vehicles, activeFy, debouncedSearch]);
 
   const filteredDrivers = useMemo(() => {
+    const fyDrv = activeFy
+      ? drivers.filter((d) => matchesMasterFinancialYear(d.financialYear, activeFy))
+      : drivers;
+    const base = filterStrictDrivers(fyDrv, parties);
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return drivers;
-    return drivers.filter((d) =>
+    if (!q) return base;
+    return base.filter((d) =>
       `${d.name} ${d.dlNo} ${d.phone || ''} ${d.panNo || ''} ${d.aadhaarNo || ''}`.toLowerCase().includes(q)
     );
-  }, [drivers, debouncedSearch]);
+  }, [drivers, parties, activeFy, debouncedSearch]);
 
   const resetPartyForm = () => {
     setEditingPartyId(null);
@@ -779,6 +805,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         openingBalance: op,
         currentBalance: op,
         balanceType: pBalType,
+        ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
@@ -837,6 +864,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         openingBalance: op,
         currentBalance: op,
         balanceType: 'Cr',
+        ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
@@ -881,6 +909,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         openingBalance: op,
         currentBalance: op,
         balanceType: 'Cr',
+        ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
@@ -915,6 +944,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         rcExpiry: vRc,
         roadTaxExpiry: vRoadTax,
         pucExpiry: vPuc,
+        ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
@@ -945,6 +975,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         bankName: dBankName.trim(),
         bankAccountNo: dBankAcc.trim(),
         bankIfsc: dBankIfsc.trim().toUpperCase(),
+        ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew

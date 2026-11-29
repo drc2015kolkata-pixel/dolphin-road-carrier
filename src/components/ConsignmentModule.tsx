@@ -106,7 +106,16 @@ import {
   ParsedQrPayload,
   resolveEffectiveEwbValidUpto,
 } from '../lib/ewayBillUtils';
-import { filterBillingCustomerParties } from '../lib/partySeparation';
+import {
+  extractDriverAutoFillDetails,
+  extractPartyAutoFillDetails,
+  filterBillingCustomerParties,
+  filterConsigneeParties,
+  filterConsignorParties,
+  filterStrictBrokers,
+  filterStrictDrivers,
+  filterStrictTruckOwners,
+} from '../lib/partySeparation';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile, openCameraStreamWithFallback, stopMediaStream } from '../lib/cameraHelper';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
@@ -483,25 +492,21 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     () => filterBillingCustomerParties({ parties, drivers, consignments }),
     [parties, drivers, consignments]
   );
+  const consignorParties = useMemo(() => filterConsignorParties(parties), [parties]);
+  const consigneeParties = useMemo(() => filterConsigneeParties(parties), [parties]);
   const brokerMasterParties = useMemo(
     () =>
-      [...parties]
-        .filter((p) => p.partyType === 'Broker')
-        .sort((a, b) => a.name.localeCompare(b.name)),
+      filterStrictBrokers([...parties]).sort((a, b) => a.name.localeCompare(b.name)),
     [parties]
   );
   const ownerAndBrokerParties = useMemo(
     () =>
-      [...parties]
-        .filter((p) => p.partyType === 'TruckOwner' || p.partyType === 'Broker')
-        .sort((a, b) =>
-          a.partyType === b.partyType
-            ? a.name.localeCompare(b.name)
-            : a.partyType === 'TruckOwner'
-              ? -1
-              : 1
-        ),
+      filterStrictTruckOwners([...parties]).sort((a, b) => a.name.localeCompare(b.name)),
     [parties]
+  );
+  const strictDrivers = useMemo(
+    () => filterStrictDrivers(drivers, parties),
+    [drivers, parties]
   );
 
   const resolvedCreditDays = useMemo(() => {
@@ -970,17 +975,24 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   );
 
   const handleSelectConsignorEntity = (found: Party) => {
+    const info = extractPartyAutoFillDetails(found);
     setConsignorName(found.name);
     setSelectedConsignorId(found.id);
-    setConsignorAddress(found.address || '');
-    setConsignorGstin(found.gstin || '');
+    setConsignorAddress(info.address);
+    setConsignorGstin(info.gstin);
+    setConsignorPinCode(info.pinCode);
+    setConsignorCountry(
+      info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
+        ? info.country
+        : 'India'
+    );
     applyRouteSmartAutoFill(billingPartyName || found.name, toCity);
   };
 
   const handleSelectConsignor = (name: string) => {
     setConsignorName(name);
     const clean = name.trim().toLowerCase();
-    const matches = billingCustomerParties.filter((p) => p.name.trim().toLowerCase() === clean);
+    const matches = consignorParties.filter((p) => p.name.trim().toLowerCase() === clean);
     if (matches.length === 1) {
       handleSelectConsignorEntity(matches[0]);
       return;
@@ -990,16 +1002,23 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   };
 
   const handleSelectConsigneeEntity = (found: Party) => {
+    const info = extractPartyAutoFillDetails(found);
     setConsigneeName(found.name);
     setSelectedConsigneeId(found.id);
-    setConsigneeAddress(found.address || '');
-    setConsigneeGstin(found.gstin || '');
+    setConsigneeAddress(info.address);
+    setConsigneeGstin(info.gstin);
+    setConsigneePinCode(info.pinCode);
+    setConsigneeCountry(
+      info.country === 'Bangladesh' || info.country === 'Nepal' || info.country === 'Bhutan'
+        ? info.country
+        : 'India'
+    );
   };
 
   const handleSelectConsignee = (name: string) => {
     setConsigneeName(name);
     const clean = name.trim().toLowerCase();
-    const matches = billingCustomerParties.filter((p) => p.name.trim().toLowerCase() === clean);
+    const matches = consigneeParties.filter((p) => p.name.trim().toLowerCase() === clean);
     if (matches.length === 1) {
       handleSelectConsigneeEntity(matches[0]);
       return;
@@ -1024,13 +1043,14 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     if (lastTrip) {
       if (lastTrip.driverName) {
         const drvNameLower = (lastTrip.driverName || '').trim().toLowerCase();
-        const drvMatch = drivers.find(
+        const drvMatch = strictDrivers.find(
           (d) => d.name.trim().toLowerCase() === drvNameLower
         );
         setDriverName(lastTrip.driverName);
         setDriverDlNo(lastTrip.driverDlNo || drvMatch?.dlNo || '');
         setDriverDlExpiry(lastTrip.driverDlExpiry || drvMatch?.dlExpiry || '');
         setDriverMobile(lastTrip.driverMobile || drvMatch?.phone || '');
+        setDriverAadhaarNo(lastTrip.driverAadhaarNo || drvMatch?.aadhaarNo || '');
         setSelectedDriverId(drvMatch?.id || '');
       }
     }
@@ -1050,29 +1070,32 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       .sort((a, b) => (b.cnDate || '').localeCompare(a.cnDate || ''))[0];
     if (lastTrip && lastTrip.driverName) {
       const drvNameLower = (lastTrip.driverName || '').trim().toLowerCase();
-      const drvMatch = drivers.find(
+      const drvMatch = strictDrivers.find(
         (d) => d.name.trim().toLowerCase() === drvNameLower
       );
       setDriverName(lastTrip.driverName);
       setDriverDlNo(lastTrip.driverDlNo || drvMatch?.dlNo || '');
       setDriverDlExpiry(lastTrip.driverDlExpiry || drvMatch?.dlExpiry || '');
       setDriverMobile(lastTrip.driverMobile || drvMatch?.phone || '');
+      setDriverAadhaarNo(lastTrip.driverAadhaarNo || drvMatch?.aadhaarNo || '');
       setSelectedDriverId(drvMatch?.id || '');
     }
   };
 
   const handleSelectDriverEntity = (found: Driver) => {
-    setDriverName(found.name);
+    const info = extractDriverAutoFillDetails(found);
+    setDriverName(info.name);
     setSelectedDriverId(found.id);
-    setDriverDlNo(found.dlNo || '');
-    setDriverDlExpiry(found.dlExpiry || '');
-    setDriverMobile(found.phone || '');
+    setDriverDlNo(info.dlNo);
+    setDriverDlExpiry(info.dlExpiry);
+    setDriverMobile(info.phone);
+    setDriverAadhaarNo(info.aadhaarNo);
   };
 
   const handleSelectDriver = (name: string) => {
     setDriverName(name);
     const clean = name.trim().toLowerCase();
-    const matches = drivers.filter((d) => d.name.trim().toLowerCase() === clean);
+    const matches = strictDrivers.filter((d) => d.name.trim().toLowerCase() === clean);
     if (matches.length === 1) {
       handleSelectDriverEntity(matches[0]);
       return;
@@ -2636,7 +2659,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               selectedId={selectedConsignorId}
               onChangeText={(val) => handleSelectConsignor(val)}
               onSelectEntity={(p) => handleSelectConsignorEntity(p)}
-              items={billingCustomerParties}
+              items={consignorParties}
               getId={(p) => p.id}
               getValue={(p) => p.name}
               getSearchText={(p) =>
@@ -2645,17 +2668,17 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               renderTitle={(p) => p.name}
               renderBadge={(p) => p.partyType}
               renderDetails={(p) => formatPartyDetailsLine(p)}
-              placeholder="Search Consignor by Name, GSTIN, City or Phone..."
+              placeholder="Search Consignor Customer by Name, GSTIN, City or Phone..."
               required
               quickPreview={(() => {
                 const clean = consignorName.trim().toLowerCase();
                 if (!clean) return null;
-                const matches = billingCustomerParties.filter(
+                const matches = consignorParties.filter(
                   (p) => p.name.trim().toLowerCase() === clean
                 );
                 const resolved =
                   (selectedConsignorId
-                    ? billingCustomerParties.find((p) => p.id === selectedConsignorId)
+                    ? consignorParties.find((p) => p.id === selectedConsignorId)
                     : undefined) ||
                   (matches.length === 1 ? matches[0] : matches[0]);
                 return (
@@ -2704,7 +2727,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               selectedId={selectedConsigneeId}
               onChangeText={(val) => handleSelectConsignee(val)}
               onSelectEntity={(p) => handleSelectConsigneeEntity(p)}
-              items={billingCustomerParties}
+              items={consigneeParties}
               getId={(p) => p.id}
               getValue={(p) => p.name}
               getSearchText={(p) =>
@@ -2713,17 +2736,17 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               renderTitle={(p) => p.name}
               renderBadge={(p) => p.partyType}
               renderDetails={(p) => formatPartyDetailsLine(p)}
-              placeholder="Search Consignee by Name, GSTIN, City or Phone..."
+              placeholder="Search Consignee Customer by Name, GSTIN, City or Phone..."
               required
               quickPreview={(() => {
                 const clean = consigneeName.trim().toLowerCase();
                 if (!clean) return null;
-                const matches = billingCustomerParties.filter(
+                const matches = consigneeParties.filter(
                   (p) => p.name.trim().toLowerCase() === clean
                 );
                 const resolved =
                   (selectedConsigneeId
-                    ? billingCustomerParties.find((p) => p.id === selectedConsigneeId)
+                    ? consigneeParties.find((p) => p.id === selectedConsigneeId)
                     : undefined) ||
                   (matches.length === 1 ? matches[0] : matches[0]);
                 return (
@@ -3046,7 +3069,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                       selectedId={selectedDriverId}
                       onChangeText={(val) => handleSelectDriver(val)}
                       onSelectEntity={(d) => handleSelectDriverEntity(d)}
-                      items={drivers}
+                      items={strictDrivers}
                       getId={(d) => d.id}
                       getValue={(d) => d.name}
                       getSearchText={(d) => `${d.name} ${d.dlNo || ''} ${d.phone || ''}`}
@@ -3056,10 +3079,10 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                       quickPreview={(() => {
                         const clean = driverName.trim().toLowerCase();
                         if (!clean) return null;
-                        const matches = drivers.filter((d) => d.name.trim().toLowerCase() === clean);
+                        const matches = strictDrivers.filter((d) => d.name.trim().toLowerCase() === clean);
                         const resolved =
                           (selectedDriverId
-                            ? drivers.find((d) => d.id === selectedDriverId)
+                            ? strictDrivers.find((d) => d.id === selectedDriverId)
                             : undefined) ||
                           (matches.length === 1 ? matches[0] : matches[0]);
                         return (

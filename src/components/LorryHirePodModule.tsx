@@ -103,6 +103,12 @@ import { validateSafeUploadFile } from '../lib/gstinValidator';
 import { PinCountryInputs, useAutoPinLookup } from './CityPinCountryAutoFill';
 import { SupportedCountry } from '../lib/postalPinLookup';
 import {
+  extractDriverAutoFillDetails,
+  filterStrictBrokers,
+  filterStrictDrivers,
+  filterStrictTruckOwners,
+} from '../lib/partySeparation';
+import {
   applyScanner300DpiAutoCropAndFilter,
   connectUsbScannerFolder,
   isFileSystemDirectorySupported,
@@ -247,14 +253,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     return Array.from(new Set([...base, ...partyBanks]));
   }, [effectiveCompany.bankName, effectiveCompany.bankBranch, parties]);
 
-  const brokerParties = useMemo(
-    () => parties.filter((p) => p.partyType === 'Broker'),
-    [parties]
-  );
+  const brokerParties = useMemo(() => filterStrictBrokers(parties), [parties]);
 
-  const ownerParties = useMemo(
-    () => parties.filter((p) => p.partyType === 'TruckOwner'),
-    [parties]
+  const ownerParties = useMemo(() => filterStrictTruckOwners(parties), [parties]);
+
+  const strictDrivers = useMemo(
+    () => filterStrictDrivers(drivers, parties),
+    [drivers, parties]
   );
 
   // Edit / Form state
@@ -1995,23 +2000,35 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   selectedId={selectedDriverId}
                   onChangeText={(txt) => {
                     setDriverName(txt);
-                    setSelectedDriverId('');
+                    const clean = txt.trim().toLowerCase();
+                    const matches = strictDrivers.filter((d) => d.name.trim().toLowerCase() === clean);
+                    if (matches.length === 1) {
+                      const info = extractDriverAutoFillDetails(matches[0]);
+                      setSelectedDriverId(matches[0].id);
+                      setDriverMobile(info.phone);
+                      setDriverDlNo(info.dlNo);
+                      setDriverDlExpiry(info.dlExpiry);
+                      setDriverAadhaarNo(info.aadhaarNo);
+                    } else {
+                      setSelectedDriverId('');
+                    }
                   }}
                   onSelectEntity={(d) => {
-                    setDriverName(d.name);
+                    const info = extractDriverAutoFillDetails(d);
+                    setDriverName(info.name);
                     setSelectedDriverId(d.id);
-                    setDriverMobile(d.phone || '');
-                    setDriverDlNo(d.dlNo || '');
-                    setDriverDlExpiry(d.dlExpiry || '');
-                    setDriverAadhaarNo(d.aadhaarNo || '');
+                    setDriverMobile(info.phone);
+                    setDriverDlNo(info.dlNo);
+                    setDriverDlExpiry(info.dlExpiry);
+                    setDriverAadhaarNo(info.aadhaarNo);
                   }}
-                  items={drivers}
+                  items={strictDrivers}
                   getId={(d) => d.id}
                   getValue={(d) => d.name}
                   getSearchText={(d) => `${d.name} ${d.dlNo || ''} ${d.phone || ''}`}
                   renderTitle={(d) => d.name}
                   renderDetails={(d) => formatDriverDetailsLine(d)}
-                  placeholder="Select Driver..."
+                  placeholder="Select Driver (Human Drivers Only)..."
                 />
               </div>
               <div>

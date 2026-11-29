@@ -114,6 +114,8 @@ import {
   extractTrailingSerialNumber,
   formatDateDDMMYYYY,
   formatINR,
+  getAvailableFinancialYears,
+  getDynamicFinancialYear,
   matchesSelectedFinancialYear,
   normalizeFyLabel,
   PRECREATED_FYS,
@@ -394,13 +396,20 @@ export default function App() {
   );
   // Master Admin branch filter ('ALL' or specific branch code)
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
-  // Active Financial Year (Pre-created FY 2025-26 & FY 2026-27 + future years)
+  // Active Financial Year (Auto-switches every April 1st: 25-26, 26-27, 27-28...)
   const [selectedFy, setSelectedFy] = useState<string>(() => {
+    const autoCurrentFy = getDynamicFinancialYear();
     try {
       const saved = localStorage.getItem('drc_selected_fy_v1');
-      return saved ? normalizeFyLabel(saved) : 'FY 2026-27';
+      const lastAutoFy = localStorage.getItem('drc_last_auto_fy_v1');
+      if (!lastAutoFy || lastAutoFy !== autoCurrentFy) {
+        localStorage.setItem('drc_last_auto_fy_v1', autoCurrentFy);
+        localStorage.setItem('drc_selected_fy_v1', autoCurrentFy);
+        return autoCurrentFy;
+      }
+      return saved ? normalizeFyLabel(saved) : autoCurrentFy;
     } catch {
-      return 'FY 2026-27';
+      return autoCurrentFy;
     }
   });
 
@@ -1005,13 +1014,32 @@ export default function App() {
     setShyamImgFailed(false);
   }, [companySettings.khatuShyamPhotoDataUrl]);
 
+  // Automatic April 1st Indian Financial Year rollover watcher (25-26 -> 26-27 -> 27-28...)
+  useEffect(() => {
+    const checkApril1Rollover = () => {
+      const currentAutoFy = getDynamicFinancialYear();
+      try {
+        const lastAutoFy = localStorage.getItem('drc_last_auto_fy_v1');
+        if (lastAutoFy !== currentAutoFy) {
+          localStorage.setItem('drc_last_auto_fy_v1', currentAutoFy);
+          localStorage.setItem('drc_selected_fy_v1', currentAutoFy);
+          setSelectedFy(currentAutoFy);
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    };
+    checkApril1Rollover();
+    const timer = window.setInterval(checkApril1Rollover, 30 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   const fyChoices = useMemo(() => {
-    const set = new Set<string>([
+    return getAvailableFinancialYears([
       ...PRECREATED_FYS,
-      ...(companySettings.availableFys || []).map(normalizeFyLabel),
+      ...(companySettings.availableFys || []),
       activeFy,
     ]);
-    return Array.from(set).sort();
   }, [companySettings.availableFys, activeFy]);
 
   const handleSelectFy = useCallback((nextFy: string) => {
