@@ -79,11 +79,29 @@ export interface StaffAccount {
   updatedAt?: unknown;
 }
 
+export interface MultiRoleEntityRow {
+  id?: string;
+  name: string;
+  pan?: string;
+  dlNo?: string;
+  dlExpiry?: string;
+  mobile?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  tdsRatePct?: number;
+  aadhaarNo?: string;
+  deedNo?: string;
+  deedDate?: string;
+}
+
 export interface Party {
   id: string;
   name: string;
   partyCode?: string;
   partyType: 'Customer' | 'Consignor' | 'Consignee' | 'TruckOwner' | 'Broker' | 'Vendor';
+  roleMode?: 'S' | 'M';
+  tdsRatePct?: number;
   address?: string;
   city?: string;
   pinCode?: string;
@@ -108,6 +126,7 @@ export interface Party {
   deedNo?: string;
   deedDate?: string;
   additionalOwners?: OwnerPartnerRow[];
+  additionalBrokers?: MultiRoleEntityRow[];
   openingBalance: number;
   currentBalance: number;
   balanceType: 'Dr' | 'Cr';
@@ -123,6 +142,11 @@ export interface OwnerPartnerRow {
   deedDate?: string;
   pan?: string;
   phone?: string;
+  aadhaarNo?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  tdsRatePct?: number;
 }
 
 export interface Vehicle {
@@ -154,6 +178,9 @@ export interface Driver {
   name: string;
   dlNo: string;
   dlExpiry: string;
+  roleMode?: 'S' | 'M';
+  tdsRatePct?: number;
+  additionalDrivers?: MultiRoleEntityRow[];
   phone?: string;
   address?: string;
   pinCode?: string;
@@ -221,6 +248,11 @@ export interface MultiDriverRow {
   dlNo?: string;
   dlExpiry?: string;
   aadhaarNo?: string;
+  pan?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
+  tdsRatePct?: number;
 }
 
 export interface KantaSlipRow {
@@ -359,8 +391,16 @@ export interface ConsignmentNote {
   engineNo?: string;
   chassisNo?: string;
   ownerName?: string;
+  ownerMode?: 'S' | 'M';
+  additionalOwners?: MultiRoleEntityRow[];
+  ownerTdsPct?: number;
   brokerName?: string;
+  brokerMode?: 'S' | 'M';
+  additionalBrokers?: MultiRoleEntityRow[];
+  brokerTdsPct?: number;
   driverName?: string;
+  driverMode?: 'S' | 'M';
+  driverTdsPct?: number;
   driverDlNo?: string;
   driverDlExpiry?: string;
   driverMobile?: string;
@@ -571,7 +611,13 @@ export interface LorryHire {
   division?: 'FTL' | 'LOGISTICS' | 'PTL' | 'COURIER' | string;
   truckNo: string;
   ownerName?: string;
+  ownerMode?: 'S' | 'M';
+  additionalOwners?: MultiRoleEntityRow[];
+  ownerTdsPct?: number;
   brokerName?: string;
+  brokerMode?: 'S' | 'M';
+  additionalBrokers?: MultiRoleEntityRow[];
+  brokerTdsPct?: number;
   fromCity?: string;
   fromPinCode?: string;
   fromCountry?: string;
@@ -588,6 +634,8 @@ export interface LorryHire {
   extraVehicles?: string[];
   multiVehicleRows?: MultiVehicleDetailRow[];
   driverName?: string;
+  driverMode?: 'S' | 'M';
+  driverTdsPct?: number;
   driverMobile?: string;
   driverDlNo?: string;
   driverDlExpiry?: string;

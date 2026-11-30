@@ -53,6 +53,7 @@ import {
   LorryHire,
   MultiDriverRow,
   MultiGoodsItem,
+  MultiRoleEntityRow,
   MultiVehicleDetailRow,
   MultiWeightRow,
   Party,
@@ -150,6 +151,24 @@ import {
   MultiVehicleRepeater,
 } from './MultiFieldToggles';
 import { recallCnWithIdbFallback } from '../lib/foxproRecall';
+import {
+  dedupeAndSortConsignments,
+  dedupeAndSortInvoices,
+  dedupeAndSortLorryHires,
+} from '../lib/dedupeAndSort';
+import {
+  BiltyDraftTabSnapshot,
+  BiltyUnsavedTab,
+  loadIsolatedBiltyDraftTabs,
+  MAX_UNSAVED_CN_TABS,
+  saveIsolatedBiltyDraftTabs,
+} from '../lib/foxproRelationalEngine';
+import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
+import {
+  FoxProBiltyTabsBar,
+  FoxProF2BiltySearchModal,
+  FoxProMultiRowGridModal,
+} from './FoxProBiltyTabsAndF2Modal';
 
 interface AllInOneEntrySheetProps {
   divisionMode: BusinessMode;
@@ -495,12 +514,18 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [vehicleColor, setVehicleColor] = useState('');
   const [driverName, setDriverName] = useState('');
   const [selectedDriverId, setSelectedDriverId] = useState('');
+  const [driverMode, setDriverMode] = useState<'S' | 'M'>('S');
+  const [driverTdsPct, setDriverTdsPct] = useState(0);
   const [driverDlNo, setDriverDlNo] = useState('');
   const [driverDlExpiry, setDriverDlExpiry] = useState('');
   const [driverMobile, setDriverMobile] = useState('');
   const [driverAadhaarNo, setDriverAadhaarNo] = useState('');
   const [hasMultiDriver, setHasMultiDriver] = useState(false);
   const [extraDrivers, setExtraDrivers] = useState<MultiDriverRow[]>([]);
+  const [draftTabs, setDraftTabs] = useState<BiltyUnsavedTab[]>([]);
+  const [activeDraftTabId, setActiveDraftTabId] = useState<string | null>(null);
+  const [f2SearchOpen, setF2SearchOpen] = useState(false);
+  const [multiRowGridOpen, setMultiRowGridOpen] = useState(false);
 
   // Packages & Goods + Multi Package/Goods [Y/N]
   const [packages, setPackages] = useState('1');
@@ -563,8 +588,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   // BAND 1: LORRY HIRE + BROKER + 2-DAY FREE DETENTION + MULTI ADV [Y/N] (4-50 rows)
   const [brokerName, setBrokerName] = useState('');
   const [selectedBrokerId, setSelectedBrokerId] = useState('');
+  const [brokerMode, setBrokerMode] = useState<'S' | 'M'>('S');
+  const [additionalBrokers, setAdditionalBrokers] = useState<MultiRoleEntityRow[]>([]);
+  const [brokerTdsPct, setBrokerTdsPct] = useState(0);
   const [ownerName, setOwnerName] = useState('');
   const [selectedOwnerId, setSelectedOwnerId] = useState('');
+  const [ownerMode, setOwnerMode] = useState<'S' | 'M'>('S');
+  const [additionalOwners, setAdditionalOwners] = useState<MultiRoleEntityRow[]>([]);
+  const [ownerTdsPct, setOwnerTdsPct] = useState(0);
   const [hireWeightMt, setHireWeightMt] = useState('15');
   const [hireRateMode, setHireRateMode] = useState<string>('Fixed');
   const [hireRatePerUnit, setHireRatePerUnit] = useState('0');
@@ -1178,6 +1209,8 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setHasMultiVehicle(false);
     setDriverName('');
     setSelectedDriverId('');
+    setDriverMode('S');
+    setDriverTdsPct(0);
     setDriverDlNo('');
     setDriverDlExpiry('');
     setDriverMobile('');
@@ -1235,8 +1268,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     setScannedLrDataUrl('');
     setBrokerName('');
     setSelectedBrokerId('');
+    setBrokerMode('S');
+    setAdditionalBrokers([]);
+    setBrokerTdsPct(0);
     setOwnerName('');
     setSelectedOwnerId('');
+    setOwnerMode('S');
+    setAdditionalOwners([]);
+    setOwnerTdsPct(0);
     setHireAmount('0');
     setHireRatePerUnit('0');
     setDetentionFromDate('');
@@ -1347,14 +1386,22 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       toPinCode: toPinCode.trim(),
       toCountry,
       ownerName: ownerName.trim(),
+      ownerMode,
+      additionalOwners: ownerMode === 'M' ? additionalOwners.filter((o) => o.name.trim()).slice(0, 20) : [],
+      ownerTdsPct: Number(ownerTdsPct) || 0,
       brokerName: brokerName.trim(),
+      brokerMode,
+      additionalBrokers: brokerMode === 'M' ? additionalBrokers.filter((b) => b.name.trim()).slice(0, 20) : [],
+      brokerTdsPct: Number(brokerTdsPct) || 0,
       driverName: hasVehicleNo ? driverName.trim() : '',
+      driverMode: hasVehicleNo && (hasMultiDriver || driverMode === 'M') ? 'M' : 'S',
+      driverTdsPct: Number(driverTdsPct) || 0,
       driverDlNo: hasVehicleNo ? driverDlNo.trim() : '',
       driverDlExpiry: hasVehicleNo ? driverDlExpiry : '',
       driverMobile: hasVehicleNo ? driverMobile.trim() : '',
       driverAadhaarNo: hasVehicleNo ? driverAadhaarNo.trim() : '',
-      hasMultiDriver: hasVehicleNo ? hasMultiDriver : false,
-      extraDrivers: (hasVehicleNo && hasMultiDriver ? extraDrivers : [])
+      hasMultiDriver: hasVehicleNo ? hasMultiDriver || driverMode === 'M' : false,
+      extraDrivers: (hasVehicleNo && (hasMultiDriver || driverMode === 'M') ? extraDrivers : [])
         .filter((d) => d.name.trim() || d.mobile?.trim() || d.dlNo?.trim())
         .slice(0, 30),
       hasMultiKanta,
@@ -1450,8 +1497,16 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     toPinCode,
     toCountry,
     ownerName,
+    ownerMode,
+    additionalOwners,
+    ownerTdsPct,
     brokerName,
+    brokerMode,
+    additionalBrokers,
+    brokerTdsPct,
     driverName,
+    driverMode,
+    driverTdsPct,
     driverDlNo,
     driverDlExpiry,
     driverMobile,
@@ -1667,14 +1722,22 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
               .filter((r) => r.truckNo.trim() || (r.hireAmount || 0) > 0)
               .slice(0, 50),
             ownerName: ownerName.trim(),
+            ownerMode,
+            additionalOwners: ownerMode === 'M' ? additionalOwners.filter((o) => o.name.trim()).slice(0, 20) : [],
+            ownerTdsPct: Number(ownerTdsPct) || 0,
             brokerName: brokerName.trim(),
+            brokerMode,
+            additionalBrokers: brokerMode === 'M' ? additionalBrokers.filter((b) => b.name.trim()).slice(0, 20) : [],
+            brokerTdsPct: Number(brokerTdsPct) || 0,
             driverName: hasVehicleNo ? driverName.trim() : '',
+            driverMode: hasVehicleNo && (hasMultiDriver || driverMode === 'M') ? 'M' : 'S',
+            driverTdsPct: Number(driverTdsPct) || 0,
             driverMobile: hasVehicleNo ? driverMobile.trim() : '',
             driverDlNo: hasVehicleNo ? driverDlNo.trim() : '',
             driverDlExpiry: hasVehicleNo ? driverDlExpiry : '',
             driverAadhaarNo: hasVehicleNo ? driverAadhaarNo.trim() : '',
-            hasMultiDriver: hasVehicleNo ? hasMultiDriver : false,
-            extraDrivers: (hasVehicleNo && hasMultiDriver ? extraDrivers : [])
+            hasMultiDriver: hasVehicleNo ? hasMultiDriver || driverMode === 'M' : false,
+            extraDrivers: (hasVehicleNo && (hasMultiDriver || driverMode === 'M') ? extraDrivers : [])
               .filter((d) => d.name.trim() || d.mobile?.trim() || d.dlNo?.trim())
               .slice(0, 30),
             fromCity: fromCity.trim(),
@@ -1846,6 +1909,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         });
 
         await deleteIdbObject('drc_draft_lr_allinone_v1');
+        if (activeDraftTabId) {
+          setDraftTabs((prev) => {
+            const next = prev.filter((t) => t.tabId !== activeDraftTabId);
+            void saveIsolatedBiltyDraftTabs(next);
+            return next;
+          });
+          setActiveDraftTabId(null);
+        }
         playVerifiedBeep();
 
         if (afterAction === 'pdf') {
@@ -1927,7 +1998,13 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       payInstallments,
       divisionMode,
       ownerName,
+      ownerMode,
+      additionalOwners,
+      ownerTdsPct,
       brokerName,
+      brokerMode,
+      additionalBrokers,
+      brokerTdsPct,
       hireWeightMt,
       hireRatePerUnit,
       hireRateMode,
@@ -1935,6 +2012,8 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       extraVehicles,
       multiVehicleRows,
       driverName,
+      driverMode,
+      driverTdsPct,
       driverMobile,
       driverDlNo,
       driverDlExpiry,
@@ -2004,17 +2083,280 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       onPreviewPdf,
       resetFormToBlank,
       onExitToDashboard,
+      activeDraftTabId,
     ]
   );
 
-  // Connect slim header "Save" button via custom event
+  // Connect FoxPro global keyboard shortcuts (Save F8/Ctrl+S, Print F9/Ctrl+Home, New F7/Ctrl+N, F2 Search, Esc)
   useEffect(() => {
-    const handler = () => {
+    const onSave = () => {
       void handleSaveCompleteSheet('stay');
     };
-    window.addEventListener('drc:form-save', handler);
-    return () => window.removeEventListener('drc:form-save', handler);
-  }, [handleSaveCompleteSheet]);
+    const onNew = () => {
+      resetFormToBlank();
+      setStatusToast('Cleared sheet for a fresh CN/Bilty entry.');
+    };
+    const onPrint = () => {
+      if (isFtl) {
+        void generateLR3CopyPDF(buildCurrentCnSnapshot(), company, 'l').then((pdf) =>
+          onPreviewPdf(pdf, 'LR Copy')
+        );
+      }
+    };
+    const onF2 = () => setF2SearchOpen((prev) => !prev);
+    const onEsc = () => {
+      if (f2SearchOpen) setF2SearchOpen(false);
+      else if (multiRowGridOpen) setMultiRowGridOpen(false);
+      else if (viewModalRow) setViewModalRow(null);
+      else if (scanStudioOpen) setScanStudioOpen(false);
+    };
+    window.addEventListener('drc:form-save', onSave);
+    window.addEventListener('drc:form-new', onNew);
+    window.addEventListener('drc:form-print', onPrint);
+    window.addEventListener('drc:f2-search', onF2);
+    window.addEventListener('drc:esc', onEsc);
+    return () => {
+      window.removeEventListener('drc:form-save', onSave);
+      window.removeEventListener('drc:form-new', onNew);
+      window.removeEventListener('drc:form-print', onPrint);
+      window.removeEventListener('drc:f2-search', onF2);
+      window.removeEventListener('drc:esc', onEsc);
+    };
+  }, [
+    handleSaveCompleteSheet,
+    resetFormToBlank,
+    isFtl,
+    buildCurrentCnSnapshot,
+    company,
+    onPreviewPdf,
+    f2SearchOpen,
+    multiRowGridOpen,
+    viewModalRow,
+    scanStudioOpen,
+  ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadIsolatedBiltyDraftTabs().then((loaded) => {
+      if (!cancelled && loaded.length > 0) setDraftTabs(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const buildDraftTabSnapshot = (): Partial<BiltyDraftTabSnapshot> => ({
+    cnNo: docNo,
+    cnDate: docDate,
+    billingPartyName,
+    consignorName,
+    consignorAddress,
+    consignorGstin,
+    consigneeName,
+    consigneeAddress,
+    consigneeGstin,
+    truckNo,
+    ownerName,
+    brokerName,
+    driverName,
+    driverMobile,
+    driverDlNo,
+    driverDlExpiry,
+    fromCity,
+    toCity,
+    packages,
+    particulars,
+    nettWeight,
+    grossWeight,
+    chargedWeight,
+    rateMode,
+    ratePerUnit,
+    totalFreight: String(computedCnFreight),
+    taxInvNo,
+    taxInvDate,
+    valueOfGoods,
+    ewayBillNo,
+    ewayBillDate,
+    ewayBillValidUpto,
+    remarks: cnRemarks,
+  });
+
+  const applyDraftTabSnapshot = (snap: Partial<BiltyDraftTabSnapshot>, preserveCurrentSerial = false) => {
+    setEditingCnId(null);
+    if (!preserveCurrentSerial && snap.cnNo) {
+      docNoDirtyRef.current = true;
+      setDocNo(snap.cnNo);
+    }
+    if (snap.cnDate) setDocDate(snap.cnDate);
+    setBillingPartyName(snap.billingPartyName || '');
+    setConsignorName(snap.consignorName || '');
+    setConsignorAddress(snap.consignorAddress || '');
+    setConsignorGstin(snap.consignorGstin || '');
+    setConsigneeName(snap.consigneeName || '');
+    setConsigneeAddress(snap.consigneeAddress || '');
+    setConsigneeGstin(snap.consigneeGstin || '');
+    setTruckNo(snap.truckNo || '');
+    setOwnerName(snap.ownerName || '');
+    setBrokerName(snap.brokerName || '');
+    setDriverName(snap.driverName || '');
+    setDriverMobile(snap.driverMobile || '');
+    setDriverDlNo(snap.driverDlNo || '');
+    setDriverDlExpiry(snap.driverDlExpiry || '');
+    if (snap.fromCity) setFromCity(snap.fromCity);
+    setToCity(snap.toCity || '');
+    setPackages(snap.packages || '1');
+    setParticulars(snap.particulars || '');
+    setNettWeight(snap.nettWeight || '0');
+    setGrossWeight(snap.grossWeight || '0');
+    setChargedWeight(snap.chargedWeight || '0');
+    if (snap.rateMode) setRateMode(snap.rateMode);
+    setRatePerUnit(snap.ratePerUnit || '0');
+    if (snap.totalFreight && Number(snap.totalFreight) > 0) setManualFreightOverride(snap.totalFreight);
+    setTaxInvNo(snap.taxInvNo || '');
+    setTaxInvDate(snap.taxInvDate || '');
+    setValueOfGoods(snap.valueOfGoods || '0');
+    setEwayBillNo(snap.ewayBillNo || '');
+    setEwayBillDate(snap.ewayBillDate || '');
+    setEwayBillValidUpto(snap.ewayBillValidUpto || '');
+    setCnRemarks(snap.remarks || '');
+  };
+
+  const syncActiveTabList = (list: BiltyUnsavedTab[]): BiltyUnsavedTab[] => {
+    if (!activeDraftTabId) return list;
+    const snap = buildDraftTabSnapshot();
+    return list.map((t) =>
+      t.tabId === activeDraftTabId
+        ? {
+            ...t,
+            cnNoPreview: docNo || t.cnNoPreview,
+            partyPreview: billingPartyName || consignorName || '',
+            truckPreview: truckNo || '',
+            updatedAt: Date.now(),
+            snapshot: snap,
+          }
+        : t
+    );
+  };
+
+  const handleSelectDraftTab = (tabId: string) => {
+    const synced = syncActiveTabList(draftTabs);
+    const target = synced.find((t) => t.tabId === tabId);
+    setDraftTabs(synced);
+    void saveIsolatedBiltyDraftTabs(synced);
+    if (target) {
+      setActiveDraftTabId(target.tabId);
+      applyDraftTabSnapshot(target.snapshot, false);
+    }
+  };
+
+  const handleNewDraftTab = () => {
+    if (draftTabs.length >= MAX_UNSAVED_CN_TABS) return;
+    const synced = syncActiveTabList(draftTabs);
+    const newId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newTab: BiltyUnsavedTab = {
+      tabId: newId,
+      tabLabel: `Draft #${synced.length + 1}`,
+      cnNoPreview: nextSuggestedDocNo,
+      partyPreview: '',
+      truckPreview: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      snapshot: {
+        ...buildDraftTabSnapshot(),
+        cnNo: nextSuggestedDocNo,
+        cnDate: todayISO(),
+        billingPartyName: '',
+        consignorName: '',
+        consigneeName: '',
+        truckNo: '',
+        ownerName: '',
+        brokerName: '',
+        driverName: '',
+        toCity: '',
+        remarks: '',
+      },
+    };
+    const next = [...synced, newTab];
+    setDraftTabs(next);
+    setActiveDraftTabId(newId);
+    void saveIsolatedBiltyDraftTabs(next);
+    resetFormToBlank();
+  };
+
+  const handleCloseDraftTab = (tabId: string) => {
+    const next = draftTabs.filter((t) => t.tabId !== tabId);
+    setDraftTabs(next);
+    void saveIsolatedBiltyDraftTabs(next);
+    if (activeDraftTabId === tabId) {
+      setActiveDraftTabId(null);
+    }
+  };
+
+  const handleCopyCnFromF2 = (cn: ConsignmentNote, asNewTab: boolean) => {
+    const snap: Partial<BiltyDraftTabSnapshot> = {
+      cnNo: nextSuggestedDocNo,
+      cnDate: todayISO(),
+      billingPartyName: cn.billingPartyName || cn.consignorName || '',
+      consignorName: cn.consignorName || '',
+      consignorAddress: cn.consignorAddress || '',
+      consignorGstin: cn.consignorGstin || '',
+      consigneeName: cn.consigneeName || '',
+      consigneeAddress: cn.consigneeAddress || '',
+      consigneeGstin: cn.consigneeGstin || '',
+      truckNo: cn.truckNo || '',
+      ownerName: cn.ownerName || '',
+      brokerName: cn.brokerName || '',
+      driverName: cn.driverName || '',
+      driverMobile: cn.driverMobile || '',
+      driverDlNo: cn.driverDlNo || '',
+      driverDlExpiry: cn.driverDlExpiry || '',
+      fromCity: cn.fromCity || 'KOLKATA',
+      toCity: cn.toCity || '',
+      packages: cn.packages || '1',
+      particulars: cn.particulars || '',
+      nettWeight: String(cn.nettWeight || 0),
+      grossWeight: String(cn.grossWeight || 0),
+      chargedWeight: String(cn.chargedWeight || cn.nettWeight || 0),
+      rateMode: cn.rateMode || 'Fixed',
+      ratePerUnit: String(cn.ratePerUnit || 0),
+      totalFreight: String(cn.totalFreight || 0),
+      taxInvNo: cn.taxInvNo || '',
+      taxInvDate: cn.taxInvDate || '',
+      valueOfGoods: String(cn.valueOfGoods || 0),
+      ewayBillNo: cn.ewayBillNo || '',
+      ewayBillDate: cn.ewayBillDate || '',
+      ewayBillValidUpto: cn.ewayBillValidUpto || '',
+      remarks: cn.remarks || '',
+    };
+    if (asNewTab && draftTabs.length < MAX_UNSAVED_CN_TABS) {
+      const synced = syncActiveTabList(draftTabs);
+      const newId = `tab_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const next = [
+        ...synced,
+        {
+          tabId: newId,
+          tabLabel: `Copy ${cn.cnNo}`,
+          cnNoPreview: nextSuggestedDocNo,
+          partyPreview: snap.billingPartyName || snap.consignorName || '',
+          truckPreview: snap.truckNo || '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          snapshot: snap,
+        },
+      ];
+      setDraftTabs(next);
+      setActiveDraftTabId(newId);
+      void saveIsolatedBiltyDraftTabs(next);
+    }
+    applyDraftTabSnapshot(snap, !asNewTab);
+    setStatusToast(`F2 Copied fields from CN ${cn.cnNo} into new entry (temp draft memory).`);
+  };
+
+  useEffect(() => {
+    const onNewTab = () => handleNewDraftTab();
+    window.addEventListener('drc:bilty-new-tab', onNewTab);
+    return () => window.removeEventListener('drc:bilty-new-tab', onNewTab);
+  });
 
   const buildCurrentDocketMock = (): LogisticsDocket => ({
     id: editingDocketId || 'preview_dkt',
@@ -2117,8 +2459,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
 
   // Correlated Live "View Entry Sheet / Register" Rows
   const registerRows = useMemo<UnifiedRegisterRow[]>(() => {
+    const uniqueHires = dedupeAndSortLorryHires(lorryHires, 'asc');
     const hireByCn = new Map<string, LorryHire>();
-    for (const lh of lorryHires) {
+    for (const lh of uniqueHires) {
       const k = normalizePartyMatchKey(lh.cnNo);
       if (k) hireByCn.set(k, lh);
     }
@@ -2130,9 +2473,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     }
 
     if (isFtl) {
+      const uniqueInvoices = dedupeAndSortInvoices(invoices, 'asc');
+      const uniqueConsignments = dedupeAndSortConsignments(consignments, 'asc');
       const invByCn = new Map<string, Invoice>();
       const invById = new Map<string, Invoice>();
-      for (const inv of invoices) {
+      for (const inv of uniqueInvoices) {
         invById.set(inv.id, inv);
         for (const r of inv.consignmentRows || []) {
           const k = normalizePartyMatchKey(r.cnNo);
@@ -2140,8 +2485,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         }
       }
 
-      return [...consignments]
-        .sort((a, b) => (b.cnDate || '').localeCompare(a.cnDate || ''))
+      return uniqueConsignments
         .map((cn) => {
           const k = normalizePartyMatchKey(cn.cnNo);
           const lh = hireByCn.get(k);
@@ -2311,7 +2655,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           ? cn.multiVehicleRows
           : (cn.extraVehicles || []).map((t) => ({ truckNo: t, transshipmentPoint: '', hireAmount: 0 }))
       );
+      setOwnerName(cn.ownerName || '');
+      setOwnerMode(cn.ownerMode || ((cn.additionalOwners?.length || 0) > 0 ? 'M' : 'S'));
+      setAdditionalOwners(cn.additionalOwners || []);
+      setOwnerTdsPct(Number(cn.ownerTdsPct || 0));
+      setBrokerName(cn.brokerName || '');
+      setBrokerMode(cn.brokerMode || ((cn.additionalBrokers?.length || 0) > 0 ? 'M' : 'S'));
+      setAdditionalBrokers(cn.additionalBrokers || []);
+      setBrokerTdsPct(Number(cn.brokerTdsPct || 0));
       setDriverName(cn.driverName || '');
+      setDriverMode(cn.driverMode || (cn.hasMultiDriver || (cn.extraDrivers?.length || 0) > 0 ? 'M' : 'S'));
+      setDriverTdsPct(Number(cn.driverTdsPct || 0));
       setDriverDlNo(cn.driverDlNo || '');
       setDriverDlExpiry(cn.driverDlExpiry || '');
       setDriverMobile(cn.driverMobile || '');
@@ -2410,7 +2764,13 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setEditingHireId(lh.id);
       setIncludeHireSection(true);
       setBrokerName(lh.brokerName || '');
+      if (lh.brokerMode) setBrokerMode(lh.brokerMode);
+      if (lh.additionalBrokers?.length) setAdditionalBrokers(lh.additionalBrokers);
+      if (lh.brokerTdsPct !== undefined) setBrokerTdsPct(Number(lh.brokerTdsPct || 0));
       setOwnerName(lh.ownerName || '');
+      if (lh.ownerMode) setOwnerMode(lh.ownerMode);
+      if (lh.additionalOwners?.length) setAdditionalOwners(lh.additionalOwners);
+      if (lh.ownerTdsPct !== undefined) setOwnerTdsPct(Number(lh.ownerTdsPct || 0));
       setHireWeightMt(String(lh.weightMt || 0));
       setHireRateMode(lh.rateMode || 'Fixed');
       setHireRatePerUnit(String(lh.ratePerUnit || 0));
@@ -2730,6 +3090,53 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           </button>
         </div>
       )}
+
+      {/* FoxPro 100 Unsaved CN Tabs Bar + F2 Pop-Up Search + Multi-Row Grid */}
+      <FoxProBiltyTabsBar
+        tabs={draftTabs}
+        activeTabId={activeDraftTabId}
+        onSelectTab={handleSelectDraftTab}
+        onNewTab={handleNewDraftTab}
+        onCloseTab={handleCloseDraftTab}
+        onOpenF2Popup={() => setF2SearchOpen(true)}
+        onToggleMultiRowGrid={() => setMultiRowGridOpen((v) => !v)}
+        multiRowGridOpen={multiRowGridOpen}
+      />
+
+      <FoxProMultiRowGridModal
+        open={multiRowGridOpen}
+        onClose={() => setMultiRowGridOpen(false)}
+        consignments={consignments}
+        onLoadCnToForm={(cn) => {
+          const matchedRow = registerRows.find((r) => r.cnRecord?.id === cn.id || r.docNo === cn.cnNo);
+          if (matchedRow) loadRowForEdit(matchedRow);
+          else loadRowForEdit({
+            id: cn.id,
+            docNo: cn.cnNo,
+            docDate: cn.cnDate,
+            branch: cn.billedAtBranch || cn.branchCode || 'Kolkata',
+            consignorName: cn.consignorName,
+            consigneeName: cn.consigneeName,
+            billingPartyName: cn.billingPartyName || cn.consignorName,
+            route: `${cn.fromCity} → ${cn.toCity}`,
+            truckNo: cn.truckNo || 'UNASSIGNED',
+            driverName: cn.driverName || '-',
+            cnFreight: Number(cn.totalFreight || 0),
+            showFreightOnPrint: cn.showFreightOnPrint !== false,
+            hireGross: 0,
+            hireBalance: 0,
+            podReceived: false,
+            staffName: '-',
+            staffAmount: 0,
+            staffSettledZero: false,
+            billNo: cn.billed ? 'Billed' : 'Pending',
+            billTotal: 0,
+            billBalance: 0,
+            cnRecord: cn,
+          });
+          setMultiRowGridOpen(false);
+        }}
+      />
 
       {/* ============================================================ */}
       {/* TOP HALF: CLASSIC FOXPRO BILTY RECORDS ENTRY (NO INVOICE!) */}
@@ -3425,27 +3832,53 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 />
               )}
 
-              <MultiNoYesToggle
-                label="Multi-Driver"
-                accent="indigo"
-                value={hasMultiDriver}
-                onChange={(next) => {
-                  setHasMultiDriver(next);
-                  if (next && extraDrivers.length === 0) {
-                    setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
-                  }
-                }}
-                summaryText={
-                  hasMultiDriver && extraDrivers.length > 0 ? `${extraDrivers.length} relief` : undefined
-                }
-              />
-              {hasMultiDriver && (
-                <MultiDriverRepeater
+              <div className="space-y-2">
+                <MultiRoleEntitySelector
+                  roleLabel="Driver"
+                  compact
+                  mode={hasMultiDriver || driverMode === 'M' ? 'M' : 'S'}
+                  onModeChange={(nextMode) => {
+                    setDriverMode(nextMode);
+                    const isMulti = nextMode === 'M';
+                    setHasMultiDriver(isMulti);
+                    if (isMulti && extraDrivers.length === 0) {
+                      setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
+                    }
+                  }}
                   rows={extraDrivers}
-                  onChange={setExtraDrivers}
-                  drivers={drivers}
+                  onChangeRows={(nextRows) => {
+                    setExtraDrivers(
+                      nextRows.map((r) => ({
+                        name: r.name || '',
+                        mobile: r.mobile || '',
+                        dlNo: r.dlNo || '',
+                        dlExpiry: r.dlExpiry || '',
+                        aadhaarNo: r.aadhaarNo || '',
+                        pan: r.pan || '',
+                        bankName: r.bankName || '',
+                        bankAccountNo: r.bankAccountNo || '',
+                        bankIfsc: r.bankIfsc || '',
+                        tdsRatePct: Number(r.tdsRatePct) || 0,
+                      }))
+                    );
+                  }}
+                  primarySummary={{
+                    name: driverName,
+                    dlNo: driverDlNo,
+                    dlExpiry: driverDlExpiry,
+                    mobile: driverMobile,
+                    tdsRatePct: driverTdsPct,
+                  }}
+                  disabled={readOnly}
                 />
-              )}
+                {hasMultiDriver && (
+                  <MultiDriverRepeater
+                    rows={extraDrivers}
+                    onChange={setExtraDrivers}
+                    drivers={drivers}
+                  />
+                )}
+              </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
@@ -4314,6 +4747,18 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   renderDetails={(p) => formatPartyDetailsLine(p)}
                   placeholder="Search Broker by Name, PAN, Mobile, City..."
                 />
+                <div className="mt-1.5">
+                  <MultiRoleEntitySelector
+                    roleLabel="Broker"
+                    compact
+                    mode={brokerMode}
+                    onModeChange={setBrokerMode}
+                    rows={additionalBrokers}
+                    onChangeRows={setAdditionalBrokers}
+                    primarySummary={{ name: brokerName, tdsRatePct: brokerTdsPct }}
+                    disabled={readOnly}
+                  />
+                </div>
               </div>
               <div>
                 <label className="block font-bold text-slate-700 mb-1">Lorry Owner Name</label>
@@ -4338,6 +4783,18 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                   renderDetails={(p) => formatPartyDetailsLine(p)}
                   placeholder="Search Lorry Owner by Name, PAN, Mobile..."
                 />
+                <div className="mt-1.5">
+                  <MultiRoleEntitySelector
+                    roleLabel="Owner"
+                    compact
+                    mode={ownerMode}
+                    onModeChange={setOwnerMode}
+                    rows={additionalOwners}
+                    onChangeRows={setAdditionalOwners}
+                    primarySummary={{ name: ownerName, tdsRatePct: ownerTdsPct }}
+                    disabled={readOnly}
+                  />
+                </div>
               </div>
             </div>
 
@@ -5754,6 +6211,14 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           if (parsed.vehicleNo && !truckNo.trim()) setTruckNo(parsed.vehicleNo);
           setStatusToast(`QR Auto-Filled: ${parsed.summary}`);
         }}
+      />
+      <FoxProF2BiltySearchModal
+        open={f2SearchOpen}
+        onClose={() => setF2SearchOpen(false)}
+        consignments={consignments}
+        draftTabs={draftTabs}
+        onCopyFromCn={handleCopyCnFromF2}
+        onSwitchToDraftTab={handleSelectDraftTab}
       />
     </div>
   );

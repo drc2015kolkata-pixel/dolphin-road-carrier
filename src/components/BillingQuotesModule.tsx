@@ -123,6 +123,13 @@ import { buildAutoCreditDebitNoteForRectifiedInvoice } from '../lib/autoCreditDe
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile } from '../lib/cameraHelper';
 import { recallInvoiceWithIdbFallback } from '../lib/foxproRecall';
+import {
+  compareDocNumbersNaturally,
+  dedupeAndSortConsignments,
+  dedupeAndSortInvoices,
+  sortQuotationsNaturally,
+} from '../lib/dedupeAndSort';
+import { formatFoxProCreditDebitNo } from '../lib/foxproRelationalEngine';
 
 interface BillingQuotesModuleProps {
   ownerUid: string;
@@ -371,13 +378,9 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setSubTab('invoice');
     if (initialDocKind !== 'Tax Invoice') {
       invoiceNoDirtyRef.current = false;
-      const code =
-        (billedAtBranch || branchTag).replace(/[^A-Z0-9]/gi, '').slice(0, 3).toUpperCase() ||
-        branchTag;
-      const pref = initialDocKind === 'Credit Note' ? `CRN/${code}` : `DRN/${code}`;
-      const seq = String(100 + invoices.length);
-      setBillId(seq);
-      setInvoiceNo(`${pref}/${seq}/${fyShort}`);
+      const seqNum = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
+      setBillId(String(seqNum));
+      setInvoiceNo(formatFoxProCreditDebitNo(seqNum, initialDocKind, fyShort));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialDocKind]);
@@ -468,16 +471,42 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     }
   };
 
-  // Bridge sticky top-bar Save button to active subTab form
+  // Bridge FoxPro global keyboard shortcuts (Save F8/Ctrl+S, Print F9/Ctrl+Home, New F7/Ctrl+N, Esc)
   useEffect(() => {
     const onGlobalFormSave = () => {
       if (subTab === 'invoice') {
         saveInvBtnRef.current?.click();
       }
     };
+    const onGlobalFormNew = () => {
+      if (subTab === 'invoice') {
+        resetInvoiceForm();
+        setScanMsg('Ready for a new Tax Invoice / Credit / Debit Note.');
+      }
+    };
+    const onGlobalFormPrint = () => {
+      if (subTab === 'invoice') {
+        void generateInvoicePDF(buildInvoiceObject(), company, includeAnnexure, 'p', copyCount).then(
+          (pdf) => onPreviewPdf(pdf, 'Bills_Invoices')
+        );
+      }
+    };
+    const onEsc = () => {
+      if (biltyModalOpen) setBiltyModalOpen(false);
+      else if (billingScanStudioOpen) setBillingScanStudioOpen(false);
+      else if (showCnPicker) setShowCnPicker(false);
+    };
     window.addEventListener('drc:form-save', onGlobalFormSave);
-    return () => window.removeEventListener('drc:form-save', onGlobalFormSave);
-  }, [subTab]);
+    window.addEventListener('drc:form-new', onGlobalFormNew);
+    window.addEventListener('drc:form-print', onGlobalFormPrint);
+    window.addEventListener('drc:esc', onEsc);
+    return () => {
+      window.removeEventListener('drc:form-save', onGlobalFormSave);
+      window.removeEventListener('drc:form-new', onGlobalFormNew);
+      window.removeEventListener('drc:form-print', onGlobalFormPrint);
+      window.removeEventListener('drc:esc', onEsc);
+    };
+  });
 
   // DOLPHIN AI draft-only filler (never auto-saves or auto-prints)
   useEffect(() => {
@@ -975,14 +1004,15 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     return clean || 'NO-VEHICLE';
   };
 
-  // Unbilled-Only Quick CNs list: strictly unbilled CNs; filtered to selected Party when Tax Invoice party is selected
+  // Unbilled-Only Quick CNs list: deduplicated + naturally sorted (1, 2, 3...)
   const pickerConsignments = useMemo(() => {
     const q = debouncedCnPickerSearch.trim().toLowerCase();
     const partyClean = partyName.trim().toLowerCase();
+    const uniqueCns = dedupeAndSortConsignments(consignments, 'asc');
     const base =
       docKind === 'Tax Invoice' && !editingInvoiceId
-        ? consignments.filter((cn) => !cn.billed)
-        : consignments;
+        ? uniqueCns.filter((cn) => !cn.billed)
+        : uniqueCns;
     const partyFiltered =
       docKind === 'Tax Invoice' && !editingInvoiceId && partyClean
         ? base.filter((cn) => resolveCnBillingParty(cn).toLowerCase() === partyClean)
@@ -999,7 +1029,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
 
   const unbilledPartyCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    consignments.forEach((c) => {
+    dedupeAndSortConsignments(consignments, 'asc').forEach((c) => {
       if (c.billed) return;
       const key = resolveCnBillingParty(c).toLowerCase();
       if (key) counts.set(key, (counts.get(key) || 0) + 1);
@@ -1021,31 +1051,19 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       const cb = unbilledPartyCounts.get(b.name.trim().toLowerCase()) || 0;
       if (ca > 0 && cb === 0) return -1;
       if (cb > 0 && ca === 0) return 1;
-      return a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
     });
   }, [parties, drivers, lorryHires, invoices, consignments, unbilledPartyCounts]);
 
-  const mergedAllInvoices = useMemo(() => {
-    const map = new Map<string, Invoice>();
-    idbInvoicesArchive.forEach((inv) => {
-      if (inv?.id) map.set(inv.id, inv);
-    });
-    invoices.forEach((inv) => {
-      if (inv?.id) map.set(inv.id, inv);
-    });
-    return Array.from(map.values());
-  }, [invoices, idbInvoicesArchive]);
+  const mergedAllInvoices = useMemo(
+    () => dedupeAndSortInvoices([...idbInvoicesArchive, ...invoices], 'asc'),
+    [invoices, idbInvoicesArchive]
+  );
 
-  const mergedAllConsignments = useMemo(() => {
-    const map = new Map<string, ConsignmentNote>();
-    idbConsignmentsArchive.forEach((cn) => {
-      if (cn?.id) map.set(cn.id, cn);
-    });
-    consignments.forEach((cn) => {
-      if (cn?.id) map.set(cn.id, cn);
-    });
-    return Array.from(map.values());
-  }, [consignments, idbConsignmentsArchive]);
+  const mergedAllConsignments = useMemo(
+    () => dedupeAndSortConsignments([...idbConsignmentsArchive, ...consignments], 'asc'),
+    [consignments, idbConsignmentsArchive]
+  );
 
   // All Customer / Billing Parties unconditionally (no "Pending Unbilled Only" restriction)
   const taxInvoiceCustomerParties = useMemo(() => {
@@ -1095,10 +1113,10 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     );
   }, [billingCustomerParties, mergedAllConsignments, mergedAllInvoices, ownerUid]);
 
-  // Strictly unbilled CNs ONLY — when a party is selected, show ONLY that party's unbilled CNs (never hide billed mixing)
+  // Strictly unbilled CNs ONLY — deduplicated + natural numeric sort (1, 2, 3...)
   const modalUnbilledCns = useMemo(() => {
     const partyClean = partyName.trim().toLowerCase();
-    const unbilled = consignments.filter((c) => !c.billed);
+    const unbilled = dedupeAndSortConsignments(consignments, 'asc').filter((c) => !c.billed);
     if (!partyClean) return unbilled;
     return unbilled.filter(
       (c) => resolveCnBillingParty(c).toLowerCase() === partyClean
@@ -1108,9 +1126,9 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const selectedPartyUnbilledCns = useMemo(() => {
     const partyClean = partyName.trim().toLowerCase();
     if (!partyClean) return [];
-    return consignments
-      .filter((c) => !c.billed && resolveCnBillingParty(c).toLowerCase() === partyClean)
-      .sort((a, b) => (a.cnDate || '').localeCompare(b.cnDate || '') || a.cnNo.localeCompare(b.cnNo));
+    return dedupeAndSortConsignments(consignments, 'asc').filter(
+      (c) => !c.billed && resolveCnBillingParty(c).toLowerCase() === partyClean
+    );
   }, [consignments, partyName]);
 
   const selectedPartySavedInvoices = useMemo(() => {
@@ -1118,11 +1136,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     if (!partyClean) return [];
     return mergedAllInvoices
       .filter((inv) => (inv.partyName || '').trim().toLowerCase() === partyClean)
-      .sort(
-        (a, b) =>
-          (b.invoiceDate || '').localeCompare(a.invoiceDate || '') ||
-          (b.invoiceNo || '').localeCompare(a.invoiceNo || '')
-      );
+      .sort((a, b) => compareDocNumbersNaturally(a.invoiceNo, b.invoiceNo, 'asc'));
   }, [mergedAllInvoices, partyName]);
 
   const selectedPartyBilledCns = useMemo(() => {
@@ -1135,11 +1149,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
           (resolveCnBillingParty(c).toLowerCase() === partyClean ||
             (c.consignorName || '').trim().toLowerCase() === partyClean)
       )
-      .sort(
-        (a, b) =>
-          (b.cnDate || '').localeCompare(a.cnDate || '') ||
-          (b.cnNo || '').localeCompare(a.cnNo || '')
-      );
+      .sort((a, b) => compareDocNumbersNaturally(a.cnNo, b.cnNo, 'asc'));
   }, [mergedAllConsignments, partyName]);
 
   const partyUnbilledTruckGroups = useMemo(() => {
@@ -2087,11 +2097,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const handleStartCreditNoteRebill = (origInv: Invoice) => {
     handleLoadInvoiceForEdit(origInv);
     invoiceNoDirtyRef.current = false;
-    const branchPref = (origInv.billedAtBranch || origInv.branchCode || branchTag)
-      .replace(/[^A-Z0-9]/gi, '')
-      .slice(0, 3)
-      .toUpperCase() || branchTag;
-    const nextSeq = 100 + invoices.length;
+    const nextSeq = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
     setEditingInvoiceId(null);
     setLastSavedInvoiceId(null);
     setSavedFingerprint('');
@@ -2101,7 +2107,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setAgainstInvoiceNo(origInv.invoiceNo);
     setCreditDebitReason(`Credit reversal against Tax Invoice ${origInv.invoiceNo}`);
     setBillId(String(nextSeq));
-    setInvoiceNo(`CRN/${branchPref}/${nextSeq}/${fyShort}`);
+    setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Credit Note', fyShort));
     setInvoiceDate(todayISO());
     setAdvanceReceived('0');
     setFullPaymentReceived(false);
@@ -2115,11 +2121,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const handleStartDebitNote = (origInv: Invoice) => {
     handleLoadInvoiceForEdit(origInv);
     invoiceNoDirtyRef.current = false;
-    const branchPref = (origInv.billedAtBranch || origInv.branchCode || branchTag)
-      .replace(/[^A-Z0-9]/gi, '')
-      .slice(0, 3)
-      .toUpperCase() || branchTag;
-    const nextSeq = 100 + invoices.length;
+    const nextSeq = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
     setEditingInvoiceId(null);
     setLastSavedInvoiceId(null);
     setSavedFingerprint('');
@@ -2129,7 +2131,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setAgainstInvoiceNo(origInv.invoiceNo);
     setCreditDebitReason(`Supplementary / detention adjustment against Tax Invoice ${origInv.invoiceNo}`);
     setBillId(String(nextSeq));
-    setInvoiceNo(`DRN/${branchPref}/${nextSeq}/${fyShort}`);
+    setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Debit Note', fyShort));
     setInvoiceDate(todayISO());
     setAdvanceReceived('0');
     setFullPaymentReceived(false);
@@ -2993,9 +2995,9 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     if (!isNew) resetDeclForm();
   };
 
-  // Filtered + Indexed Registers for PaginatedDataTable (50 rows/page)
+  // Filtered + Indexed Registers for PaginatedDataTable (50 rows/page) — Deduplicated & Natural Number Sort (1, 2, 3...)
   const filteredInvoices = useMemo(() => {
-    const sorted = [...invoices].sort((a, b) => (b.invoiceDate || '').localeCompare(a.invoiceDate || ''));
+    const sorted = dedupeAndSortInvoices(invoices, 'asc');
     const q = debouncedInvSearch.trim().toLowerCase();
     if (!q) return sorted;
     return sorted.filter((inv) =>
@@ -3004,7 +3006,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   }, [invoices, debouncedInvSearch]);
 
   const filteredQuotations = useMemo(() => {
-    const sorted = [...quotations].sort((a, b) => (b.quotationDate || '').localeCompare(a.quotationDate || ''));
+    const sorted = sortQuotationsNaturally(quotations, 'asc');
     const q = debouncedQSearch.trim().toLowerCase();
     if (!q) return sorted;
     return sorted.filter((item) =>
@@ -3781,18 +3783,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                           : 'Tax Invoice';
                     setDocKind(nextKind);
                     if (!editingInvoiceId) {
-                      const code =
-                        (billedAtBranch || branchTag)
-                          .replace(/[^A-Z0-9]/gi, '')
-                          .slice(0, 3)
-                          .toUpperCase() || branchTag;
-                      const pref =
-                        nextKind === 'Credit Note'
-                          ? `CRN/${code}`
-                          : nextKind === 'Debit Note'
-                            ? `DRN/${code}`
-                            : code;
-                      setInvoiceNo(`${pref}/${billId || '105'}/${fyShort}`);
+                      if (nextKind === 'Credit Note' || nextKind === 'Debit Note') {
+                        setInvoiceNo(
+                          formatFoxProCreditDebitNo(Number(billId) || 105, nextKind, fyShort)
+                        );
+                      } else {
+                        const code =
+                          (billedAtBranch || branchTag)
+                            .replace(/[^A-Z0-9]/gi, '')
+                            .slice(0, 3)
+                            .toUpperCase() || branchTag;
+                        setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
+                      }
                     }
                   }}
                   options={['Tax Invoice', 'Credit Note', 'Debit Note']}
@@ -3809,14 +3811,14 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   onChange={(val) => {
                     setBilledAtBranch(val);
                     if (!editingInvoiceId && val.trim()) {
-                      const code = val.replace(/[^A-Z0-9]/gi, '').slice(0, 3).toUpperCase() || branchTag;
-                      const pref =
-                        docKind === 'Credit Note'
-                          ? `CRN/${code}`
-                          : docKind === 'Debit Note'
-                            ? `DRN/${code}`
-                            : code;
-                      setInvoiceNo(`${pref}/${billId || '105'}/${fyShort}`);
+                      if (docKind === 'Credit Note' || docKind === 'Debit Note') {
+                        setInvoiceNo(
+                          formatFoxProCreditDebitNo(Number(billId) || 105, docKind, fyShort)
+                        );
+                      } else {
+                        const code = val.replace(/[^A-Z0-9]/gi, '').slice(0, 3).toUpperCase() || branchTag;
+                        setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
+                      }
                     }
                   }}
                   options={ALL_INDIA_BRANCH_OPTIONS}
@@ -3836,18 +3838,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                       invoiceNoDirtyRef.current = true;
                       setBillId(nextId);
                       if (!editingInvoiceId) {
-                        const code =
-                          (billedAtBranch || branchTag)
-                            .replace(/[^A-Z0-9]/gi, '')
-                            .slice(0, 3)
-                            .toUpperCase() || branchTag;
-                        const pref =
-                          docKind === 'Credit Note'
-                            ? `CRN/${code}`
-                            : docKind === 'Debit Note'
-                              ? `DRN/${code}`
-                              : code;
-                        setInvoiceNo(`${pref}/${nextId || '105'}/${fyShort}`);
+                        if (docKind === 'Credit Note' || docKind === 'Debit Note') {
+                          setInvoiceNo(
+                            formatFoxProCreditDebitNo(Number(nextId) || 105, docKind, fyShort)
+                          );
+                        } else {
+                          const code =
+                            (billedAtBranch || branchTag)
+                              .replace(/[^A-Z0-9]/gi, '')
+                              .slice(0, 3)
+                              .toUpperCase() || branchTag;
+                          setInvoiceNo(`${code}/${nextId || '105'}/${fyShort}`);
+                        }
                       }
                     }}
                     onKeyDown={(e) => {

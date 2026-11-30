@@ -31,6 +31,7 @@ import {
   Vehicle,
 } from '../types/erp';
 import { daysSinceDate, formatDateDDMMYYYY, formatINR, normalizeFyLabel, todayISO } from '../lib/formatters';
+import { compareDocNumbersNaturally, dedupeAndSortConsignments } from '../lib/dedupeAndSort';
 import {
   buildAutomaticNarration,
   extractPaymentMetadata,
@@ -1678,13 +1679,14 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     );
     return baseParties
       .map((p) => {
-        const partyCns = consignments
-          .filter(
+        const partyCns = dedupeAndSortConsignments(
+          consignments.filter(
             (cn) =>
               cn.billingPartyName?.toLowerCase() === p.name.toLowerCase() ||
               cn.consignorName?.toLowerCase() === p.name.toLowerCase()
-          )
-          .sort((a, b) => (b.cnDate || '').localeCompare(a.cnDate || ''));
+          ),
+          'desc'
+        );
         const lastCn = partyCns[0];
         const daysSinceLast = lastCn?.cnDate ? daysSinceDate(lastCn.cnDate) : 99;
         const routeText = `${p.address || ''} ${lastCn?.toState || ''} ${lastCn?.toCity || ''} ${lastCn?.fromCity || ''}`;

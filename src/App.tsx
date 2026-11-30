@@ -22,12 +22,10 @@ import {
   FileBarChart2,
   FileSpreadsheet,
   GitBranch,
-  Info,
   KeyRound,
   Landmark,
   LayoutDashboard,
   Lock,
-  LogOut,
   MapPin,
   Maximize2,
   Menu,
@@ -166,6 +164,12 @@ import {
   shouldRunDailyJunkCleanup,
   verifyAdminPin,
 } from './lib/selfHealing';
+import {
+  dedupeAndSortConsignments,
+  dedupeAndSortInvoices,
+  dedupeAndSortLorryHires,
+  dedupeIndexedDbRecordsSafely,
+} from './lib/dedupeAndSort';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall';
 import { DEFAULT_BHOLE_BABA_IMAGE, DEFAULT_KHATU_SHYAM_IMAGE } from './lib/sacredDefaults';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -250,9 +254,6 @@ const StaffCommissionModule = lazy(() =>
 const BankReceiptImportModule = lazy(() =>
   import('./components/BankReceiptImportModule').then((m) => ({ default: m.BankReceiptImportModule }))
 );
-const UserGuideModule = lazy(() =>
-  import('./components/UserGuideModule').then((m) => ({ default: m.UserGuideModule }))
-);
 const LiveClockText = React.memo(function LiveClockText() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -290,6 +291,11 @@ const UniversalPodScannerPage = lazy(() =>
 
 type SidebarNavId =
   | SheetTabId
+  | 'master_parties'
+  | 'master_owners'
+  | 'master_drivers'
+  | 'master_brokers'
+  | 'master_vehicles'
   | 'transactions'
   | 'sidebar_quotation'
   | 'sidebar_194c'
@@ -527,7 +533,9 @@ export default function App() {
 
   // Deep-link sub-tabs for Master Alerts, Billing & Reports
   const [masterInitialTab, setMasterInitialTab] = useState<MasterTabId>('parties');
+  const [masterDedicatedSheet, setMasterDedicatedSheet] = useState(false);
   const [masterFocusNonce, setMasterFocusNonce] = useState(0);
+  const [f1HelpModalOpen, setF1HelpModalOpen] = useState(false);
   const [billingInitialSubTab, setBillingInitialSubTab] = useState<'invoice' | 'quotation' | '194c'>('invoice');
   const [billingInitialDocKind, setBillingInitialDocKind] = useState<'Tax Invoice' | 'Credit Note' | 'Debit Note'>('Tax Invoice');
   const [billingFocusNonce, setBillingFocusNonce] = useState(0);
@@ -693,8 +701,11 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [erpSession, runFormulaGuardScan]);
 
-  // 90-day self-healing maintenance, daily scratch junk cleanup & Ctrl+K global search shortcut
+  // 90-day self-healing maintenance, daily scratch junk cleanup, IndexedDB dedupe & Classic FoxPro keyboard shortcuts
   useEffect(() => {
+    if (erpSession) {
+      void dedupeIndexedDbRecordsSafely().catch(() => {});
+    }
     if (erpSession && shouldRunDailyJunkCleanup()) {
       runDailyLocalJunkCleanup();
     }
@@ -711,8 +722,15 @@ export default function App() {
         e.preventDefault();
         setSearchDropdownOpen(true);
         globalSearchInputRef.current?.focus();
+      } else if (e.key === 'F1' && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        setF1HelpModalOpen((v) => !v);
       } else if (e.key === 'F2' && erpSession && !isScreenLocked) {
         e.preventDefault();
+        if (activeTab === 'lr' || activeTab === 'allInOne') {
+          window.dispatchEvent(new CustomEvent('drc:f2-search'));
+          return;
+        }
         setF2JumpQuery('');
         setF2HighlightIdx(0);
         setF2JumpModalOpen((prev) => {
@@ -722,20 +740,42 @@ export default function App() {
           }
           return next;
         });
+      } else if (e.key === 'F5' && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('drc:refresh-data'));
+        if (isOnline) {
+          void flushOfflineSyncQueue();
+        }
+      } else if (e.key === 'F7' && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent(activeTab === 'lr' || activeTab === 'allInOne' ? 'drc:bilty-new-tab' : 'drc:form-new')
+        );
+      } else if ((e.key === 'F8' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's')) && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('drc:form-save'));
+      } else if ((e.key === 'F9' || (e.ctrlKey && e.key === 'Home')) && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('drc:form-print'));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n' && erpSession && !isScreenLocked) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('drc:form-new'));
       } else if (e.key === 'Escape') {
         setSidebarOpen(false);
         setF2JumpModalOpen(false);
+        setF1HelpModalOpen(false);
+        window.dispatchEvent(new CustomEvent('drc:esc'));
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [erpSession, isScreenLocked]);
+  }, [erpSession, isScreenLocked, activeTab, isOnline]);
 
-  // Global Hybrid Desktop/Tablet Enter-to-Next-Field Keyboard Traversal
+  // Global Hybrid Desktop/Tablet Enter (next field) & Shift+Enter (previous field) Keyboard Traversal
   useEffect(() => {
-    if (!erpSession || isScreenLocked || f2JumpModalOpen || adminPinModalOpen) return;
+    if (!erpSession || isScreenLocked || f2JumpModalOpen || f1HelpModalOpen || adminPinModalOpen) return;
     const handleEnterNext = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.key !== 'Enter' || e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.defaultPrevented) return;
       const el = e.target as HTMLElement | null;
       if (!el) return;
@@ -770,14 +810,19 @@ export default function App() {
         )
       ).filter((node) => node.offsetParent !== null && node.tabIndex >= 0);
       const idx = candidates.indexOf(el);
-      if (idx >= 0 && idx + 1 < candidates.length) {
+      if (e.shiftKey) {
+        if (idx > 0) {
+          e.preventDefault();
+          candidates[idx - 1].focus();
+        }
+      } else if (idx >= 0 && idx + 1 < candidates.length) {
         e.preventDefault();
         candidates[idx + 1].focus();
       }
     };
     window.addEventListener('keydown', handleEnterNext);
     return () => window.removeEventListener('keydown', handleEnterNext);
-  }, [erpSession, isScreenLocked, f2JumpModalOpen, adminPinModalOpen]);
+  }, [erpSession, isScreenLocked, f2JumpModalOpen, f1HelpModalOpen, adminPinModalOpen]);
 
   // Daily 8-File Google Drive auto-cleanup once per day when Drive token is active
   useEffect(() => {
@@ -1393,15 +1438,21 @@ export default function App() {
 
   const visibleConsignments = useMemo(
     () =>
-      filterByBranch(consignments).filter((c) =>
-        matchesSelectedFinancialYear(c.financialYear, c.cnDate, activeFy)
+      dedupeAndSortConsignments(
+        filterByBranch(consignments).filter((c) =>
+          matchesSelectedFinancialYear(c.financialYear, c.cnDate, activeFy)
+        ),
+        'asc'
       ),
     [consignments, filterByBranch, activeFy]
   );
   const visibleInvoices = useMemo(
     () =>
-      filterByBranch(invoices).filter((inv) =>
-        matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy)
+      dedupeAndSortInvoices(
+        filterByBranch(invoices).filter((inv) =>
+          matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy)
+        ),
+        'asc'
       ),
     [invoices, filterByBranch, activeFy]
   );
@@ -1414,8 +1465,11 @@ export default function App() {
   );
   const visibleLorryHires = useMemo(
     () =>
-      filterByBranch(lorryHires).filter((h) =>
-        matchesSelectedFinancialYear(h.financialYear, h.cnDate, activeFy)
+      dedupeAndSortLorryHires(
+        filterByBranch(lorryHires).filter((h) =>
+          matchesSelectedFinancialYear(h.financialYear, h.cnDate, activeFy)
+        ),
+        'asc'
       ),
     [lorryHires, filterByBranch, activeFy]
   );
@@ -1858,22 +1912,23 @@ export default function App() {
 
   const openOrSwitchTab = useCallback(
     (tabId: SheetTabId) => {
+      const safeTabId: SheetTabId = tabId === 'guide' || tabId === 'about' ? 'dashboard' : tabId;
       setSidebarOpen(false);
       startTransition(() => {
         setTabHistory((prev) => {
-          if (activeTab === tabId) return prev;
+          if (activeTab === safeTabId) return prev;
           return [...prev.slice(-19), activeTab];
         });
         setOpenTabs((prev) => {
-          if (prev.some((t) => t.id === tabId)) return prev;
-          return [...prev, { id: tabId, label: TAB_LABELS[tabId] }];
+          if (prev.some((t) => t.id === safeTabId)) return prev;
+          return [...prev, { id: safeTabId, label: TAB_LABELS[safeTabId] }];
         });
-        if (tabId === 'dashboard') {
+        if (safeTabId === 'dashboard') {
           setBannerExpanded(false);
         } else {
           setDashboardFocusTx(false);
         }
-        setActiveTab(tabId);
+        setActiveTab(safeTabId);
       });
     },
     [activeTab]
@@ -2309,6 +2364,27 @@ export default function App() {
       openOrSwitchTab('roleLedgers');
       return;
     }
+    if (
+      navId === 'master_parties' ||
+      navId === 'master_owners' ||
+      navId === 'master_drivers' ||
+      navId === 'master_brokers' ||
+      navId === 'master_vehicles'
+    ) {
+      const masterTabMap: Record<string, MasterTabId> = {
+        master_parties: 'parties',
+        master_owners: 'owners',
+        master_drivers: 'drivers',
+        master_brokers: 'brokers',
+        master_vehicles: 'vehicles',
+      };
+      setDashboardFocusTx(false);
+      setMasterInitialTab(masterTabMap[navId]);
+      setMasterDedicatedSheet(true);
+      setMasterFocusNonce((n) => n + 1);
+      openOrSwitchTab('master');
+      return;
+    }
     if (navId === 'staffAccess' || navId === 'backup') {
       requestProtectedTab(navId);
       return;
@@ -2325,9 +2401,11 @@ export default function App() {
       setReportFocusNonce((n) => n + 1);
     } else if (navId === 'master') {
       setMasterInitialTab('parties');
+      setMasterDedicatedSheet(false);
       setMasterFocusNonce((n) => n + 1);
     } else if (navId === 'billing') {
       setBillingInitialSubTab('invoice');
+      setBillingInitialDocKind('Tax Invoice');
       setBillingFocusNonce((n) => n + 1);
     }
     openOrSwitchTab(navId);
@@ -2441,18 +2519,14 @@ export default function App() {
         },
       },
       {
-        id: 'pg-guide',
-        title: 'User Guide (অপারেটিং বুক)',
-        keywords: 'guide manual help bengali bangla operating book',
-        allowed: true,
-        action: () => openOrSwitchTab('guide'),
-      },
-      {
         id: 'pg-master',
         title: 'Party, Owner, Broker, Lorry & Driver Master',
         keywords: 'party master owner broker lorry vehicle driver',
         allowed: hasPermission('master'),
-        action: () => openOrSwitchTab('master'),
+        action: () => {
+          setMasterDedicatedSheet(false);
+          openOrSwitchTab('master');
+        },
       },
       {
         id: 'pg-access',
@@ -2490,7 +2564,7 @@ export default function App() {
     });
 
     if (hasPermission('billing')) {
-      invoices
+      dedupeAndSortInvoices(invoices, 'asc')
         .filter((inv) => `${inv.invoiceNo} ${inv.partyName}`.toLowerCase().includes(q))
         .slice(0, 6)
         .forEach((inv) => {
@@ -2508,7 +2582,7 @@ export default function App() {
     }
 
     if (hasPermission('lr')) {
-      consignments
+      dedupeAndSortConsignments(consignments, 'asc')
         .filter((cn) => `${cn.cnNo} ${cn.truckNo} ${cn.consignorName} ${cn.billingPartyName || ''}`.toLowerCase().includes(q))
         .slice(0, 6)
         .forEach((cn) => {
@@ -2820,50 +2894,66 @@ export default function App() {
     );
   }
 
+  type SidebarGroupName =
+    | '1. Operations & Entries'
+    | '2. Billing, CN/DN & Vouchers'
+    | '3. Separate Master Sheets'
+    | '4. Tally Role Ledgers'
+    | '5. Reports & Admin Vault';
+
   const sidebarItems: Array<{
     id: SidebarNavId;
     label: string;
-    group: 'Operations' | 'Separate Role Ledgers' | 'Masters & Vault';
+    group: SidebarGroupName;
     icon: React.ComponentType<{ className?: string }>;
     perm?: SheetTabId;
     highlightClass?: string;
   }> = [
-    // Operations (Exact Sequence 1..9 + Quotations/194C/Scanner/Lorry Hire/Vouchers/Notes)
-    { id: 'allInOne', label: 'A. Bilty & Lorry Master Sheet', group: 'Operations', icon: ClipboardList, perm: 'allInOne' },
-    { id: 'lr', label: 'Consignment Note (LR/CN)', group: 'Operations', icon: ScanLine, perm: 'lr' },
-    { id: 'billing', label: 'Tax Invoice / Bill', group: 'Operations', icon: FileSpreadsheet, perm: 'billing' },
-    { id: 'ledger_party', label: '1. Party Master & Account Ledger', group: 'Operations', icon: BookOpen, perm: 'accounts' },
-    { id: 'ledger_owner', label: '2. Owner Master & Ledger', group: 'Operations', icon: Building2, perm: 'accounts' },
-    { id: 'ledger_broker', label: '3. Broker Master & Ledger', group: 'Operations', icon: Users, perm: 'accounts' },
-    { id: 'ledger_vehicle', label: '4. Lorry / Vehicle Master & Ledger', group: 'Operations', icon: Truck, perm: 'accounts' },
-    { id: 'ledger_driver', label: '5. Driver Master & Ledger', group: 'Operations', icon: Users, perm: 'accounts' },
-    { id: 'ledger_staff', label: '6. Staff Master & Monthly Ledger', group: 'Operations', icon: Coins, perm: 'commission' },
-    { id: 'sidebar_quotation', label: 'Quotation (2-Page Legal)', group: 'Operations', icon: ClipboardList, perm: 'billing' },
-    { id: 'sidebar_194c', label: 'Section 194C Declaration', group: 'Operations', icon: ShieldCheck, perm: 'billing' },
-    { id: 'podScanner', label: 'POD & Low-KB Scanner', group: 'Operations', icon: PackageCheck, perm: 'lorryHire' },
-    { id: 'lorryHire', label: 'Lorry Hire & POD Statement', group: 'Operations', icon: Truck, perm: 'lorryHire' },
-    { id: 'transactions', label: 'Vouchers & Cash/Bank', group: 'Operations', icon: ArrowLeftRight, perm: 'accounts' },
-    { id: 'bankImport', label: 'Credit/Debit Notes & Bank', group: 'Operations', icon: Landmark, perm: 'bankImport' },
-    { id: 'reports', label: 'D. GST, Statutory Vault & ITR', group: 'Operations', icon: FileBarChart2, perm: 'reports' },
-    // Masters & Vault
-    { id: 'dashboard', label: 'Dashboard (Clean Home)', group: 'Masters & Vault', icon: LayoutDashboard, perm: 'dashboard' },
-    { id: 'master', label: 'Unified Master Sheet (O/D/V/B)', group: 'Masters & Vault', icon: Building2, perm: 'master' },
-    { id: 'partyDirectory', label: '1,000-Party Directory', group: 'Masters & Vault', icon: Users, perm: 'master' },
-    { id: 'commission', label: 'Staff Details & Chart Entry', group: 'Masters & Vault', icon: Coins, perm: 'commission' },
-    { id: 'accounts', label: 'Tally Accounts & Daybook', group: 'Masters & Vault', icon: BookOpen, perm: 'accounts' },
-    { id: 'mis', label: 'MIS & Profit/Loss', group: 'Masters & Vault', icon: PieChart, perm: 'mis' },
-    { id: 'backup', label: 'Raw DBF Archive & Sync', group: 'Masters & Vault', icon: DatabaseBackup, perm: 'backup' },
-    { id: 'settings', label: 'Company Parameters & Stamp Manager', group: 'Masters & Vault', icon: Settings, perm: 'settings' },
+    // 1. Operations & Entries (Single Unified Dashboard + Bilty + Lorry Hire + POD Scanner)
+    { id: 'dashboard', label: 'Dashboard (Clean Home)', group: '1. Operations & Entries', icon: LayoutDashboard, perm: 'dashboard' },
+    { id: 'allInOne', label: 'A. Bilty & Lorry Master Sheet', group: '1. Operations & Entries', icon: ClipboardList, perm: 'allInOne' },
+    { id: 'lr', label: 'Consignment Note (LR/CN)', group: '1. Operations & Entries', icon: ScanLine, perm: 'lr' },
+    { id: 'lorryHire', label: 'Lorry Hire & POD Statement', group: '1. Operations & Entries', icon: Truck, perm: 'lorryHire' },
+    { id: 'podScanner', label: 'POD & Low-KB Scanner', group: '1. Operations & Entries', icon: PackageCheck, perm: 'lorryHire' },
+
+    // 2. Billing, CN/DN & Vouchers (Unified Tax Invoice + Credit/Debit Notes + Quotations + 194C + Unified Vouchers)
+    { id: 'billing', label: 'Tax Invoice & Credit/Debit Notes', group: '2. Billing, CN/DN & Vouchers', icon: FileSpreadsheet, perm: 'billing' },
+    { id: 'sidebar_quotation', label: 'Quotation (2-Page Legal)', group: '2. Billing, CN/DN & Vouchers', icon: ClipboardList, perm: 'billing' },
+    { id: 'sidebar_194c', label: 'Section 194C Declaration', group: '2. Billing, CN/DN & Vouchers', icon: ShieldCheck, perm: 'billing' },
+    { id: 'transactions', label: 'Unified Vouchers & Cash/Bank', group: '2. Billing, CN/DN & Vouchers', icon: ArrowLeftRight, perm: 'accounts' },
+    { id: 'bankImport', label: 'Bank Statement Reader & TDS', group: '2. Billing, CN/DN & Vouchers', icon: Landmark, perm: 'bankImport' },
+
+    // 3. Separate Master Sheets & Relational .DBF Tables
+    { id: 'master_parties', label: 'Party Details (PARTY.DBF)', group: '3. Separate Master Sheets', icon: Building2, perm: 'master' },
+    { id: 'master_owners', label: 'Owner Details (OWNER.DBF)', group: '3. Separate Master Sheets', icon: Building2, perm: 'master' },
+    { id: 'master_drivers', label: 'Drivers Details (DRIVER.DBF)', group: '3. Separate Master Sheets', icon: Users, perm: 'master' },
+    { id: 'master_brokers', label: 'Brokers Details (BROKER.DBF)', group: '3. Separate Master Sheets', icon: Users, perm: 'master' },
+    { id: 'master_vehicles', label: 'Vehicle Details (VEHICLE.DBF)', group: '3. Separate Master Sheets', icon: Truck, perm: 'master' },
+    { id: 'partyDirectory', label: '1,000-Party Directory', group: '3. Separate Master Sheets', icon: Users, perm: 'master' },
+    { id: 'commission', label: 'Staff Details & Chart Entry', group: '3. Separate Master Sheets', icon: Coins, perm: 'commission' },
+
+    // 4. Tally Role Ledgers (Strict A-Z Isolation)
+    { id: 'ledger_party', label: '1. Party Account Ledger', group: '4. Tally Role Ledgers', icon: BookOpen, perm: 'accounts' },
+    { id: 'ledger_owner', label: '2. Owner Account Ledger', group: '4. Tally Role Ledgers', icon: Building2, perm: 'accounts' },
+    { id: 'ledger_broker', label: '3. Broker Account Ledger', group: '4. Tally Role Ledgers', icon: Users, perm: 'accounts' },
+    { id: 'ledger_vehicle', label: '4. Vehicle Account Ledger', group: '4. Tally Role Ledgers', icon: Truck, perm: 'accounts' },
+    { id: 'ledger_driver', label: '5. Driver Account Ledger', group: '4. Tally Role Ledgers', icon: Users, perm: 'accounts' },
+    { id: 'ledger_staff', label: '6. Staff Monthly Ledger', group: '4. Tally Role Ledgers', icon: Coins, perm: 'commission' },
+    { id: 'accounts', label: 'Tally Accounts & Daybook', group: '4. Tally Role Ledgers', icon: BookOpen, perm: 'accounts' },
+
+    // 5. Reports & Admin Vault
+    { id: 'reports', label: 'D. GST, Statutory Vault & ITR', group: '5. Reports & Admin Vault', icon: FileBarChart2, perm: 'reports' },
+    { id: 'mis', label: 'MIS & Profit/Loss', group: '5. Reports & Admin Vault', icon: PieChart, perm: 'mis' },
+    { id: 'backup', label: 'Raw DBF Archive & Sync', group: '5. Reports & Admin Vault', icon: DatabaseBackup, perm: 'backup' },
+    { id: 'settings', label: 'Company Parameters & Stamp', group: '5. Reports & Admin Vault', icon: Settings, perm: 'settings' },
     {
       id: 'staffAccess',
       label: 'Staff Access Control',
-      group: 'Masters & Vault',
+      group: '5. Reports & Admin Vault',
       icon: KeyRound,
       perm: 'staffAccess',
       highlightClass: 'bg-amber-500/20 border border-amber-300/40 text-amber-100',
     },
-    { id: 'guide', label: 'Bilingual Operating Book', group: 'Masters & Vault', icon: BookOpen },
-    { id: 'about', label: 'About', group: 'Masters & Vault', icon: Info },
   ];
 
   const activeOperatorLabel = activeStaffSession
@@ -3129,15 +3219,6 @@ export default function App() {
             >
               <CheckCircle2 className="w-3.5 h-3.5 text-slate-950 shrink-0" />
               <span>Save</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleSwitchOffExitApp()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
-              title="Switch Off / Exit App safely"
-            >
-              <Power className="w-3 h-3 shrink-0" />
-              <span>Switch Off</span>
             </button>
           </div>
         </header>
@@ -3670,17 +3751,6 @@ export default function App() {
               </button>
             )}
 
-            {/* Prominent Red Switch Off / Exit App Button */}
-            <button
-              type="button"
-              onClick={() => void handleSwitchOffExitApp()}
-              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold shadow-sm cursor-pointer whitespace-nowrap shrink-0"
-              title="Flush sync, clean temp cache, sign out, stop listeners and switch off app"
-            >
-              <Power className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Switch Off</span>
-            </button>
-
             {/* Top-Right Sacred Frames: Bhole Baba & Khatu Shyam Ji (Visible on BOTH Windows AND Android) */}
             <div
               className="flex items-center gap-1.5 pl-1 border-l border-slate-200 shrink-0"
@@ -3843,6 +3913,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   setMasterInitialTab('parties');
+                  setMasterDedicatedSheet(false);
                   setMasterFocusNonce((n) => n + 1);
                   openOrSwitchTab('master');
                 }}
@@ -3878,11 +3949,11 @@ export default function App() {
             )}
             <button
               type="button"
-              onClick={() => openOrSwitchTab('guide')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-amber-200 cursor-pointer whitespace-nowrap"
+              onClick={() => setF1HelpModalOpen(true)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-900 text-amber-200 cursor-pointer whitespace-nowrap"
+              title="View Classic FoxPro Keyboard Shortcuts (F1)"
             >
-              <BookOpen className="w-3.5 h-3.5 text-amber-300" />
-              <span>BILINGUAL GUIDE</span>
+              <span>F1 Keys</span>
             </button>
           </div>
 
@@ -4186,7 +4257,15 @@ export default function App() {
               </button>
             </div>
 
-            {(['Operations', 'Separate Role Ledgers', 'Masters & Vault'] as const).map((groupName) => {
+            {(
+              [
+                '1. Operations & Entries',
+                '2. Billing, CN/DN & Vouchers',
+                '3. Separate Master Sheets',
+                '4. Tally Role Ledgers',
+                '5. Reports & Admin Vault',
+              ] as const
+            ).map((groupName) => {
               const groupItems = sidebarItems.filter(
                 (item) => item.group === groupName && (!item.perm || hasPermission(item.perm))
               );
@@ -4208,6 +4287,9 @@ export default function App() {
                           ? activeTab === 'billing' && billingInitialSubTab === 'quotation'
                           : item.id === 'sidebar_194c'
                           ? activeTab === 'billing' && billingInitialSubTab === '194c'
+                          : item.id.startsWith('master_')
+                          ? activeTab === 'master' &&
+                            masterInitialTab === item.id.replace('master_', '')
                           : item.id.startsWith('ledger_')
                           ? activeTab === 'roleLedgers' &&
                             roleLedgerInitialRole === item.id.replace('ledger_', '')
@@ -4234,69 +4316,19 @@ export default function App() {
                 </div>
               );
             })}
-
-            <div className="pt-2 mt-2 border-t border-white/15 space-y-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  handleShowConfirm({
-                    title: 'Log Out of Dolphin Road Carriers ERP?',
-                    description: `Sign out of ${activeOperatorLabel}? You will return to the Login screen.`,
-                    confirmLabel: 'Log Out',
-                    variant: 'danger',
-                    onConfirm: async () => {
-                      await upsertStaffPresence({
-                        ownerUid: workspaceUid,
-                        staffCode: activeStaffCode,
-                        displayName: activeStaffName,
-                        role: activeStaffRole,
-                        branchCode: activeOperationalBranch,
-                        activeModule: TAB_LABELS[activeTab] || activeTab,
-                        deviceType: detectDeviceType(),
-                        status: 'offline',
-                      });
-                      clearErpSession();
-                      setErpSession(null);
-                      setActiveStaffSession(null);
-                      setOpenTabs([{ id: 'dashboard', label: 'Dashboard' }]);
-                      setActiveTab('dashboard');
-                    },
-                  })
-                }
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-semibold text-blue-100 hover:bg-blue-800 hover:text-white transition-all cursor-pointer"
-              >
-                <LogOut className="w-4 h-4 shrink-0" />
-                <span>Log Out</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleSwitchOffExitApp()}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-extrabold bg-red-600 hover:bg-red-700 text-white shadow-sm transition-all cursor-pointer"
-                title="Flush sync, clean temp cache, sign out, stop listeners and switch off app"
-              >
-                <Power className="w-4 h-4 shrink-0" />
-                <span>Switch Off / Exit App</span>
-              </button>
-            </div>
           </div>
 
-          {/* Sidebar Bottom "Grow Your Business With Us..." Card */}
-          <div className="m-2.5 rounded-xl bg-gradient-to-b from-[#DBEAFE] to-[#BFDBFE] p-3 text-center text-[#0D47A1] shadow-inner border border-white/40">
-            <svg viewBox="0 0 180 72" className="w-full h-14 mx-auto mb-1" aria-hidden="true">
-              <rect x="10" y="54" width="160" height="4" rx="2" fill="#93C5FD" />
-              <path d="M25 52 L55 24 L125 24 L150 52 Z" fill="#1E40AF" opacity="0.2" />
-              <rect x="44" y="24" width="66" height="24" rx="3" fill="#0D47A1" />
-              <path d="M112 30 L132 30 L138 40 L138 48 L112 48 Z" fill="#FFFFFF" />
-              <circle cx="58" cy="50" r="6" fill="#0F172A" />
-              <circle cx="96" cy="50" r="6" fill="#0F172A" />
-              <circle cx="128" cy="50" r="6" fill="#0F172A" />
-            </svg>
-            <p className="text-xs font-extrabold italic leading-tight">
-              Grow Your
-              <br />
-              Business With Us...
-            </p>
+          {/* Single Red Switch Off Button Fixed at Bottom of Sidebar */}
+          <div className="p-2.5 border-t border-white/15 bg-[#0A347A]">
+            <button
+              type="button"
+              onClick={() => void handleSwitchOffExitApp()}
+              className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-lg text-xs font-extrabold bg-red-600 hover:bg-red-700 text-white shadow-md transition-all cursor-pointer"
+              title="Flush sync, clean temp cache, sign out, stop listeners and switch off app"
+            >
+              <Power className="w-4 h-4 shrink-0" />
+              <span>Switch Off</span>
+            </button>
           </div>
         </aside>
 
@@ -4489,7 +4521,7 @@ export default function App() {
 
             {activeTab === 'master' && (
               <MasterModule
-                key={`master_${masterInitialTab}_${masterFocusNonce}`}
+                key={`master_${masterInitialTab}_${masterDedicatedSheet ? 'single' : 'all'}_${masterFocusNonce}`}
                 ownerUid={workspaceUid}
                 readOnly={getSheetAccess('master') === 'view'}
                 activeFy={activeFy}
@@ -4504,6 +4536,8 @@ export default function App() {
                 staffCommissions={staffCommissions}
                 company={companySettings}
                 initialTab={masterInitialTab}
+                dedicatedSheet={masterDedicatedSheet}
+                onShowAllSheets={() => setMasterDedicatedSheet(false)}
                 onOpenPodScanner={() => openOrSwitchTab('podScanner')}
                 onPreviewPdf={handlePreviewPdf}
                 onShowConfirm={handleShowConfirm}
@@ -4811,64 +4845,6 @@ export default function App() {
                 onPreviewPdf={handlePreviewPdf}
                 onShowConfirm={handleShowConfirm}
               />
-            )}
-
-            {activeTab === 'guide' && (
-              <UserGuideModule
-                company={companySettings}
-                driveAccessToken={driveAccessToken}
-                onConnectDrive={() => handleGoogleDriveConnect(true)}
-                onPreviewPdf={handlePreviewPdf}
-              />
-            )}
-
-            {activeTab === 'about' && (
-              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden max-w-4xl">
-                <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-5 py-3.5 flex items-center gap-3">
-                  <DrcTriangleLogo className="w-10 h-10 shrink-0" />
-                  <div>
-                    <h2 className="text-base font-extrabold">{companySettings.companyName}</h2>
-                    <p className="text-xs text-blue-100">Proprietor: Subhajit Saha · Kolkata Head Office</p>
-                  </div>
-                </div>
-                <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-slate-700">
-                  <div className="space-y-1.5">
-                    <p className="font-bold text-slate-900 text-sm">Registered Office &amp; Tax IDs</p>
-                    <p><span className="font-semibold">Address:</span> {companySettings.address}</p>
-                    <p><span className="font-semibold">PAN No:</span> <span className="font-mono-num">{companySettings.pan}</span></p>
-                    <p><span className="font-semibold">GSTIN:</span> <span className="font-mono-num">{companySettings.gstin}</span></p>
-                    <p><span className="font-semibold">MSME UDYAM:</span> <span className="font-mono-num">{companySettings.msme}</span></p>
-                    <p><span className="font-semibold">HSN / SAC:</span> <span className="font-mono-num">{companySettings.hsn}</span></p>
-                    <p><span className="font-semibold">Contact:</span> {companySettings.phones} · {companySettings.email}</p>
-                  </div>
-                  <div className="space-y-1.5">
-                    <p className="font-bold text-slate-900 text-sm">Banking &amp; Official Stamp</p>
-                    {isEffectiveMasterAdmin ? (
-                      <>
-                        <p><span className="font-semibold">Bank:</span> {companySettings.bankName} ({companySettings.bankBranch})</p>
-                        <p><span className="font-semibold">A/C No:</span> <span className="font-mono-num">{companySettings.accountNo}</span></p>
-                        <p><span className="font-semibold">IFSC / SWIFT:</span> <span className="font-mono-num">{companySettings.ifsc} / {companySettings.swift}</span></p>
-                        {companySettings.customStampDataUrl ? (
-                          <img
-                            src={companySettings.customStampDataUrl}
-                            alt="DRC Authorized Stamp"
-                            className="h-20 object-contain mt-2 border border-slate-200 rounded p-1"
-                          />
-                        ) : (
-                          <p className="text-[11px] text-slate-500 mt-2">
-                            Upload official company stamp &amp; signature inside Settings.
-                          </p>
-                        )}
-                      </>
-                    ) : (
-                      <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 flex items-center gap-2 mt-1">
-                        <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-                        <span>Bank Account Details &amp; Digital Stamp are locked to Master Admin only.</span>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
             )}
             </Suspense>
             </ErrorBoundary>
@@ -5831,6 +5807,44 @@ export default function App() {
                   </button>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Classic FoxPro F1 Keyboard Shortcuts Modal */}
+      {f1HelpModalOpen && erpSession && (
+        <div
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-slate-900/60 p-3 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="FoxPro Keyboard Shortcuts"
+          onClick={() => setF1HelpModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border-2 border-[#0D47A1] shadow-2xl overflow-hidden text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1565C0] text-white px-4 py-2.5 flex items-center justify-between">
+              <span className="text-sm font-extrabold">Classic FoxPro Keyboard Shortcuts</span>
+              <button
+                type="button"
+                onClick={() => setF1HelpModalOpen(false)}
+                className="p-1 rounded hover:bg-white/15 cursor-pointer"
+                aria-label="Close Shortcuts"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-2 text-slate-800">
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>Enter</strong> : Next Field / Recall by No</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>Shift + Enter</strong> : Previous Field</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>F2</strong> : Pop-Up Search / Tally Jump</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>F7 / Ctrl+N</strong> : New Entry / New CN Tab</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>F8 / Ctrl+S</strong> : Save / Yes Record</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>F9 / Ctrl+Home</strong> : Print Active Sheet</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>F5</strong> : Refresh &amp; Flush Sync</div>
+              <div className="p-2 rounded bg-slate-50 border border-slate-200"><strong>Y / N / Esc</strong> : Confirm Yes / No / Back</div>
             </div>
           </div>
         </div>

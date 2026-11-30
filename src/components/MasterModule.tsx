@@ -39,6 +39,7 @@ import {
   DriveFolderName,
   Invoice,
   LorryHire,
+  MultiRoleEntityRow,
   Party,
   StaffCommissionEntry,
   TransactionRecord,
@@ -111,6 +112,8 @@ import { PinCountryInputs, useAutoPinLookup } from './CityPinCountryAutoFill';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { dataUrlToFile } from '../lib/cameraHelper';
 import { computeTallyRoleLedger, LedgerRoleType, TallyLedgerStatement } from '../lib/tallyLedgerEngine';
+import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
+import { compareDocNumbersNaturally } from '../lib/dedupeAndSort';
 
 export type MasterTabId = 'parties' | 'owners' | 'brokers' | 'vehicles' | 'drivers';
 type KycEntityRole = 'Lorry Owner' | 'Broker' | 'Vehicle' | 'Driver';
@@ -130,6 +133,8 @@ interface MasterModuleProps {
   staffCommissions?: StaffCommissionEntry[];
   company?: CompanySettings;
   initialTab?: MasterTabId;
+  dedicatedSheet?: boolean;
+  onShowAllSheets?: () => void;
   initialEditParty?: Party | null;
   onClearInitialEditParty?: () => void;
   onOpenPodScanner?: () => void;
@@ -192,6 +197,8 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   staffCommissions = [],
   company,
   initialTab = 'parties',
+  dedicatedSheet = false,
+  onShowAllSheets,
   initialEditParty = null,
   onClearInitialEditParty,
   onOpenPodScanner,
@@ -283,7 +290,14 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     deedDate: string;
     pan: string;
     phone: string;
+    aadhaarNo?: string;
+    bankName?: string;
+    bankAccountNo?: string;
+    bankIfsc?: string;
+    tdsRatePct?: number;
   }>>([]);
+  const [oMode, setOMode] = useState<'S' | 'M'>('S');
+  const [oTdsPct, setOTdsPct] = useState('0');
   const [oPhone, setOPhone] = useState('');
   const [oAddr, setOAddr] = useState('');
   const [oPinCode, setOPinCode] = useState('');
@@ -299,6 +313,9 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   // Broker form + Inline Edit state
   const [editingBrokerId, setEditingBrokerId] = useState<string | null>(null);
   const [bName, setBName] = useState('');
+  const [bMode, setBMode] = useState<'S' | 'M'>('S');
+  const [bTdsPct, setBTdsPct] = useState('0');
+  const [bAdditionalBrokers, setBAdditionalBrokers] = useState<MultiRoleEntityRow[]>([]);
   const [bPhone, setBPhone] = useState('');
   const [bAddr, setBAddr] = useState('');
   const [bPinCode, setBPinCode] = useState('');
@@ -334,6 +351,9 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   // Driver form + Inline Edit state
   const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
   const [dName, setDName] = useState('');
+  const [dMode, setDMode] = useState<'S' | 'M'>('S');
+  const [dTdsPct, setDTdsPct] = useState('0');
+  const [dAdditionalDrivers, setDAdditionalDrivers] = useState<MultiRoleEntityRow[]>([]);
   const [dDl, setDDl] = useState('');
   const [dExp, setDExp] = useState('');
   const [dPhone, setDPhone] = useState('');
@@ -445,32 +465,38 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
   const filteredParties = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return activePartyDirectory;
-    return activePartyDirectory.filter((p) =>
-      `${p.name} ${p.partyType} ${p.gstin || ''} ${p.phone || ''} ${p.address || ''} ${p.tradeLicenseNo || ''}`
-        .toLowerCase()
-        .includes(q)
-    );
+    const list = !q
+      ? activePartyDirectory
+      : activePartyDirectory.filter((p) =>
+          `${p.name} ${p.partyType} ${p.gstin || ''} ${p.phone || ''} ${p.address || ''} ${p.tradeLicenseNo || ''}`
+            .toLowerCase()
+            .includes(q)
+        );
+    return [...list].sort((a, b) => compareDocNumbersNaturally(a.name, b.name, 'asc'));
   }, [activePartyDirectory, debouncedSearch]);
 
   const filteredOwners = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return ownersList;
-    return ownersList.filter((o) =>
-      `${o.name} ${o.phone || ''} ${o.pan || ''} ${o.aadhaarNo || ''} ${o.gstin || ''} ${o.bankAccountNo || ''}`
-        .toLowerCase()
-        .includes(q)
-    );
+    const list = !q
+      ? ownersList
+      : ownersList.filter((o) =>
+          `${o.name} ${o.phone || ''} ${o.pan || ''} ${o.aadhaarNo || ''} ${o.gstin || ''} ${o.bankAccountNo || ''}`
+            .toLowerCase()
+            .includes(q)
+        );
+    return [...list].sort((a, b) => compareDocNumbersNaturally(a.name, b.name, 'asc'));
   }, [ownersList, debouncedSearch]);
 
   const filteredBrokers = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return brokersList;
-    return brokersList.filter((b) =>
-      `${b.name} ${b.phone || ''} ${b.gstin || ''} ${b.tradeLicenseNo || ''} ${b.pan || ''} ${b.aadhaarNo || ''}`
-        .toLowerCase()
-        .includes(q)
-    );
+    const list = !q
+      ? brokersList
+      : brokersList.filter((b) =>
+          `${b.name} ${b.phone || ''} ${b.gstin || ''} ${b.tradeLicenseNo || ''} ${b.pan || ''} ${b.aadhaarNo || ''}`
+            .toLowerCase()
+            .includes(q)
+        );
+    return [...list].sort((a, b) => compareDocNumbersNaturally(a.name, b.name, 'asc'));
   }, [brokersList, debouncedSearch]);
 
   const filteredVehicles = useMemo(() => {
@@ -478,10 +504,12 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       ? vehicles.filter((v) => matchesMasterFinancialYear(v.financialYear, activeFy))
       : vehicles;
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((v) =>
-      `${v.truckNo} ${v.ownerName} ${v.vehicleType || ''} ${v.ownerPhone || ''}`.toLowerCase().includes(q)
-    );
+    const list = !q
+      ? base
+      : base.filter((v) =>
+          `${v.truckNo} ${v.ownerName} ${v.vehicleType || ''} ${v.ownerPhone || ''}`.toLowerCase().includes(q)
+        );
+    return [...list].sort((a, b) => compareDocNumbersNaturally(a.truckNo, b.truckNo, 'asc'));
   }, [vehicles, activeFy, debouncedSearch]);
 
   const filteredDrivers = useMemo(() => {
@@ -490,10 +518,12 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       : drivers;
     const base = filterStrictDrivers(fyDrv, parties);
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter((d) =>
-      `${d.name} ${d.dlNo} ${d.phone || ''} ${d.panNo || ''} ${d.aadhaarNo || ''}`.toLowerCase().includes(q)
-    );
+    const list = !q
+      ? base
+      : base.filter((d) =>
+          `${d.name} ${d.dlNo} ${d.phone || ''} ${d.panNo || ''} ${d.aadhaarNo || ''}`.toLowerCase().includes(q)
+        );
+    return [...list].sort((a, b) => compareDocNumbersNaturally(a.name, b.name, 'asc'));
   }, [drivers, parties, activeFy, debouncedSearch]);
 
   const resetPartyForm = () => {
@@ -565,6 +595,8 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setODeedNo('');
     setODeedDate('');
     setOAdditionalOwners([]);
+    setOMode('S');
+    setOTdsPct('0');
     setOPhone('');
     setOAddr('');
     setOPinCode('');
@@ -589,17 +621,23 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setOSecondOwner(o.secondOwnerName || '');
     setODeedNo(o.deedNo || '');
     setODeedDate(o.deedDate || '');
-    setOAdditionalOwners(
-      Array.isArray(o.additionalOwners)
-        ? o.additionalOwners.map((ao) => ({
-            ownerName: ao.ownerName || '',
-            deedNo: ao.deedNo || '',
-            deedDate: ao.deedDate || '',
-            pan: ao.pan || '',
-            phone: ao.phone || '',
-          }))
-        : []
-    );
+    const mappedAdditional = Array.isArray(o.additionalOwners)
+      ? o.additionalOwners.map((ao) => ({
+          ownerName: ao.ownerName || '',
+          deedNo: ao.deedNo || '',
+          deedDate: ao.deedDate || '',
+          pan: ao.pan || '',
+          phone: ao.phone || '',
+          aadhaarNo: ao.aadhaarNo || '',
+          bankName: ao.bankName || '',
+          bankAccountNo: ao.bankAccountNo || '',
+          bankIfsc: ao.bankIfsc || '',
+          tdsRatePct: ao.tdsRatePct ?? 0,
+        }))
+      : [];
+    setOAdditionalOwners(mappedAdditional);
+    setOMode(o.roleMode || (mappedAdditional.length > 0 || o.secondOwnerName ? 'M' : 'S'));
+    setOTdsPct(String(o.tdsRatePct ?? 0));
     setOPhone(o.phone || '');
     setOAddr(o.address || '');
     setOPinCode(o.pinCode || '');
@@ -618,6 +656,9 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerBrokerId('');
     setPickerBrokerText('');
     setBName('');
+    setBMode('S');
+    setBTdsPct('0');
+    setBAdditionalBrokers([]);
     setBPhone('');
     setBAddr('');
     setBPinCode('');
@@ -638,6 +679,10 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerBrokerId(b.id);
     setPickerBrokerText(b.name);
     setBName(b.name || '');
+    const extras = Array.isArray(b.additionalBrokers) ? b.additionalBrokers : [];
+    setBAdditionalBrokers(extras);
+    setBMode(b.roleMode || (extras.length > 0 ? 'M' : 'S'));
+    setBTdsPct(String(b.tdsRatePct ?? 0));
     setBPhone(b.phone || '');
     setBAddr(b.address || '');
     setBPinCode(b.pinCode || '');
@@ -702,6 +747,9 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerDriverId('');
     setPickerDriverText('');
     setDName('');
+    setDMode('S');
+    setDTdsPct('0');
+    setDAdditionalDrivers([]);
     setDDl('');
     setDExp('');
     setDPhone('');
@@ -721,6 +769,10 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerDriverId(d.id);
     setPickerDriverText(d.name);
     setDName(d.name || '');
+    const extras = Array.isArray(d.additionalDrivers) ? d.additionalDrivers : [];
+    setDAdditionalDrivers(extras);
+    setDMode(d.roleMode || (extras.length > 0 ? 'M' : 'S'));
+    setDTdsPct(String(d.tdsRatePct ?? 0));
     setDDl(d.dlNo || '');
     setDExp(d.dlExpiry || '');
     setDPhone(d.phone || '');
@@ -839,16 +891,26 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         secondOwnerName: oSecondOwner.trim(),
         deedNo: oDeedNo.trim().toUpperCase(),
         deedDate: oDeedDate,
-        additionalOwners: oAdditionalOwners
-          .filter((ao) => ao.ownerName.trim() || ao.deedNo.trim())
-          .slice(0, 20)
-          .map((ao) => ({
-            ownerName: ao.ownerName.trim(),
-            deedNo: ao.deedNo.trim().toUpperCase(),
-            deedDate: ao.deedDate || '',
-            pan: ao.pan.trim().toUpperCase(),
-            phone: ao.phone.trim(),
-          })),
+        additionalOwners:
+          oMode === 'M'
+            ? oAdditionalOwners
+                .filter((ao) => ao.ownerName.trim() || ao.deedNo.trim())
+                .slice(0, 20)
+                .map((ao) => ({
+                  ownerName: ao.ownerName.trim(),
+                  deedNo: ao.deedNo.trim().toUpperCase(),
+                  deedDate: ao.deedDate || '',
+                  pan: ao.pan.trim().toUpperCase(),
+                  phone: ao.phone.trim(),
+                  aadhaarNo: (ao.aadhaarNo || '').trim(),
+                  bankName: (ao.bankName || '').trim(),
+                  bankAccountNo: (ao.bankAccountNo || '').trim(),
+                  bankIfsc: (ao.bankIfsc || '').trim().toUpperCase(),
+                  tdsRatePct: Number(ao.tdsRatePct) || 0,
+                }))
+            : [],
+        roleMode: oMode,
+        tdsRatePct: Number(oTdsPct) || 0,
         partyType: 'TruckOwner',
         phone: oPhone.trim(),
         address: oAddr.trim(),
@@ -870,7 +932,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Lorry Owner "${primaryOwnerName}".`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Lorry Owner "${primaryOwnerName}" to OWNER.DBF.`);
     resetOwnerForm();
   };
 
@@ -894,6 +956,23 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       {
         name: bName.trim(),
         partyType: 'Broker',
+        roleMode: bMode,
+        tdsRatePct: Number(bTdsPct) || 0,
+        additionalBrokers:
+          bMode === 'M'
+            ? bAdditionalBrokers
+                .filter((ab) => ab.name.trim())
+                .slice(0, 20)
+                .map((ab) => ({
+                  name: ab.name.trim(),
+                  pan: (ab.pan || '').trim().toUpperCase(),
+                  mobile: (ab.mobile || '').trim(),
+                  bankName: (ab.bankName || '').trim(),
+                  bankAccountNo: (ab.bankAccountNo || '').trim(),
+                  bankIfsc: (ab.bankIfsc || '').trim().toUpperCase(),
+                  tdsRatePct: Number(ab.tdsRatePct) || 0,
+                }))
+            : [],
         phone: bPhone.trim(),
         address: bAddr.trim(),
         pinCode: bPinCode.trim(),
@@ -915,7 +994,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Broker "${bName.trim()}".`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Broker "${bName.trim()}" to BROKER.DBF.`);
     resetBrokerForm();
   };
 
@@ -950,7 +1029,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Vehicle "${vTruck.trim().toUpperCase()}".`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Vehicle "${vTruck.trim().toUpperCase()}" to VEHICLE.DBF.`);
     resetVehicleForm();
   };
 
@@ -964,6 +1043,25 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       targetId,
       {
         name: dName.trim(),
+        roleMode: dMode,
+        tdsRatePct: Number(dTdsPct) || 0,
+        additionalDrivers:
+          dMode === 'M'
+            ? dAdditionalDrivers
+                .filter((ad) => ad.name.trim())
+                .slice(0, 20)
+                .map((ad) => ({
+                  name: ad.name.trim(),
+                  pan: (ad.pan || '').trim().toUpperCase(),
+                  dlNo: (ad.dlNo || '').trim().toUpperCase(),
+                  dlExpiry: ad.dlExpiry || '',
+                  mobile: (ad.mobile || '').trim(),
+                  bankName: (ad.bankName || '').trim(),
+                  bankAccountNo: (ad.bankAccountNo || '').trim(),
+                  bankIfsc: (ad.bankIfsc || '').trim().toUpperCase(),
+                  tdsRatePct: Number(ad.tdsRatePct) || 0,
+                }))
+            : [],
         dlNo: dDl.trim().toUpperCase(),
         dlExpiry: dExp,
         phone: dPhone.trim(),
@@ -981,7 +1079,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Driver "${dName.trim()}".`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Driver "${dName.trim()}" to DRIVER.DBF.`);
     resetDriverForm();
   };
 
@@ -2894,98 +2992,135 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
           e.target.value = '';
         }}
       />
-      <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setTab('parties')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              tab === 'parties' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            Parties &amp; Ledgers ({customerPartiesList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('owners')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              tab === 'owners' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <UserCog className="w-4 h-4" />
-            Lorry Owners ({ownersList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('brokers')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              tab === 'brokers' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Briefcase className="w-4 h-4" />
-            Brokers ({brokersList.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('vehicles')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              tab === 'vehicles' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <Truck className="w-4 h-4" />
-            Lorry Register ({vehicles.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('drivers')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
-              tab === 'drivers' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
-            }`}
-          >
-            <UserCheck className="w-4 h-4" />
-            Drivers &amp; KYC ({drivers.length})
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5 pr-1">
-          <Search className="w-3.5 h-3.5 text-slate-500" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter table..."
-            className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs w-44 focus:outline-none focus:ring-2 focus:ring-blue-600"
-          />
-        </div>
-      </div>
-
-      {/* Unified Master Sequence Strip + Auto-Lock Sheet Control */}
-      <div className="bg-blue-50/80 border border-blue-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-extrabold text-blue-950 mr-1">Unified Master Chain:</span>
-          {([
-            { id: 'owners', label: '1. Lorry Owner' },
-            { id: 'drivers', label: '2. Driver' },
-            { id: 'vehicles', label: '3. Vehicles' },
-            { id: 'brokers', label: '4. Broker' },
-          ] as Array<{ id: 'owners' | 'drivers' | 'vehicles' | 'brokers'; label: string }>).map((step, idx) => (
-            <React.Fragment key={step.id}>
-              {idx > 0 && <span className="text-slate-400 font-bold">&rarr;</span>}
+      {dedicatedSheet ? (
+        <div className="bg-gradient-to-r from-[#0D47A1] to-[#1565C0] text-white rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold uppercase">
+              {tab === 'owners'
+                ? 'OWNER.DBF · Separate Owner Details & Table'
+                : tab === 'drivers'
+                ? 'DRIVER.DBF · Separate Drivers Details & Table'
+                : tab === 'brokers'
+                ? 'BROKER.DBF · Separate Brokers Details & Table'
+                : tab === 'vehicles'
+                ? 'VEHICLE.DBF · Separate Vehicle Details & Table'
+                : 'PARTY.DBF · Separate Party Master & Table'}
+            </span>
+            {onShowAllSheets && (
               <button
                 type="button"
-                onClick={() => setTab(step.id)}
-                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
-                  tab === step.id
-                    ? 'bg-[#0D47A1] text-white'
-                    : 'bg-white border border-blue-200 text-blue-900 hover:bg-blue-100'
+                onClick={onShowAllSheets}
+                className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Show All 5 Master Tabs
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Search className="w-3.5 h-3.5 text-amber-200" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter separate table..."
+              className="px-2.5 py-1 rounded-lg bg-white text-slate-900 text-xs w-48 focus:outline-none focus:ring-2 focus:ring-amber-300"
+            />
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTab('parties')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                  tab === 'parties' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
                 }`}
               >
-                {step.label}
+                <Users className="w-4 h-4" />
+                Parties &amp; Ledgers ({customerPartiesList.length})
               </button>
-            </React.Fragment>
-          ))}
-        </div>
+              <button
+                type="button"
+                onClick={() => setTab('owners')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                  tab === 'owners' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <UserCog className="w-4 h-4" />
+                Owner Details ({ownersList.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('brokers')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                  tab === 'brokers' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Briefcase className="w-4 h-4" />
+                Brokers Details ({brokersList.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('vehicles')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                  tab === 'vehicles' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <Truck className="w-4 h-4" />
+                Vehicle Details ({vehicles.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('drivers')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer ${
+                  tab === 'drivers' ? 'bg-[#0D47A1] text-white' : 'text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+                Drivers Details ({drivers.length})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 pr-1">
+              <Search className="w-3.5 h-3.5 text-slate-500" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter table..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs w-44 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+          </div>
+
+          {/* Unified Master Sequence Strip + Auto-Lock Sheet Control */}
+          <div className="bg-blue-50/80 border border-blue-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-extrabold text-blue-950 mr-1">Separate DBF Tables:</span>
+              {([
+                { id: 'owners', label: '1. Owner Details (OWNER.DBF)' },
+                { id: 'drivers', label: '2. Drivers Details (DRIVER.DBF)' },
+                { id: 'vehicles', label: '3. Vehicle Details (VEHICLE.DBF)' },
+                { id: 'brokers', label: '4. Brokers Details (BROKER.DBF)' },
+              ] as Array<{ id: 'owners' | 'drivers' | 'vehicles' | 'brokers'; label: string }>).map((step, idx) => (
+                <React.Fragment key={step.id}>
+                  {idx > 0 && <span className="text-slate-400 font-bold">&middot;</span>}
+                  <button
+                    type="button"
+                    onClick={() => setTab(step.id)}
+                    className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                      tab === step.id
+                        ? 'bg-[#0D47A1] text-white'
+                        : 'bg-white border border-blue-200 text-blue-900 hover:bg-blue-100'
+                    }`}
+                  >
+                    {step.label}
+                  </button>
+                </React.Fragment>
+              ))}
+            </div>
         {tab !== 'parties' && (
           <button
             type="button"
@@ -3015,6 +3150,8 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
           </button>
         )}
       </div>
+        </>
+      )}
 
       {statusMsg && (
         <div className="px-4 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2">
@@ -3661,25 +3798,70 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
                 />
               </div>
-              <div className="md:col-span-4 rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-[#0D47A1]">
-                    Additional Co-Owners / Deed / Agreement Holders ({oAdditionalOwners.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setOAdditionalOwners((prev) =>
-                        prev.length < 20
-                          ? [...prev, { ownerName: '', deedNo: '', deedDate: '', pan: '', phone: '' }]
-                          : prev
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[11px] font-bold cursor-pointer"
-                  >
-                    + Add 2nd / Multi-Owner / Agreement Holder
-                  </button>
-                </div>
+              <div className="md:col-span-4 space-y-2">
+                <MultiRoleEntitySelector
+                  roleLabel="Owner"
+                  mode={oMode}
+                  onModeChange={setOMode}
+                  rows={oAdditionalOwners.map((ao) => ({
+                    name: ao.ownerName,
+                    pan: ao.pan,
+                    mobile: ao.phone,
+                    aadhaarNo: ao.aadhaarNo,
+                    bankName: ao.bankName,
+                    bankAccountNo: ao.bankAccountNo,
+                    bankIfsc: ao.bankIfsc,
+                    tdsRatePct: ao.tdsRatePct,
+                    deedNo: ao.deedNo,
+                    deedDate: ao.deedDate,
+                  }))}
+                  onChangeRows={(nextRows) =>
+                    setOAdditionalOwners(
+                      nextRows.map((r) => ({
+                        ownerName: r.name,
+                        deedNo: r.deedNo || '',
+                        deedDate: r.deedDate || '',
+                        pan: r.pan || '',
+                        phone: r.mobile || '',
+                        aadhaarNo: r.aadhaarNo || '',
+                        bankName: r.bankName || '',
+                        bankAccountNo: r.bankAccountNo || '',
+                        bankIfsc: r.bankIfsc || '',
+                        tdsRatePct: r.tdsRatePct ?? 0,
+                      }))
+                    )
+                  }
+                  primarySummary={{
+                    name: oFirstOwner || oName,
+                    pan: oPan,
+                    mobile: oPhone,
+                    bankName: oBankName,
+                    bankAccountNo: oBankAcc,
+                    bankIfsc: oBankIfsc,
+                    tdsRatePct: Number(oTdsPct) || 0,
+                  }}
+                  disabled={readOnly || blockLocks.owners}
+                />
+                {oMode === 'M' && (
+                  <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-[#0D47A1]">
+                        Deed / Agreement Holders Sync ({oAdditionalOwners.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOAdditionalOwners((prev) =>
+                            prev.length < 20
+                              ? [...prev, { ownerName: '', deedNo: '', deedDate: '', pan: '', phone: '' }]
+                              : prev
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        + Add Co-Owner / Deed
+                      </button>
+                    </div>
                 {oAdditionalOwners.map((ao, idx) => (
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center bg-white p-2 rounded border border-slate-200">
                     <input
@@ -3748,6 +3930,20 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                     </div>
                   </div>
                 ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Owner TDS %</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="30"
+                  value={oTdsPct}
+                  onChange={(e) => setOTdsPct(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                />
               </div>
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Phone</label>
@@ -4079,12 +4275,43 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 />
               </div>
               <div>
+                <label className="block font-semibold text-slate-700 mb-1">Broker TDS %</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="30"
+                  value={bTdsPct}
+                  onChange={(e) => setBTdsPct(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                />
+              </div>
+              <div>
                 <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹ Cr)</label>
                 <input
                   type="number"
                   value={bOpening}
                   onChange={(e) => setBOpening(e.target.value)}
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <MultiRoleEntitySelector
+                  roleLabel="Broker"
+                  mode={bMode}
+                  onModeChange={setBMode}
+                  rows={bAdditionalBrokers}
+                  onChangeRows={setBAdditionalBrokers}
+                  primarySummary={{
+                    name: bName,
+                    pan: bPan,
+                    mobile: bPhone,
+                    bankName: bBankName,
+                    bankAccountNo: bBankAcc,
+                    bankIfsc: bBankIfsc,
+                    tdsRatePct: Number(bTdsPct) || 0,
+                  }}
+                  disabled={readOnly || blockLocks.brokers}
                 />
               </div>
             </div>
@@ -4596,6 +4823,39 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                   value={dBankIfsc}
                   onChange={(e) => setDBankIfsc(e.target.value.toUpperCase())}
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Driver TDS %</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="30"
+                  value={dTdsPct}
+                  onChange={(e) => setDTdsPct(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                />
+              </div>
+              <div className="md:col-span-4">
+                <MultiRoleEntitySelector
+                  roleLabel="Driver"
+                  mode={dMode}
+                  onModeChange={setDMode}
+                  rows={dAdditionalDrivers}
+                  onChangeRows={setDAdditionalDrivers}
+                  primarySummary={{
+                    name: dName,
+                    pan: dPan,
+                    dlNo: dDl,
+                    dlExpiry: dExp,
+                    mobile: dPhone,
+                    bankName: dBankName,
+                    bankAccountNo: dBankAcc,
+                    bankIfsc: dBankIfsc,
+                    tdsRatePct: Number(dTdsPct) || 0,
+                  }}
+                  disabled={readOnly || blockLocks.drivers}
                 />
               </div>
             </div>

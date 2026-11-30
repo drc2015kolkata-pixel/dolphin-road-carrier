@@ -1382,14 +1382,6 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => onOpenTab('guide')}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-purple-50 hover:border-purple-300 text-slate-800 font-semibold transition-colors cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4 text-purple-600 shrink-0" />
-                <span>Bilingual Operating Book</span>
-              </button>
-              <button
-                type="button"
                 onClick={() => onOpenTab('backup')}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-slate-800 font-semibold transition-colors cursor-pointer"
               >

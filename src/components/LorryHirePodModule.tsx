@@ -39,6 +39,7 @@ import {
   LorryAdvanceRow,
   LorryHire,
   MultiDriverRow,
+  MultiRoleEntityRow,
   MultiVehicleDetailRow,
   Party,
   StaffAccount,
@@ -116,6 +117,11 @@ import {
   startUsbScannerFolderWatcher,
   UsbScannerWatcherHandle,
 } from '../lib/usbScannerWatch';
+import {
+  dedupeAndSortConsignments,
+  dedupeAndSortLorryHires,
+} from '../lib/dedupeAndSort';
+import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
 
 interface LorryHirePodModuleProps {
   ownerUid: string;
@@ -271,8 +277,14 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [selectedOwnerId, setSelectedOwnerId] = useState('');
+  const [ownerMode, setOwnerMode] = useState<'S' | 'M'>('S');
+  const [additionalOwners, setAdditionalOwners] = useState<MultiRoleEntityRow[]>([]);
+  const [ownerTdsPct, setOwnerTdsPct] = useState(0);
   const [brokerName, setBrokerName] = useState('');
   const [selectedBrokerId, setSelectedBrokerId] = useState('');
+  const [brokerMode, setBrokerMode] = useState<'S' | 'M'>('S');
+  const [additionalBrokers, setAdditionalBrokers] = useState<MultiRoleEntityRow[]>([]);
+  const [brokerTdsPct, setBrokerTdsPct] = useState(0);
   const [fromCity, setFromCity] = useState('KOLKATA');
   const [fromPinCode, setFromPinCode] = useState('700001');
   const [fromCountry, setFromCountry] = useState<SupportedCountry>('India');
@@ -301,6 +313,8 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [multiVehicleRows, setMultiVehicleRows] = useState<MultiVehicleDetailRow[]>([]);
   const [driverName, setDriverName] = useState('');
   const [selectedDriverId, setSelectedDriverId] = useState('');
+  const [driverMode, setDriverMode] = useState<'S' | 'M'>('S');
+  const [driverTdsPct, setDriverTdsPct] = useState(0);
   const [driverMobile, setDriverMobile] = useState('');
   const [driverDlNo, setDriverDlNo] = useState('');
   const [driverDlExpiry, setDriverDlExpiry] = useState('');
@@ -474,12 +488,17 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   ]);
 
   const indexedHires = useMemo(() => {
-    const sorted = [...lorryHires].sort((a, b) => (b.cnDate || '').localeCompare(a.cnDate || ''));
+    const sorted = dedupeAndSortLorryHires(lorryHires, 'asc');
     return sorted.map((h) => ({
       item: h,
       haystack: `${h.cnNo || ''} ${h.truckNo || ''} ${h.ownerName || ''} ${h.brokerName || ''} ${h.toCity || ''} ${h.branchCode || ''}`.toLowerCase(),
     }));
   }, [lorryHires]);
+
+  const sortedUniqueConsignments = useMemo(
+    () => dedupeAndSortConsignments(consignments, 'asc'),
+    [consignments]
+  );
 
   const filteredHires = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
@@ -514,7 +533,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       setCnDate(cn.cnDate);
       setTruckNo(cn.truckNo);
       setOwnerName(cn.ownerName || '');
+      setOwnerMode(cn.ownerMode || ((cn.additionalOwners?.length || 0) > 0 ? 'M' : 'S'));
+      setAdditionalOwners(cn.additionalOwners || []);
+      setOwnerTdsPct(Number(cn.ownerTdsPct || 0));
       setBrokerName(cn.brokerName || '');
+      setBrokerMode(cn.brokerMode || ((cn.additionalBrokers?.length || 0) > 0 ? 'M' : 'S'));
+      setAdditionalBrokers(cn.additionalBrokers || []);
+      setBrokerTdsPct(Number(cn.brokerTdsPct || 0));
       setFromCity(cn.fromCity);
       setToCity(cn.toCity);
       const cnMultiVeh = Boolean(
@@ -530,6 +555,8 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           : (cn.extraVehicles || []).map((t) => ({ truckNo: t, transshipmentPoint: '', hireAmount: 0 }))
       );
       setDriverName(cn.driverName || '');
+      setDriverMode(cn.driverMode || (cn.hasMultiDriver || (cn.extraDrivers?.length || 0) > 0 ? 'M' : 'S'));
+      setDriverTdsPct(Number(cn.driverTdsPct || 0));
       setDriverMobile(cn.driverMobile || '');
       setDriverDlNo(cn.driverDlNo || '');
       setDriverDlExpiry(cn.driverDlExpiry || '');
@@ -577,10 +604,18 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setMultiVehicleRows([]);
     setOwnerName('');
     setSelectedOwnerId('');
+    setOwnerMode('S');
+    setAdditionalOwners([]);
+    setOwnerTdsPct(0);
     setBrokerName('');
     setSelectedBrokerId('');
+    setBrokerMode('S');
+    setAdditionalBrokers([]);
+    setBrokerTdsPct(0);
     setDriverName('');
     setSelectedDriverId('');
+    setDriverMode('S');
+    setDriverTdsPct(0);
     setDriverMobile('');
     setDriverDlNo('');
     setDriverDlExpiry('');
@@ -659,8 +694,16 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         : Number(h.hireAmount || 0);
 
     setOwnerName(h.ownerName || '');
+    setOwnerMode(h.ownerMode || ((h.additionalOwners?.length || 0) > 0 ? 'M' : 'S'));
+    setAdditionalOwners(h.additionalOwners || []);
+    setOwnerTdsPct(Number(h.ownerTdsPct || 0));
     setBrokerName(h.brokerName || '');
+    setBrokerMode(h.brokerMode || ((h.additionalBrokers?.length || 0) > 0 ? 'M' : 'S'));
+    setAdditionalBrokers(h.additionalBrokers || []);
+    setBrokerTdsPct(Number(h.brokerTdsPct || 0));
     setDriverName(h.driverName || '');
+    setDriverMode(h.driverMode || (h.hasMultiDriver || (h.extraDrivers?.length || 0) > 0 ? 'M' : 'S'));
+    setDriverTdsPct(Number(h.driverTdsPct || 0));
     setDriverMobile(h.driverMobile || '');
     setDriverDlNo(h.driverDlNo || '');
     setDriverDlExpiry(h.driverDlExpiry || '');
@@ -785,14 +828,22 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
             .filter((r) => r.truckNo.trim() || (r.hireAmount || 0) > 0)
             .slice(0, 50),
           ownerName: ownerName.trim().slice(0, 140),
+          ownerMode,
+          additionalOwners: ownerMode === 'M' ? additionalOwners.filter((o) => o.name.trim()).slice(0, 20) : [],
+          ownerTdsPct: Number(ownerTdsPct) || 0,
           brokerName: brokerName.trim().slice(0, 140),
+          brokerMode,
+          additionalBrokers: brokerMode === 'M' ? additionalBrokers.filter((b) => b.name.trim()).slice(0, 20) : [],
+          brokerTdsPct: Number(brokerTdsPct) || 0,
           driverName: driverName.trim().slice(0, 140),
+          driverMode: hasMultiDriver || driverMode === 'M' ? 'M' : 'S',
+          driverTdsPct: Number(driverTdsPct) || 0,
           driverMobile: driverMobile.trim().slice(0, 30),
           driverDlNo: driverDlNo.trim().toUpperCase().slice(0, 40),
           driverDlExpiry: driverDlExpiry.trim(),
           driverAadhaarNo: driverAadhaarNo.trim().slice(0, 16),
-          hasMultiDriver,
-          extraDrivers: (hasMultiDriver ? extraDrivers : [])
+          hasMultiDriver: hasMultiDriver || driverMode === 'M',
+          extraDrivers: (hasMultiDriver || driverMode === 'M' ? extraDrivers : [])
             .filter((d) => d.name.trim() || d.mobile?.trim() || d.dlNo?.trim())
             .slice(0, 30),
           fromCity: fromCity.trim().slice(0, 120),
@@ -1720,7 +1771,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                 className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
               />
               <datalist id="hire-cn-list">
-                {consignments.map((c) => (
+                {sortedUniqueConsignments.map((c) => (
                   <option key={c.id} value={c.cnNo} />
                 ))}
               </datalist>
@@ -1854,6 +1905,18 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   );
                 })()}
               />
+              <div className="mt-1.5">
+                <MultiRoleEntitySelector
+                  roleLabel="Owner"
+                  compact
+                  mode={ownerMode}
+                  onModeChange={setOwnerMode}
+                  rows={additionalOwners}
+                  onChangeRows={setAdditionalOwners}
+                  primarySummary={{ name: ownerName, tdsRatePct: ownerTdsPct }}
+                  disabled={readOnly}
+                />
+              </div>
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Broker (Optional)</label>
@@ -1904,6 +1967,18 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   );
                 })()}
               />
+              <div className="mt-1.5">
+                <MultiRoleEntitySelector
+                  roleLabel="Broker"
+                  compact
+                  mode={brokerMode}
+                  onModeChange={setBrokerMode}
+                  rows={additionalBrokers}
+                  onChangeRows={setAdditionalBrokers}
+                  primarySummary={{ name: brokerName, tdsRatePct: brokerTdsPct }}
+                  disabled={readOnly}
+                />
+              </div>
             </div>
 
             <div>
@@ -2071,27 +2146,53 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                 />
               </div>
             </div>
-            <MultiNoYesToggle
-              label="Multi-Driver"
-              accent="indigo"
-              value={hasMultiDriver}
-              onChange={(next) => {
-                setHasMultiDriver(next);
-                if (next && extraDrivers.length === 0) {
-                  setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
-                }
-              }}
-              summaryText={
-                hasMultiDriver && extraDrivers.length > 0 ? `${extraDrivers.length} relief` : undefined
-              }
-            />
-            {hasMultiDriver && (
-              <MultiDriverRepeater
+            <div className="space-y-2">
+              <MultiRoleEntitySelector
+                roleLabel="Driver"
+                compact
+                mode={hasMultiDriver || driverMode === 'M' ? 'M' : 'S'}
+                onModeChange={(nextMode) => {
+                  setDriverMode(nextMode);
+                  const isMulti = nextMode === 'M';
+                  setHasMultiDriver(isMulti);
+                  if (isMulti && extraDrivers.length === 0) {
+                    setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
+                  }
+                }}
                 rows={extraDrivers}
-                onChange={setExtraDrivers}
-                drivers={drivers}
+                onChangeRows={(nextRows) => {
+                  setExtraDrivers(
+                    nextRows.map((r) => ({
+                      name: r.name || '',
+                      mobile: r.mobile || '',
+                      dlNo: r.dlNo || '',
+                      dlExpiry: r.dlExpiry || '',
+                      aadhaarNo: r.aadhaarNo || '',
+                      pan: r.pan || '',
+                      bankName: r.bankName || '',
+                      bankAccountNo: r.bankAccountNo || '',
+                      bankIfsc: r.bankIfsc || '',
+                      tdsRatePct: Number(r.tdsRatePct) || 0,
+                    }))
+                  );
+                }}
+                primarySummary={{
+                  name: driverName,
+                  dlNo: driverDlNo,
+                  dlExpiry: driverDlExpiry,
+                  mobile: driverMobile,
+                  tdsRatePct: driverTdsPct,
+                }}
+                disabled={readOnly}
               />
-            )}
+              {hasMultiDriver && (
+                <MultiDriverRepeater
+                  rows={extraDrivers}
+                  onChange={setExtraDrivers}
+                  drivers={drivers}
+                />
+              )}
+            </div>
           </div>
 
           {/* Party Tax Invoice + E-Way Bill + Multi [NO / YES] */}

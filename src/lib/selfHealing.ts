@@ -8,6 +8,7 @@ import {
   flushAppsScriptSyncQueue,
   repairAndInspectAppsScriptQueue,
 } from './indestructibleStorage';
+import { dedupeIndexedDbRecordsSafely } from './dedupeAndSort';
 
 const LAST_90DAY_MAINT_KEY = 'drc_erp_last_90day_autofix_v1';
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
@@ -1056,6 +1057,15 @@ export async function runSilentSelfHealingWatchdog(params: {
     }
   } catch {
     // Ignore storage constraints
+  }
+
+  // 5. Clean duplicate CN/Invoice/LorryHire entries from IndexedDB safely (preserving richest record)
+  try {
+    const dedupeRes = await dedupeIndexedDbRecordsSafely();
+    dataRepairs +=
+      dedupeRes.removedConsignments + dedupeRes.removedInvoices + dedupeRes.removedLorryHires;
+  } catch {
+    // Non-blocking
   }
 
   const result: SilentWatchdogResult = {

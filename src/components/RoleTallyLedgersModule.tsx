@@ -33,6 +33,7 @@ import {
   TripExpenseRecord,
   Vehicle,
 } from '../types/erp';
+import { compareDocNumbersNaturally } from '../lib/dedupeAndSort';
 import {
   computeBrokerTripSheet,
   computeStaffDualLedgers,
@@ -320,7 +321,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
             hireRecord: lh,
           };
         })
-        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.cnNo.localeCompare(a.cnNo));
+        .sort((a, b) => compareDocNumbersNaturally(a.cnNo, b.cnNo, 'asc'));
     }
 
     const matchedHires = lorryHires.filter((lh) => {
@@ -376,13 +377,13 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
       });
     });
 
-    return rows.sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.cnNo.localeCompare(a.cnNo));
+    return rows.sort((a, b) => compareDocNumbersNaturally(a.cnNo, b.cnNo, 'asc'));
   }, [activeRole, selectedName, dateFrom, dateTo, lorryHires, consignments]);
 
   const sortedDirectory = useMemo(() => {
     const copy = [...directory];
     if (directorySortAlpha) {
-      copy.sort((a, b) => a.name.localeCompare(b.name));
+      copy.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
     }
     return copy;
   }, [directory, directorySortAlpha]);

@@ -93,17 +93,19 @@ service cloud.firestore {
     function isValidParty(data) {
       return data.keys().hasAll(['name', 'partyType', 'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'name', 'partyCode', 'partyType', 'address', 'city', 'pinCode', 'country',
+          'id', 'name', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
           'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
           'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
           'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
-          'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners',
+          'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners', 'additionalBrokers',
           'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
         isValidOptStr(data, 'partyCode', 40) &&
         data.partyType in ['Customer', 'Consignor', 'Consignee', 'TruckOwner', 'Broker', 'Vendor'] &&
+        isValidOptStr(data, 'roleMode', 4) &&
+        isValidOptNum(data, 'tdsRatePct') &&
         isValidOptStr(data, 'address', 400) &&
         isValidOptStr(data, 'city', 100) &&
         isValidOptStr(data, 'pinCode', 20) &&
@@ -128,6 +130,7 @@ service cloud.firestore {
         isValidOptStr(data, 'deedNo', 60) &&
         isValidOptStr(data, 'deedDate', 20) &&
         isValidOptList(data, 'additionalOwners', 20) &&
+        isValidOptList(data, 'additionalBrokers', 20) &&
         (data.openingBalance is int || data.openingBalance is float) &&
         (data.currentBalance is int || data.currentBalance is float) &&
         data.balanceType in ['Dr', 'Cr'] &&
@@ -161,7 +164,7 @@ service cloud.firestore {
 
     function isValidDriver(data) {
       return data.keys().hasAll(['name', 'dlNo', 'dlExpiry', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'ownerUid', 'createdAt', 'updatedAt']) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
         data.dlNo is string && data.dlNo.size() >= 4 && data.dlNo.size() <= 40 &&
@@ -173,6 +176,9 @@ service cloud.firestore {
         isValidOptStr(data, 'bankName', 120) &&
         isValidOptStr(data, 'bankAccountNo', 40) &&
         isValidOptStr(data, 'bankIfsc', 20) &&
+        isValidOptStr(data, 'roleMode', 4) &&
+        isValidOptNum(data, 'tdsRatePct') &&
+        isValidOptList(data, 'additionalDrivers', 20) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -267,8 +273,16 @@ service cloud.firestore {
         isValidOptStr(data, 'engineNo', 40) &&
         isValidOptStr(data, 'chassisNo', 40) &&
         isValidOptStr(data, 'ownerName', 140) &&
+        isValidOptStr(data, 'ownerMode', 4) &&
+        isValidOptList(data, 'additionalOwners', 20) &&
+        isValidOptNum(data, 'ownerTdsPct') &&
         isValidOptStr(data, 'brokerName', 140) &&
+        isValidOptStr(data, 'brokerMode', 4) &&
+        isValidOptList(data, 'additionalBrokers', 20) &&
+        isValidOptNum(data, 'brokerTdsPct') &&
         isValidOptStr(data, 'driverName', 140) &&
+        isValidOptStr(data, 'driverMode', 4) &&
+        isValidOptNum(data, 'driverTdsPct') &&
         isValidOptStr(data, 'driverDlNo', 40) &&
         isValidOptStr(data, 'driverDlExpiry', 20) &&
         isValidOptStr(data, 'driverMobile', 30) &&
@@ -322,7 +336,9 @@ service cloud.firestore {
           'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles', 'multiVehicleRows',
           'valueOfGoods', 'truckNo', 'fromState', 'fromDistrict', 'fromCity', 'fromPinCode', 'fromCountry',
           'toState', 'toDistrict', 'toCity', 'toPinCode', 'toCountry',
-          'engineNo', 'chassisNo', 'ownerName', 'brokerName', 'driverName', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
+          'engineNo', 'chassisNo', 'ownerName', 'ownerMode', 'additionalOwners', 'ownerTdsPct',
+          'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct',
+          'driverName', 'driverMode', 'driverTdsPct', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
           'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
           'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
           'deliveryModeCode', 'gstPaidBy', 'gstPaidByCode', 'riskTakenBy', 'insuranceStatus', 'insuranceCo',
@@ -494,8 +510,16 @@ service cloud.firestore {
         isValidOptList(data, 'extraVehicles', 30) &&
         isValidOptList(data, 'multiVehicleRows', 50) &&
         isValidOptStr(data, 'ownerName', 140) &&
+        isValidOptStr(data, 'ownerMode', 4) &&
+        isValidOptList(data, 'additionalOwners', 20) &&
+        isValidOptNum(data, 'ownerTdsPct') &&
         isValidOptStr(data, 'brokerName', 140) &&
+        isValidOptStr(data, 'brokerMode', 4) &&
+        isValidOptList(data, 'additionalBrokers', 20) &&
+        isValidOptNum(data, 'brokerTdsPct') &&
         isValidOptStr(data, 'driverName', 140) &&
+        isValidOptStr(data, 'driverMode', 4) &&
+        isValidOptNum(data, 'driverTdsPct') &&
         isValidOptStr(data, 'driverMobile', 30) &&
         isValidOptStr(data, 'driverDlNo', 40) &&
         isValidOptStr(data, 'driverDlExpiry', 20) &&
@@ -586,7 +610,9 @@ service cloud.firestore {
       return data.keys().hasAll(['cnNo', 'truckNo', 'hireAmount', 'advancePaid', 'balancePayable', 'podReceived', 'balancePaid', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
           'id', 'cnNo', 'cnDate', 'financialYear', 'division', 'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows',
-          'ownerName', 'brokerName', 'driverName', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+          'ownerName', 'ownerMode', 'additionalOwners', 'ownerTdsPct',
+          'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct',
+          'driverName', 'driverMode', 'driverTdsPct', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
           'hasTaxInvoice', 'taxInvNo', 'taxInvDate', 'valueOfGoods', 'extraTaxInvoices',
           'hasMultiEwayBill', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto', 'ewbExtensions', 'extraEwayBills',
           'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
@@ -1110,11 +1136,11 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'partyCode', 'partyType', 'address', 'city', 'pinCode', 'country',
+            'name', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
             'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
             'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
             'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
-            'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners',
+            'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners', 'additionalBrokers',
             'openingBalance', 'currentBalance', 'balanceType', 'updatedAt'
           ])
         );
@@ -1150,7 +1176,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'updatedAt'])
         );
       allow delete: if isValidId(driverId) && isOwnerOrAdmin();
     }
@@ -1182,7 +1208,9 @@ service cloud.firestore {
             'ewbExtensions', 'extraTaxInvoices', 'extraEwayBills', 'extraVehicles', 'multiVehicleRows',
             'valueOfGoods', 'truckNo', 'fromState', 'fromDistrict', 'fromCity', 'fromPinCode', 'fromCountry',
             'toState', 'toDistrict', 'toCity', 'toPinCode', 'toCountry',
-            'engineNo', 'chassisNo', 'ownerName', 'brokerName', 'driverName', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
+            'engineNo', 'chassisNo', 'ownerName', 'ownerMode', 'additionalOwners', 'ownerTdsPct',
+            'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct',
+            'driverName', 'driverMode', 'driverTdsPct', 'driverDlNo', 'driverDlExpiry', 'driverMobile',
             'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
             'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
             'deliveryModeCode', 'gstPaidBy', 'gstPaidByCode', 'riskTakenBy', 'insuranceStatus', 'insuranceCo',
@@ -1265,8 +1293,10 @@ service cloud.firestore {
             'receiptChallanNo', 'receiptChallanDate', 'shortageDamagePkgs', 'deliveredPkgs', 'updatedAt'
           ])) ||
           (existing().balancePaid == false && incoming().diff(existing()).affectedKeys().hasOnly([
-            'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows', 'ownerName', 'brokerName',
-            'driverName', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
+            'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows',
+            'ownerName', 'ownerMode', 'additionalOwners', 'ownerTdsPct',
+            'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct',
+            'driverName', 'driverMode', 'driverTdsPct', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
             'hasTaxInvoice', 'taxInvNo', 'taxInvDate', 'valueOfGoods', 'extraTaxInvoices',
             'hasMultiEwayBill', 'ewayBillNo', 'ewayBillDate', 'ewayBillValidUpto', 'ewbExtensions', 'extraEwayBills',
             'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',

@@ -341,8 +341,11 @@ function getLedgerDatasetIndex(params: {
   for (const cn of params.consignments) {
     pushBucket(cnByBillingParty, normKey(cn.billingPartyName || cn.consignorName), cn);
     pushBucket(cnByBroker, normKey(cn.brokerName), cn);
+    (cn.additionalBrokers || []).forEach((ab) => pushBucket(cnByBroker, normKey(ab.name), cn));
     pushBucket(cnByOwner, normKey(cn.ownerName), cn);
+    (cn.additionalOwners || []).forEach((ao) => pushBucket(cnByOwner, normKey(ao.name), cn));
     pushBucket(cnByDriver, normKey(cn.driverName), cn);
+    (cn.extraDrivers || []).forEach((ed) => pushBucket(cnByDriver, normKey(ed.name), cn));
     pushBucket(cnByTruck, normTruckKey(cn.truckNo), cn);
   }
 
@@ -378,7 +381,9 @@ function getLedgerDatasetIndex(params: {
   for (const lh of params.lorryHires) {
     pushBucket(lhByCnNo, String(lh.cnNo || '').trim().toUpperCase(), lh);
     pushBucket(lhByBroker, normKey(lh.brokerName), lh);
+    (lh.additionalBrokers || []).forEach((ab) => pushBucket(lhByBroker, normKey(ab.name), lh));
     pushBucket(lhByOwner, normKey(lh.ownerName), lh);
+    (lh.additionalOwners || []).forEach((ao) => pushBucket(lhByOwner, normKey(ao.name), lh));
     pushBucket(lhByTruck, normTruckKey(lh.truckNo), lh);
     if (Array.isArray(lh.advances)) {
       lh.advances.forEach((adv, idx) => {
@@ -1235,36 +1240,73 @@ export function buildRoleTripDirectory(params: {
   } else if (role === 'broker') {
     parties
       .filter((p) => p.partyType === 'Broker')
-      .forEach((b) => registerName(b.name, b.id, b.phone, b.gstin, b.tradeLicenseNo || b.pan));
+      .forEach((b) => {
+        registerName(b.name, b.id, b.phone, b.gstin, b.tradeLicenseNo || b.pan);
+        (b.additionalBrokers || []).forEach((ab) =>
+          registerName(ab.name, b.id, ab.mobile, undefined, ab.pan || 'Multi Broker')
+        );
+      });
     lorryHires.forEach((lh) => {
       registerName(lh.brokerName);
+      (lh.additionalBrokers || []).forEach((ab) =>
+        registerName(ab.name, undefined, ab.mobile, undefined, ab.pan || 'Multi Broker')
+      );
       (lh.advances || []).forEach((adv) => {
         if (String(adv.payeeType || '').toLowerCase().includes('broker')) {
           registerName(adv.holderName || adv.accountName);
         }
       });
     });
-    consignments.forEach((cn) => registerName(cn.brokerName));
+    consignments.forEach((cn) => {
+      registerName(cn.brokerName);
+      (cn.additionalBrokers || []).forEach((ab) =>
+        registerName(ab.name, undefined, ab.mobile, undefined, ab.pan || 'Multi Broker')
+      );
+    });
   } else if (role === 'owner') {
     parties
       .filter((p) => p.partyType === 'TruckOwner')
-      .forEach((o) => registerName(o.name, o.id, o.phone, o.gstin, o.pan || o.bankAccountNo));
+      .forEach((o) => {
+        registerName(o.name, o.id, o.phone, o.gstin, o.pan || o.bankAccountNo);
+        (o.additionalOwners || []).forEach((ao) =>
+          registerName(ao.ownerName, o.id, ao.phone, undefined, ao.pan || 'Co-Owner')
+        );
+      });
     vehicles.forEach((v) => registerName(v.ownerName, undefined, v.ownerPhone));
     lorryHires.forEach((lh) => {
       registerName(lh.ownerName);
+      (lh.additionalOwners || []).forEach((ao) =>
+        registerName(ao.name, undefined, ao.mobile, undefined, ao.pan || 'Multi Owner')
+      );
       (lh.advances || []).forEach((adv) => {
         if (String(adv.payeeType || '').toLowerCase().includes('owner')) {
           registerName(adv.holderName || adv.accountName);
         }
       });
     });
-    consignments.forEach((cn) => registerName(cn.ownerName));
+    consignments.forEach((cn) => {
+      registerName(cn.ownerName);
+      (cn.additionalOwners || []).forEach((ao) =>
+        registerName(ao.name, undefined, ao.mobile, undefined, ao.pan || 'Multi Owner')
+      );
+    });
   } else if (role === 'driver') {
-    drivers.forEach((d) => registerName(d.name, d.id, d.phone, undefined, `D/L: ${d.dlNo}`));
-    consignments.forEach((cn) =>
-      registerName(cn.driverName, undefined, cn.driverMobile, undefined, cn.driverDlNo)
-    );
+    drivers.forEach((d) => {
+      registerName(d.name, d.id, d.phone, undefined, `D/L: ${d.dlNo}`);
+      (d.additionalDrivers || []).forEach((ad) =>
+        registerName(ad.name, d.id, ad.mobile, undefined, `D/L: ${ad.dlNo || '-'}`)
+      );
+    });
+    consignments.forEach((cn) => {
+      registerName(cn.driverName, undefined, cn.driverMobile, undefined, cn.driverDlNo);
+      (cn.extraDrivers || []).forEach((ed) =>
+        registerName(ed.name, undefined, ed.mobile, undefined, ed.dlNo)
+      );
+    });
     lorryHires.forEach((lh) => {
+      (lh.extraDrivers || []).forEach((ed) =>
+        registerName(ed.name, undefined, ed.mobile, undefined, ed.dlNo)
+      );
       (lh.advances || []).forEach((adv) => {
         if (String(adv.payeeType || '').toLowerCase().includes('driver')) {
           registerName(adv.holderName || adv.accountName);
