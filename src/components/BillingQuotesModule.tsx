@@ -55,6 +55,7 @@ import {
 import {
   GeneratedPdfResult,
   downloadPdfDirect,
+  generateBatchInvoicesPDF,
   generateDeclaration194CPDF,
   generateInvoicePDF,
   generateQuotationPDF,
@@ -130,6 +131,8 @@ import {
   sortQuotationsNaturally,
 } from '../lib/dedupeAndSort';
 import { formatFoxProCreditDebitNo } from '../lib/foxproRelationalEngine';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
 
 interface BillingQuotesModuleProps {
   ownerUid: string;
@@ -269,6 +272,10 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   );
   const effectiveRateModes = useMemo(
     () => Array.from(new Set([...DEFAULT_RATE_MODES, ...getEffectiveDropdownList(company, 'rateModes')])),
+    [company]
+  );
+  const effectiveInvoiceExpenses = useMemo(
+    () => getEffectiveDropdownList(company, 'invoiceExpenses'),
     [company]
   );
 
@@ -461,6 +468,106 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const invDraftHydratedRef = useRef(false);
   const INVOICE_DRAFT_KEY = 'drc_draft_invoice_v1';
 
+  const [billOrientation, setBillOrientation] = useState<PrintOrientation>('p');
+  const [quoteOrientation, setQuoteOrientation] = useState<PrintOrientation>('p');
+  const [declOrientation, setDeclOrientation] = useState<PrintOrientation>('p');
+  const [invExpenseHead, setInvExpenseHead] = useState('Loading Charges');
+  const [invExpenseAmt, setInvExpenseAmt] = useState('');
+  const [batchRange, setBatchRange] = useState<'1d' | '6m' | '1y' | 'custom'>('1y');
+  const [batchFrom, setBatchFrom] = useState(() => {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 6);
+    return d.toISOString().slice(0, 10);
+  });
+  const [batchTo, setBatchTo] = useState(todayISO());
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const applyInvoiceExpenseHead = () => {
+    const amt = Number(invExpenseAmt || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    const h = invExpenseHead.toLowerCase();
+    if (h.includes('insur')) {
+      setInsuranceCharge((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('coll') || h.includes('pickup')) {
+      setCollCharge((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('unload')) {
+      setUnloadingCharges((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('load') || h.includes('labour') || h.includes('hamali')) {
+      setLoadingCharge((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('surcharg') || h.includes('oda') || h.includes('fuel')) {
+      setSurchargeAmt((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('deten') || h.includes('halt') || h.includes('wait')) {
+      setDetentionCharges((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('st ') || h.includes('statistical') || h.includes('bilty') || h.includes('docket') || h.includes('stationary')) {
+      setStCharges((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else if (h.includes('fumig')) {
+      setFumigationCharge((p) => String(roundPaise(Number(p || 0) + amt)));
+    } else {
+      setExtraCharge((p) => String(roundPaise(Number(p || 0) + amt)));
+      setRemarks((prev) => {
+        const note = `${invExpenseHead}: Rs.${formatINR(amt)}`;
+        return prev.trim() ? `${prev.trim()} | ${note}` : note;
+      });
+    }
+    setInvExpenseAmt('');
+    setScanMsg(`Added Invoice Expense "${invExpenseHead}" (₹${formatINR(amt)}).`);
+  };
+
+  const handleBatchPrintInvoices = async (mode: 'preview' | 'download' | 'print') => {
+    const todayStr = todayISO();
+    const sixMonthsAgo = (() => {
+      const d = new Date();
+      d.setMonth(d.getMonth() - 6);
+      return d.toISOString().slice(0, 10);
+    })();
+    const activeFyNorm = normalizeFyLabel(activeFy);
+
+    const matched = filteredInvoices.filter((inv) => {
+      const d = String(inv.invoiceDate || '').slice(0, 10);
+      if (batchRange === '1d') return d === todayStr;
+      if (batchRange === '6m') return Boolean(d && d >= sixMonthsAgo && d <= todayStr);
+      if (batchRange === '1y') {
+        const invFy = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
+        return invFy === activeFyNorm;
+      }
+      if (batchFrom && d && d < batchFrom) return false;
+      if (batchTo && d && d > batchTo) return false;
+      return true;
+    });
+
+    if (matched.length === 0) {
+      setScanMsg('No invoices matched the selected Batch Print date range.');
+      return;
+    }
+
+    const periodLabel =
+      batchRange === '1d'
+        ? `1_Day_${todayStr}`
+        : batchRange === '6m'
+          ? `6_Months_${sixMonthsAgo}_to_${todayStr}`
+          : batchRange === '1y'
+            ? `Full_FY_${activeFyNorm}`
+            : `Custom_${batchFrom || 'start'}_to_${batchTo || 'end'}`;
+
+    setBatchBusy(true);
+    try {
+      const pdf = await generateBatchInvoicesPDF({
+        invoices: matched,
+        periodLabel,
+        company,
+        includeAnnexure: false,
+        orientation: billOrientation,
+        copyCount: 1,
+      });
+      if (mode === 'preview') onPreviewPdf(pdf, 'Bills_Invoices');
+      else if (mode === 'print') printPdfDirect(pdf);
+      else downloadPdfDirect(pdf);
+      setScanMsg(`Prepared Combined Batch PDF for ${matched.length} Invoice(s) (${periodLabel.replace(/_/g, ' ')}).`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   // Sync Due Date automatically from Invoice Date + Credit Days
   const updateDueDateFromCredit = (baseInvDate: string, days: number) => {
     const cleanDays = Math.max(0, Math.min(365, Math.round(Number(days) || 0)));
@@ -486,7 +593,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     };
     const onGlobalFormPrint = () => {
       if (subTab === 'invoice') {
-        void generateInvoicePDF(buildInvoiceObject(), company, includeAnnexure, 'p', copyCount).then(
+        void generateInvoicePDF(buildInvoiceObject(), company, includeAnnexure, billOrientation, copyCount).then(
           (pdf) => onPreviewPdf(pdf, 'Bills_Invoices')
         );
       }
@@ -1578,7 +1685,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       );
       if (createdInvoices.length > 0 && onAutoUploadPdfToDrive) {
         try {
-          const pdf = await generateInvoicePDF(createdInvoices[0], company, includeAnnexure, 'p', copyCount);
+          const pdf = await generateInvoicePDF(createdInvoices[0], company, includeAnnexure, billOrientation, copyCount);
           void onAutoUploadPdfToDrive(pdf, 'Bills_Invoices');
         } catch {
           // Silent background upload fallback
@@ -2477,7 +2584,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
 
       if (onAutoUploadPdfToDrive) {
         try {
-          const pdf = await generateInvoicePDF({ ...invObj, id }, company, includeAnnexure, 'p', copyCount);
+          const pdf = await generateInvoicePDF({ ...invObj, id }, company, includeAnnexure, billOrientation, copyCount);
           void onAutoUploadPdfToDrive(pdf, 'Bills_Invoices');
         } catch {
           // Silent background upload fallback
@@ -2864,7 +2971,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     playVerifiedBeep();
     if (onAutoUploadPdfToDrive) {
       try {
-        const pdf = await generateQuotationPDF(qObj, company);
+        const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
         void onAutoUploadPdfToDrive(pdf, 'Quotations');
       } catch {
         // Silent background upload fallback
@@ -2985,7 +3092,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     playVerifiedBeep();
     if (onAutoUploadPdfToDrive) {
       try {
-        const pdf = await generateDeclaration194CPDF(decl, company);
+        const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
         void onAutoUploadPdfToDrive(pdf, 'Declarations');
       } catch {
         // Silent background upload fallback
@@ -3158,7 +3265,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 type="button"
                 title="Preview / Low-MB PDF"
                 onClick={async () => {
-                  const pdf = await generateInvoicePDF(inv, company, true, 'p', inv.copyCount || 1);
+                  const pdf = await generateInvoicePDF(inv, company, true, billOrientation, inv.copyCount || 1);
                   onPreviewPdf(pdf, 'Bills_Invoices');
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold cursor-pointer"
@@ -3170,7 +3277,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 type="button"
                 title="Manual Print A4"
                 onClick={async () => {
-                  const pdf = await generateInvoicePDF(inv, company, true, 'p', inv.copyCount || 1);
+                  const pdf = await generateInvoicePDF(inv, company, true, billOrientation, inv.copyCount || 1);
                   printPdfDirect(pdf);
                 }}
                 className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold cursor-pointer"
@@ -3181,7 +3288,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 type="button"
                 title="Share Real Invoice PDF on WhatsApp"
                 onClick={async () => {
-                  const pdf = await generateInvoicePDF(inv, company, true, 'p', inv.copyCount || 1);
+                  const pdf = await generateInvoicePDF(inv, company, true, billOrientation, inv.copyCount || 1);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'whatsapp',
@@ -3202,7 +3309,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 type="button"
                 title="Share Real Invoice PDF via Email"
                 onClick={async () => {
-                  const pdf = await generateInvoicePDF(inv, company, true, 'p', inv.copyCount || 1);
+                  const pdf = await generateInvoicePDF(inv, company, true, billOrientation, inv.copyCount || 1);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'email',
@@ -3436,7 +3543,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateQuotationPDF(q, company);
+                  const pdf = await generateQuotationPDF(q, company, quoteOrientation);
                   onPreviewPdf(pdf, 'Quotations');
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold cursor-pointer"
@@ -3447,7 +3554,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateQuotationPDF(q, company);
+                  const pdf = await generateQuotationPDF(q, company, quoteOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'whatsapp',
@@ -3468,7 +3575,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateQuotationPDF(q, company);
+                  const pdf = await generateQuotationPDF(q, company, quoteOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'email',
@@ -3530,7 +3637,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateDeclaration194CPDF(d, company);
+                  const pdf = await generateDeclaration194CPDF(d, company, declOrientation);
                   onPreviewPdf(pdf, 'Declarations');
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold cursor-pointer"
@@ -3541,7 +3648,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateDeclaration194CPDF(d, company);
+                  const pdf = await generateDeclaration194CPDF(d, company, declOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'whatsapp',
@@ -3563,7 +3670,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateDeclaration194CPDF(d, company);
+                  const pdf = await generateDeclaration194CPDF(d, company, declOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'email',
@@ -5164,6 +5271,46 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     </div>
                   </div>
 
+                  {/* Pre-loaded Invoice Expense Auto-Dropdown (+Add/Edit/Delete) */}
+                  <div className="flex flex-wrap items-end gap-2 p-2 rounded-lg bg-blue-50/60 border border-blue-200">
+                    <div className="flex-1 min-w-[180px]">
+                      <label className="block text-[10px] font-bold text-blue-950 mb-0.5">
+                        Invoice Expense Head (+Add / Edit)
+                      </label>
+                      <EditableSearchSelect
+                        ariaLabel="Invoice Expense Head"
+                        value={invExpenseHead}
+                        onChange={setInvExpenseHead}
+                        options={effectiveInvoiceExpenses}
+                        onAddOption={(v) => addDropdownItem(ownerUid, company, 'invoiceExpenses', v)}
+                        onEditOption={(o, n) => editDropdownItem(ownerUid, company, 'invoiceExpenses', o, n)}
+                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, company, 'invoiceExpenses', v)}
+                        inputClassName="!py-1 !text-xs"
+                        placeholder="Select or +Add Invoice Expense..."
+                      />
+                    </div>
+                    <div className="w-24">
+                      <label className="block text-[10px] font-bold text-blue-950 mb-0.5">Amount (₹)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={invExpenseAmt}
+                        onChange={(e) => setInvExpenseAmt(e.target.value)}
+                        placeholder="500"
+                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={applyInvoiceExpenseHead}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-800 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Apply Charge
+                    </button>
+                  </div>
+
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-200">
                     <div>
                       <label className="block text-[10px] font-bold text-slate-600">Adv. Recd (₹)</label>
@@ -5487,6 +5634,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     <ScanLine className="w-3.5 h-3.5" />
                     Interactive Scan Studio
                   </button>
+                  <OrientationToggle value={billOrientation} onChange={setBillOrientation} compact />
                   <button
                     type="button"
                     onClick={async () => {
@@ -5494,7 +5642,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         buildInvoiceObject(),
                         company,
                         includeAnnexure,
-                        'p',
+                        billOrientation,
                         copyCount
                       );
                       onPreviewPdf(pdf, 'Bills_Invoices');
@@ -5511,7 +5659,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         buildInvoiceObject(),
                         company,
                         includeAnnexure,
-                        'p',
+                        billOrientation,
                         copyCount
                       );
                       printPdfDirect(pdf);
@@ -5528,7 +5676,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         buildInvoiceObject(),
                         company,
                         includeAnnexure,
-                        'p',
+                        billOrientation,
                         copyCount
                       );
                       downloadPdfDirect(pdf);
@@ -5549,7 +5697,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         invObj,
                         company,
                         includeAnnexure,
-                        'p',
+                        billOrientation,
                         copyCount
                       );
                       const res = await sharePdfDirect({
@@ -5581,7 +5729,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                         invObj,
                         company,
                         includeAnnexure,
-                        'p',
+                        billOrientation,
                         copyCount
                       );
                       const res = await sharePdfDirect({
@@ -5653,6 +5801,78 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   placeholder="Search invoice, party, branch..."
                   className="pl-8 pr-3 py-1 rounded bg-white text-slate-900 text-xs w-56 focus:outline-none"
                 />
+              </div>
+            </div>
+            {/* Batch Invoice Multi-Page PDF Printing Bar */}
+            <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-extrabold text-slate-800">Batch Invoice PDF:</span>
+                {([
+                  { id: '1d', label: '1 Day (Today)' },
+                  { id: '6m', label: '6 Months' },
+                  { id: '1y', label: `Full Year (${activeFy})` },
+                  { id: 'custom', label: 'Custom Dates' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBatchRange(opt.id)}
+                    className={`px-2 py-1 rounded font-bold cursor-pointer ${
+                      batchRange === opt.id
+                        ? 'bg-[#0D47A1] text-white'
+                        : 'bg-white border border-slate-300 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+                {batchRange === 'custom' && (
+                  <div className="flex items-center gap-1 ml-1">
+                    <input
+                      type="date"
+                      value={batchFrom}
+                      onChange={(e) => setBatchFrom(e.target.value)}
+                      className="px-1.5 py-0.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
+                    />
+                    <span className="text-slate-400">to</span>
+                    <input
+                      type="date"
+                      value={batchTo}
+                      onChange={(e) => setBatchTo(e.target.value)}
+                      className="px-1.5 py-0.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <OrientationToggle value={billOrientation} onChange={setBillOrientation} compact />
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleBatchPrintInvoices('preview')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-[#0D47A1] font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{batchBusy ? 'Building...' : 'Preview Batch'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleBatchPrintInvoices('download')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Combined PDF</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={batchBusy}
+                  onClick={() => void handleBatchPrintInvoices('print')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print All</span>
+                </button>
               </div>
             </div>
             <PaginatedDataTable
@@ -6357,6 +6577,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 <ScanLine className="w-3.5 h-3.5" />
                 Interactive Scan Studio
               </button>
+              <OrientationToggle value={quoteOrientation} onChange={setQuoteOrientation} compact />
               <button
                 type="button"
                 onClick={async () => {
@@ -6365,7 +6586,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Enter Quotation Party Name before sharing PDF.');
                     return;
                   }
-                  const pdf = await generateQuotationPDF(qObj, company);
+                  const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'whatsapp',
@@ -6392,7 +6613,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Enter Quotation Party Name before sharing PDF.');
                     return;
                   }
-                  const pdf = await generateQuotationPDF(qObj, company);
+                  const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'email',
@@ -6428,7 +6649,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Enter Quotation Party Name before downloading PDF.');
                     return;
                   }
-                  const pdf = await generateQuotationPDF(qObj, company);
+                  const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
                   downloadPdfDirect(pdf);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold cursor-pointer"
@@ -6444,7 +6665,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Enter Quotation Party Name before printing.');
                     return;
                   }
-                  const pdf = await generateQuotationPDF(qObj, company);
+                  const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
                   printPdfDirect(pdf);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
@@ -6460,7 +6681,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Enter Quotation Party Name before previewing PDF.');
                     return;
                   }
-                  const pdf = await generateQuotationPDF(qObj, company);
+                  const pdf = await generateQuotationPDF(qObj, company, quoteOrientation);
                   onPreviewPdf(pdf, 'Quotations');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
@@ -6761,6 +6982,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 <ScanLine className="w-3.5 h-3.5" />
                 Interactive Scan Studio
               </button>
+              <OrientationToggle value={declOrientation} onChange={setDeclOrientation} compact />
               <button
                 type="button"
                 onClick={async () => {
@@ -6772,7 +6994,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   const matched = parties.find(
                     (p) => p.name.trim().toLowerCase() === decl.partyName.trim().toLowerCase()
                   );
-                  const pdf = await generateDeclaration194CPDF(decl, company);
+                  const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'whatsapp',
@@ -6803,7 +7025,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   const matched = parties.find(
                     (p) => p.name.trim().toLowerCase() === decl.partyName.trim().toLowerCase()
                   );
-                  const pdf = await generateDeclaration194CPDF(decl, company);
+                  const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
                   const res = await sharePdfDirect({
                     pdf,
                     channel: 'email',
@@ -6840,7 +7062,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Select or enter Party Name before downloading 194C PDF.');
                     return;
                   }
-                  const pdf = await generateDeclaration194CPDF(decl, company);
+                  const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
                   downloadPdfDirect(pdf);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold cursor-pointer"
@@ -6856,7 +7078,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Select or enter Party Name before printing 194C PDF.');
                     return;
                   }
-                  const pdf = await generateDeclaration194CPDF(decl, company);
+                  const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
                   printPdfDirect(pdf);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
@@ -6872,7 +7094,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                     setScanMsg('Select or enter Party Name before previewing 194C PDF.');
                     return;
                   }
-                  const pdf = await generateDeclaration194CPDF(decl, company);
+                  const pdf = await generateDeclaration194CPDF(decl, company, declOrientation);
                   onPreviewPdf(pdf, 'Declarations');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"

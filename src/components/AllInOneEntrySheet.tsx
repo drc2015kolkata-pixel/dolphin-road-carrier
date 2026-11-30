@@ -169,6 +169,8 @@ import {
   FoxProF2BiltySearchModal,
   FoxProMultiRowGridModal,
 } from './FoxProBiltyTabsAndF2Modal';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
 
 interface AllInOneEntrySheetProps {
   divisionMode: BusinessMode;
@@ -333,6 +335,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const [editingHireId, setEditingHireId] = useState<string | null>(null);
   const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
   const [scanStudioOpen, setScanStudioOpen] = useState(false);
+  const [lrOrientation, setLrOrientation] = useState<PrintOrientation>('l');
 
   // Find CN/LR Instant Search
   const [findCnQuery, setFindCnQuery] = useState('');
@@ -1921,10 +1924,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
 
         if (afterAction === 'pdf') {
           if (savedCnObj) {
-            const pdf = await generateLR3CopyPDF(savedCnObj, company, 'l');
+            const pdf = await generateLR3CopyPDF(savedCnObj, company, lrOrientation);
             onPreviewPdf(pdf, 'LR Copy');
           } else if (savedDocketObj) {
-            const pdf = await generateLogisticsDocketPDF(savedDocketObj, company, 'l');
+            const pdf = await generateLogisticsDocketPDF(savedDocketObj, company, lrOrientation);
             onPreviewPdf(pdf, 'Docket_LR');
           }
           resetFormToBlank();
@@ -2098,7 +2101,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     };
     const onPrint = () => {
       if (isFtl) {
-        void generateLR3CopyPDF(buildCurrentCnSnapshot(), company, 'l').then((pdf) =>
+        void generateLR3CopyPDF(buildCurrentCnSnapshot(), company, lrOrientation).then((pdf) =>
           onPreviewPdf(pdf, 'LR Copy')
         );
       }
@@ -2397,11 +2400,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   const handleInlineLrPdf = async (action: 'preview' | 'print') => {
     if (isFtl) {
       const snap = buildCurrentCnSnapshot();
-      const pdf = await generateLR3CopyPDF(snap, company, 'l');
+      const pdf = await generateLR3CopyPDF(snap, company, lrOrientation);
       if (action === 'print') printPdfDirect(pdf);
       else onPreviewPdf(pdf, 'LR Copy');
     } else {
-      const pdf = await generateLogisticsDocketPDF(buildCurrentDocketMock(), company, 'l');
+      const pdf = await generateLogisticsDocketPDF(buildCurrentDocketMock(), company, lrOrientation);
       if (action === 'print') printPdfDirect(pdf);
       else onPreviewPdf(pdf, 'Docket_LR');
     }
@@ -2442,8 +2445,8 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     const targetPartyName = billingPartyName.trim() || consignorName.trim() || consigneeName.trim();
     const partyRec = findPartyContact(targetPartyName);
     const pdf = isFtl
-      ? await generateLR3CopyPDF(buildCurrentCnSnapshot(), company, 'l')
-      : await generateLogisticsDocketPDF(buildCurrentDocketMock(), company, 'l');
+      ? await generateLR3CopyPDF(buildCurrentCnSnapshot(), company, lrOrientation)
+      : await generateLogisticsDocketPDF(buildCurrentDocketMock(), company, lrOrientation);
     const res = await sharePdfDirect({
       pdf,
       channel,
@@ -2948,11 +2951,11 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     row: UnifiedRegisterRow
   ): Promise<{ pdf: GeneratedPdfResult; folder: AnyDriveFolderName } | null> => {
     if (row.cnRecord) {
-      const pdf = await generateLR3CopyPDF(row.cnRecord, company, 'l');
+      const pdf = await generateLR3CopyPDF(row.cnRecord, company, lrOrientation);
       return { pdf, folder: 'LR Copy' };
     }
     if (row.docketRecord) {
-      const pdf = await generateLogisticsDocketPDF(row.docketRecord, company, 'l');
+      const pdf = await generateLogisticsDocketPDF(row.docketRecord, company, lrOrientation);
       return { pdf, folder: 'Docket_LR' };
     }
     return null;
@@ -3056,6 +3059,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             <RotateCcw className="w-3.5 h-3.5" />
             <span>Clear / Skip</span>
           </button>
+          <OrientationToggle value={lrOrientation} onChange={setLrOrientation} compact />
           <button
             type="button"
             disabled={saving || readOnly}
@@ -4604,6 +4608,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 <Save className="w-3.5 h-3.5" />
                 {saving ? 'Saving...' : '💾 Save LR/CN'}
               </button>
+              <OrientationToggle value={lrOrientation} onChange={setLrOrientation} compact />
               <button
                 type="button"
                 onClick={() => void handleInlineLrPdf('preview')}

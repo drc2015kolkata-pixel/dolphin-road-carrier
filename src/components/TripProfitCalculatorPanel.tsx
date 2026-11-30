@@ -4,9 +4,12 @@ import {
   Download,
   Edit3,
   Eye,
+  Mail,
+  Plus,
   Printer,
   RotateCcw,
   Save,
+  ScanLine,
   Search,
   Share2,
   Truck,
@@ -43,6 +46,16 @@ import {
 } from '../lib/pdfEngine';
 import { sharePdfDirect } from '../lib/shareUtils';
 import { RichEntityPicker } from './RichEntityPicker';
+import { EditableSearchSelect } from './EditableSearchSelect';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
+import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
+import {
+  addDropdownItem,
+  deleteDropdownItem,
+  editDropdownItem,
+  getEffectiveDropdownList,
+} from '../lib/dropdownMasterStore';
 
 interface TripProfitCalculatorPanelProps {
   ownerUid: string;
@@ -99,6 +112,38 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
   const [remarksInput, setRemarksInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [orientation, setOrientation] = useState<PrintOrientation>('l');
+  const [scanOpen, setScanOpen] = useState(false);
+  const [quickExpHead, setQuickExpHead] = useState('Diesel / Fuel Fill');
+  const [quickExpAmt, setQuickExpAmt] = useState('');
+
+  const driverExpenseOptions = useMemo(
+    () => getEffectiveDropdownList(company, 'driverExpenses'),
+    [company]
+  );
+
+  const applyQuickDriverExpense = () => {
+    const amt = Number(quickExpAmt || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    const headLower = quickExpHead.toLowerCase();
+    if (headLower.includes('diesel') || headLower.includes('fuel') || headLower.includes('adblue')) {
+      setDieselInput((prev) => String(roundPaise(Number(prev || 0) + amt)));
+    } else if (headLower.includes('toll') || headLower.includes('fastag') || headLower.includes('border') || headLower.includes('checkpost')) {
+      setTollInput((prev) => String(roundPaise(Number(prev || 0) + amt)));
+    } else if (headLower.includes('bhatta') || headLower.includes('food') || headLower.includes('allowance') || headLower.includes('halting') || headLower.includes('driver')) {
+      setBhattaInput((prev) => String(roundPaise(Number(prev || 0) + amt)));
+    } else if (headLower.includes('broker') || headLower.includes('comm')) {
+      setBrokerCommInput((prev) => String(roundPaise(Number(prev || 0) + amt)));
+    } else {
+      setMiscInput((prev) => String(roundPaise(Number(prev || 0) + amt)));
+    }
+    setRemarksInput((prev) => {
+      const tag = `${quickExpHead}: ₹${formatINR(amt)}`;
+      return prev.trim() ? `${prev.trim()} | ${tag}` : tag;
+    });
+    setQuickExpAmt('');
+    setStatusMsg(`Added ${quickExpHead} (₹${formatINR(amt)}) to trip deductions.`);
+  };
 
   useEffect(() => {
     if (selectedTruckNo && selectedTruckNo.trim()) {
@@ -307,7 +352,7 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
           title: 'V-E-H-I-C-L-E - W-I-S-E   T-R-I-P   E-X-P-E-N-S-E   &   N-E-T   P-R-O-F-I-T',
           subtitle: `${scopeTitle} · FY: ${activeFy} · As of ${formatDateDDMMYYYY(todayISO())}`,
           fileName: `Vehicle_Net_Profit_${todayISO()}.pdf`,
-          orientation: 'l',
+          orientation,
           summaryLines: [
             { label: 'Total Freight Revenue', value: `Rs. ${formatINR(dataset.totals.freightRevenue)}` },
             { label: 'Total Deductions', value: `Rs. ${formatINR(dataset.totals.totalDeductions)}` },
@@ -353,7 +398,7 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
           totalAmountForWords: Math.max(0, dataset.totals.netProfit),
         },
         company,
-        'l'
+        orientation
       );
     }
 
@@ -362,7 +407,7 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
         title: 'T-R-I-P - W-I-S-E   E-X-P-E-N-S-E   &   N-E-T   P-R-O-F-I-T   S-H-E-E-T',
         subtitle: `${scopeTitle} · FY: ${activeFy} · As of ${formatDateDDMMYYYY(todayISO())}`,
         fileName: `Trip_Net_Profit_${(selectedTruckNo || 'Fleet').replace(/[^a-zA-Z0-9_-]/g, '_')}_${todayISO()}.pdf`,
-        orientation: 'l',
+        orientation,
         summaryLines: [
           { label: 'Freight Revenue', value: `Rs. ${formatINR(dataset.totals.freightRevenue)}` },
           { label: 'Lorry Hire + Expenses', value: `Rs. ${formatINR(dataset.totals.totalDeductions)}` },
@@ -419,7 +464,7 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
         totalAmountForWords: Math.max(0, dataset.totals.netProfit),
       },
       company,
-      'l'
+      orientation
     );
   };
 
@@ -499,6 +544,15 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            <OrientationToggle value={orientation} onChange={setOrientation} compact />
+            <button
+              type="button"
+              onClick={() => setScanOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              <span>Scan Slip</span>
+            </button>
             <button
               type="submit"
               disabled={saving || readOnly}
@@ -573,7 +627,29 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-green-600 hover:bg-green-700 text-white font-bold cursor-pointer"
             >
               <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
+              <span>WhatsApp PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const pdf = await buildProfitPdf();
+                const res = await sharePdfDirect({
+                  pdf,
+                  channel: 'email',
+                  partyName:
+                    scopeSelectedTruckOnly && selectedTruckNo
+                      ? selectedTruckNo
+                      : company.companyName,
+                  docNo: cnNoInput || activeFy,
+                  docLabel: 'Trip Expense & Net Profit Sheet',
+                  company,
+                });
+                setStatusMsg(res.message);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>Email PDF</span>
             </button>
           </div>
         </div>
@@ -733,6 +809,46 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Driver Expense Preset Quick-Add (+Add/Edit/Delete) */}
+        <div className="px-3.5 pb-3 pt-1 flex flex-wrap items-end gap-2 text-xs border-t border-slate-100 bg-slate-50/50">
+          <div className="w-64 max-w-full">
+            <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+              Driver / Trip Expense Head (+Add / Edit)
+            </label>
+            <EditableSearchSelect
+              ariaLabel="Driver Trip Expense Head"
+              value={quickExpHead}
+              onChange={setQuickExpHead}
+              options={driverExpenseOptions}
+              onAddOption={(val) => addDropdownItem(ownerUid, company, 'driverExpenses', val)}
+              onEditOption={(o, n) => editDropdownItem(ownerUid, company, 'driverExpenses', o, n)}
+              onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'driverExpenses', val)}
+              placeholder="Select or add driver expense..."
+            />
+          </div>
+          <div className="w-32">
+            <label className="block text-[11px] font-bold text-slate-700 mb-0.5">Amount (₹)</label>
+            <input
+              type="number"
+              min={0}
+              step="0.01"
+              value={quickExpAmt}
+              onChange={(e) => setQuickExpAmt(e.target.value)}
+              placeholder="500"
+              className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={readOnly}
+            onClick={applyQuickDriverExpense}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#0D47A1] hover:bg-blue-800 text-white font-bold cursor-pointer disabled:opacity-50"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Expense</span>
+          </button>
         </div>
 
         {/* Formula Live Result Strip */}
@@ -1000,6 +1116,27 @@ export const TripProfitCalculatorPanel: React.FC<TripProfitCalculatorPanelProps>
           </div>
         )}
       </div>
+
+      <CameraPodQrScannerModal
+        open={scanOpen}
+        mode="both"
+        title="Trip Expense Slip / Diesel & Toll Receipt Scanner"
+        onClose={() => setScanOpen(false)}
+        onCapturePodImage={(_, fileName) => {
+          setRemarksInput((prev) =>
+            prev.trim() ? `${prev.trim()} | Slip: ${fileName}` : `Slip: ${fileName}`
+          );
+          setStatusMsg(`Attached scanned expense slip (${fileName}) to Trip ${cnNoInput || 'Draft'}.`);
+        }}
+        onQrDecoded={(parsed) => {
+          if (parsed.ewbNo || parsed.raw) {
+            setRemarksInput((prev) =>
+              prev.trim() ? `${prev.trim()} | QR: ${parsed.ewbNo || parsed.raw.slice(0, 40)}` : `QR: ${parsed.ewbNo || parsed.raw.slice(0, 40)}`
+            );
+          }
+          setStatusMsg('Decoded receipt/QR reference into Trip Expense remarks.');
+        }}
+      />
     </div>
   );
 };

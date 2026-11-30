@@ -58,11 +58,15 @@ import { buildAutomaticNarration } from '../lib/paymentNarration';
 import {
   downloadPdfDirect,
   GeneratedPdfResult,
+  generateFoxproStatementPDF,
   generateTallyRoleLedgerPDF,
   printPdfDirect,
 } from '../lib/pdfEngine';
+import { PrintOrientation } from '../lib/printOrientation';
 import { sharePdfDirect } from '../lib/shareUtils';
 import { DriveRoleCategory, uploadRoleOrganizedPdfToDrive } from '../lib/driveBackup';
+import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
+import { OrientationToggle } from './OrientationToggle';
 import { RichEntityPicker } from './RichEntityPicker';
 import { SearchableSelect } from './SearchableSelect';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
@@ -154,6 +158,9 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
   const [directEntryAmount, setDirectEntryAmount] = useState('');
   const [directEntryMode, setDirectEntryMode] = useState('NEFT');
   const [directEntryNote, setDirectEntryNote] = useState('');
+  const [ledgerOrientation, setLedgerOrientation] = useState<PrintOrientation>('p');
+  const [tripSheetScannerOpen, setTripSheetScannerOpen] = useState(false);
+  const [scannedTripDoc, setScannedTripDoc] = useState<{ fileName: string; dataUrl: string } | null>(null);
 
   useEffect(() => {
     if (initialRole) setActiveRole(initialRole);
@@ -445,7 +452,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
 
       // Also sync Drive Year-Wise PDF if connected
       if (hasDriveToken && driveAccessToken && statement) {
-        const pdf = await generateTallyRoleLedgerPDF(statement, company, 'p');
+        const pdf = await generateTallyRoleLedgerPDF(statement, company, ledgerOrientation);
         const up = await uploadRoleOrganizedPdfToDrive({
           accessToken: driveAccessToken,
           fy: activeFy,
@@ -471,7 +478,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
 
   const generateStatementPdf = async (): Promise<GeneratedPdfResult | null> => {
     if (!statement) return null;
-    const pdf = await generateTallyRoleLedgerPDF(statement, company, 'p');
+    const pdf = await generateTallyRoleLedgerPDF(statement, company, ledgerOrientation);
     if (hasDriveToken && driveAccessToken) {
       void uploadRoleOrganizedPdfToDrive({
         accessToken: driveAccessToken,
@@ -485,6 +492,101 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
       }).catch(() => undefined);
     }
     return pdf;
+  };
+
+  const generateTripSheetPdf = async (): Promise<GeneratedPdfResult | null> => {
+    if (activeRole === 'broker' && brokerTripSheet) {
+      return generateFoxproStatementPDF(
+        {
+          title: 'B-R-O-K-E-R   T-R-I-P   &   P-A-Y-M-E-N-T   S-H-E-E-T',
+          subtitle: `Broker: ${brokerScope === 'all' ? 'All Brokers' : selectedName || '-'} · Period: ${formatDateDDMMYYYY(dateFrom)} to ${formatDateDDMMYYYY(dateTo)}`,
+          fileName: `Broker_Trip_Sheet_${todayISO()}.pdf`,
+          orientation: ledgerOrientation,
+          columns: [
+            { label: 'CN NO / DATE', widthPct: 16, align: 'left' },
+            { label: 'BROKER / TRUCK', widthPct: 24, align: 'left' },
+            { label: 'ROUTE', widthPct: 24, align: 'left' },
+            { label: 'HIRE (INR)', widthPct: 12, align: 'right' },
+            { label: 'ADVANCE (INR)', widthPct: 12, align: 'right' },
+            { label: 'BALANCE', widthPct: 12, align: 'right' },
+          ],
+          rows: brokerTripSheet.rows.map((r) => ({
+            line1: [
+              r.cnNo,
+              r.brokerName,
+              r.route,
+              formatINR(r.hireAmount),
+              formatINR(r.advancePaid),
+              formatINR(r.balancePayable),
+            ],
+            line2: [
+              formatDateDDMMYYYY(r.date),
+              r.truckNo,
+              r.isPaidLocked ? 'PAID LOCKED' : 'OPEN',
+              '',
+              '',
+              '',
+            ],
+          })),
+          totalsLabel: 'BROKER TRIP TOTALS :',
+          totalsLine1: [
+            '',
+            '',
+            '',
+            formatINR(brokerTripSheet.totalHire),
+            formatINR(brokerTripSheet.totalAdvance),
+            formatINR(brokerTripSheet.totalPendingBalance),
+          ],
+          totalAmountForWords: brokerTripSheet.totalHire,
+        },
+        company,
+        ledgerOrientation
+      );
+    }
+    if ((activeRole === 'owner' || activeRole === 'driver' || activeRole === 'vehicle') && roleTripSheetRows.length > 0) {
+      const roleTitle =
+        activeRole === 'owner'
+          ? 'L-O-R-R-Y   O-W-N-E-R   T-R-I-P   S-H-E-E-T'
+          : activeRole === 'driver'
+            ? 'D-R-I-V-E-R   T-R-I-P   S-H-E-E-T'
+            : 'V-E-H-I-C-L-E   T-R-I-P   S-H-E-E-T';
+      const totGross = roleTripSheetRows.reduce((s, r) => s + r.grossAmt, 0);
+      const totAdv = roleTripSheetRows.reduce((s, r) => s + r.advAmt, 0);
+      const totBal = roleTripSheetRows.reduce((s, r) => s + r.balAmt, 0);
+      return generateFoxproStatementPDF(
+        {
+          title: roleTitle,
+          subtitle: `${currentRoleDef.label}: ${selectedName} · Period: ${formatDateDDMMYYYY(dateFrom)} to ${formatDateDDMMYYYY(dateTo)}`,
+          fileName: `${activeRole.toUpperCase()}_Trip_Sheet_${todayISO()}.pdf`,
+          orientation: ledgerOrientation,
+          columns: [
+            { label: 'CN NO / DATE', widthPct: 16, align: 'left' },
+            { label: 'PARTY / OWNER / TRUCK', widthPct: 24, align: 'left' },
+            { label: 'ROUTE', widthPct: 24, align: 'left' },
+            { label: 'GROSS (INR)', widthPct: 12, align: 'right' },
+            { label: 'ADVANCE (INR)', widthPct: 12, align: 'right' },
+            { label: 'BALANCE / POD', widthPct: 12, align: 'right' },
+          ],
+          rows: roleTripSheetRows.map((r) => ({
+            line1: [r.cnNo, r.partyOrOwner, r.route, formatINR(r.grossAmt), formatINR(r.advAmt), formatINR(r.balAmt)],
+            line2: [
+              formatDateDDMMYYYY(r.date),
+              r.truckNo,
+              r.balancePaid ? 'PAID' : r.podReceived ? 'POD OK' : 'IN TRANSIT',
+              '',
+              '',
+              '',
+            ],
+          })),
+          totalsLabel: 'TRIP SHEET TOTALS :',
+          totalsLine1: ['', '', '', formatINR(totGross), formatINR(totAdv), formatINR(totBal)],
+          totalAmountForWords: totGross,
+        },
+        company,
+        ledgerOrientation
+      );
+    }
+    return generateStatementPdf();
   };
 
   const matchedContact = useMemo(() => {
@@ -976,6 +1078,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <OrientationToggle value={ledgerOrientation} onChange={setLedgerOrientation} compact />
                 <button
                   type="button"
                   disabled={saving || !selectedName.trim()}
@@ -999,11 +1102,20 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={onOpenPodScanner}
+                  onClick={() => setTripSheetScannerOpen(true)}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer"
+                  title="Scan / Attach Document via Camera or File"
                 >
                   <ScanLine className="w-3.5 h-3.5" />
-                  Scan
+                  Scan / Attach
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenPodScanner}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-white/15 hover:bg-white/25 text-amber-200 font-bold cursor-pointer"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  POD QR
                 </button>
                 <button
                   type="button"
@@ -1398,7 +1510,29 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                     Period: {formatDateDDMMYYYY(dateFrom)} to {formatDateDDMMYYYY(dateTo)} · {brokerTripSheet.totalTrips} Trips · {brokerTripSheet.paidLockedCount} PAID Auto-Locked
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pdf = await generateTripSheetPdf();
+                      if (pdf) onPreviewPdf(pdf, 'Reports_Ledgers');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white text-slate-900 font-bold cursor-pointer"
+                  >
+                    <Eye className="w-3 h-3" />
+                    Sheet PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pdf = await generateTripSheetPdf();
+                      if (pdf) printPdfDirect(pdf);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" />
+                    Print
+                  </button>
                   <button
                     type="button"
                     onClick={() => setBrokerScope('single')}
@@ -1585,9 +1719,33 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                     — {selectedName || 'Selected'} ({roleTripSheetRows.length} Trips)
                   </span>
                 </div>
-                <span className="text-[11px] text-slate-300 font-mono-num">
-                  Period: {formatDateDDMMYYYY(dateFrom)} to {formatDateDDMMYYYY(dateTo)}
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-slate-300 font-mono-num">
+                    Period: {formatDateDDMMYYYY(dateFrom)} to {formatDateDDMMYYYY(dateTo)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pdf = await generateTripSheetPdf();
+                      if (pdf) onPreviewPdf(pdf, 'Reports_Ledgers');
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white text-slate-900 font-bold cursor-pointer"
+                  >
+                    <Eye className="w-3 h-3" />
+                    Trip Sheet PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pdf = await generateTripSheetPdf();
+                      if (pdf) printPdfDirect(pdf);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" />
+                    Print Sheet
+                  </button>
+                </div>
               </div>
               <div className="overflow-x-auto max-h-[340px]">
                 <table className="w-full text-xs">
@@ -1690,7 +1848,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                     <button
                       type="button"
                       onClick={async () => {
-                        const pdf = await generateTallyRoleLedgerPDF(staffDualLedger.advanceSalaryStatement, company, 'p');
+                        const pdf = await generateTallyRoleLedgerPDF(staffDualLedger.advanceSalaryStatement, company, ledgerOrientation);
                         if (hasDriveToken && driveAccessToken) {
                           const up = await uploadRoleOrganizedPdfToDrive({
                             accessToken: driveAccessToken,
@@ -1885,6 +2043,41 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
           )}
         </div>
       </div>
+
+      {scannedTripDoc && (
+        <div className="px-4 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-center justify-between gap-2">
+          <span>
+            Attached Ledger Scan: <strong>{scannedTripDoc.fileName}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <a
+              href={scannedTripDoc.dataUrl}
+              download={scannedTripDoc.fileName}
+              className="px-2 py-0.5 rounded bg-blue-700 text-white font-bold"
+            >
+              Download
+            </a>
+            <button
+              type="button"
+              onClick={() => setScannedTripDoc(null)}
+              className="text-red-700 font-bold cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
+
+      <CameraPodQrScannerModal
+        open={tripSheetScannerOpen}
+        mode="pod"
+        title={`Scan Voucher / Trip Document — ${selectedName || currentRoleDef.label}`}
+        onClose={() => setTripSheetScannerOpen(false)}
+        onCapturePodImage={(dataUrl, fileName) => {
+          setScannedTripDoc({ dataUrl, fileName });
+          setStatusMsg(`Scanned document attached to ${selectedName || currentRoleDef.label}: ${fileName}`);
+        }}
+      />
     </div>
   );
 };

@@ -157,6 +157,8 @@ import {
   FoxProF2BiltySearchModal,
   FoxProMultiRowGridModal,
 } from './FoxProBiltyTabsAndF2Modal';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
 
 const DEFAULT_CN_ADV_ROW = (): LorryAdvanceRow => ({
   payeeType: 'Driver',
@@ -239,6 +241,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBilled, setEditingBilled] = useState(false);
+  const [lrOrientation, setLrOrientation] = useState<PrintOrientation>('l');
   const [division, setDivision] = useState<'FTL' | 'LOGISTICS'>('FTL');
   const [billedAtBranch, setBilledAtBranch] = useState<string>(() => {
     if (activeBranchCode && activeBranchCode !== 'ALL') {
@@ -2027,7 +2030,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       id: editingId || 'preview',
       ...buildPayload(),
     };
-    const pdf = await generateLR3CopyPDF(tempCn, company, 'l', undefined, false);
+    const pdf = await generateLR3CopyPDF(tempCn, company, lrOrientation, undefined, false);
     onPreviewPdf(pdf, 'LR Copy');
   };
 
@@ -2338,7 +2341,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       const partyRec = parties.find(
         (p) => p.name.trim().toLowerCase() === (targetParty || '').trim().toLowerCase()
       );
-      const pdf = await generateLR3CopyPDF(cn, company);
+      const pdf = await generateLR3CopyPDF(cn, company, lrOrientation);
       const res = await sharePdfDirect({
         pdf,
         channel,
@@ -2477,7 +2480,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateLR3CopyPDF(cn, company);
+                  const pdf = await generateLR3CopyPDF(cn, company, lrOrientation);
                   onPreviewPdf(pdf, 'LR Copy');
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold cursor-pointer"
@@ -4834,15 +4837,16 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               <ScanLine className="w-3.5 h-3.5" />
               <span>Interactive Scan Studio</span>
             </button>
+            <OrientationToggle value={lrOrientation} onChange={setLrOrientation} compact />
             <button
               type="button"
               onClick={async () => {
                 const snap: ConsignmentNote = { id: editingId || 'preview', ...buildPayload() };
-                const pdf = await generateLR3CopyPDF(snap, company, 'l', undefined, true);
+                const pdf = await generateLR3CopyPDF(snap, company, lrOrientation, undefined, true);
                 onPreviewPdf(pdf, 'LR Copy');
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
-              title="Preview 1-Page A4 Landscape LR Copy"
+              title="Preview 1-Page A4 LR Copy"
             >
               <Eye className="w-3.5 h-3.5" />
               <span>Preview</span>
@@ -4851,7 +4855,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               type="button"
               onClick={async () => {
                 const snap: ConsignmentNote = { id: editingId || 'preview', ...buildPayload() };
-                const pdf = await generateLR3CopyPDF(snap, company, 'l', undefined, true);
+                const pdf = await generateLR3CopyPDF(snap, company, lrOrientation, undefined, true);
                 downloadPdfDirect(pdf);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold cursor-pointer"
@@ -4864,11 +4868,11 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               type="button"
               onClick={async () => {
                 const snap: ConsignmentNote = { id: editingId || 'preview', ...buildPayload() };
-                const pdf = await generateLR3CopyPDF(snap, company, 'l', undefined, true);
+                const pdf = await generateLR3CopyPDF(snap, company, lrOrientation, undefined, true);
                 printPdfDirect(pdf);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold cursor-pointer"
-              title="Manual Print A4 Landscape LR Copy"
+              title="Manual Print A4 LR Copy"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Manual Print</span>

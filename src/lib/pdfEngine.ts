@@ -13,6 +13,8 @@ import {
   getLogisticsDivisionFromId,
 } from '../types/erp';
 import {
+  AccountantGstHsnRow,
+  AccountantGstRcmRow,
   buildPdfArrayBuffer,
   FoxproStatementSpec,
   PdfAssets,
@@ -657,6 +659,56 @@ export async function generateFoxproStatementPDF(
     spec,
     company,
     orientation: orientation || spec.orientation || 'l',
+    assets: { ...assets },
+  });
+}
+
+export async function generateBatchInvoicesPDF(params: {
+  invoices: Invoice[];
+  periodLabel: string;
+  company: CompanySettings;
+  includeAnnexure?: boolean;
+  orientation?: PdfOrientation;
+  copyCount?: BillCopyCount;
+}): Promise<GeneratedPdfResult> {
+  const assets = await getAssets(params.company);
+  return runPdfTask({
+    kind: 'batchInvoices',
+    invoices: params.invoices,
+    periodLabel: params.periodLabel,
+    company: params.company,
+    includeAnnexure: params.includeAnnexure ?? false,
+    orientation: params.orientation || 'p',
+    copyCount: params.copyCount || 1,
+    assets: { ...assets },
+  });
+}
+
+export async function generateAccountantGstReportPDF(params: {
+  periodLabel: string;
+  activeFy: string;
+  b2bRows: string[][];
+  cdnrRows: string[][];
+  hsnRows: AccountantGstHsnRow[];
+  rcmRows: AccountantGstRcmRow[];
+  totals: { bills: number; taxable: number; igst: number; cgst: number; sgst: number; grand: number };
+  company: CompanySettings;
+  fileName?: string;
+  orientation?: PdfOrientation;
+}): Promise<GeneratedPdfResult> {
+  const assets = await getAssets(params.company);
+  return runPdfTask({
+    kind: 'accountantGstReport',
+    periodLabel: params.periodLabel,
+    activeFy: params.activeFy,
+    b2bRows: params.b2bRows,
+    cdnrRows: params.cdnrRows,
+    hsnRows: params.hsnRows,
+    rcmRows: params.rcmRows,
+    totals: params.totals,
+    company: params.company,
+    fileName: params.fileName || `Accountant_GST_Report_${params.periodLabel}.pdf`,
+    orientation: params.orientation || 'l',
     assets: { ...assets },
   });
 }

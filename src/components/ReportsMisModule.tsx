@@ -6,12 +6,16 @@ import {
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
+  Layers,
   Lock,
   Mail,
+  MessageCircle,
   MessageSquare,
   PhoneCall,
   Printer,
   RefreshCw,
+  ScanLine,
   Search,
   Send,
   ShieldAlert,
@@ -26,11 +30,19 @@ import {
   LogisticsInvoice,
   LorryHire,
   Party,
+  StaffCommissionEntry,
   TransactionRecord,
   TripExpenseRecord,
   Vehicle,
 } from '../types/erp';
-import { daysSinceDate, formatDateDDMMYYYY, formatINR, normalizeFyLabel, todayISO } from '../lib/formatters';
+import {
+  daysSinceDate,
+  formatDateDDMMYYYY,
+  formatINR,
+  getDynamicFinancialYear,
+  normalizeFyLabel,
+  todayISO,
+} from '../lib/formatters';
 import { compareDocNumbersNaturally, dedupeAndSortConsignments } from '../lib/dedupeAndSort';
 import {
   buildAutomaticNarration,
@@ -40,6 +52,7 @@ import {
 import { upsertDocument } from '../lib/firestoreStore';
 import {
   downloadPdfDirect,
+  generateBatchInvoicesPDF,
   GeneratedPdfResult,
   generateFoxproStatementPDF,
   generateGstRegisterPDF,
@@ -47,6 +60,7 @@ import {
   printPdfDirect,
 } from '../lib/pdfEngine';
 import { FoxproStatementSpec } from '../lib/pdfBuilders';
+import { PrintOrientation } from '../lib/printOrientation';
 import {
   PRIORITY_CORRIDOR_REGIONS,
   buildEmailShareHref,
@@ -54,9 +68,12 @@ import {
   buildPartyLoadFollowUpMessage,
   buildWhatsAppShareHref,
   getInvoicePendingDays,
+  sharePdfDirect,
   triggerExternalShareLink,
 } from '../lib/shareUtils';
 import { useDebouncedValue } from '../hooks/useDebounce';
+import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
+import { OrientationToggle } from './OrientationToggle';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { GstFilingHubModule } from './GstFilingHubModule';
 import { PdfStoreVaultPanel } from './PdfStoreVaultPanel';
@@ -78,6 +95,7 @@ interface ReportsMisModuleProps {
   parties: Party[];
   drivers?: Driver[];
   vehicles?: Vehicle[];
+  staffCommissions?: StaffCommissionEntry[];
   tripExpenses?: TripExpenseRecord[];
   company: CompanySettings;
   driveAccessToken?: string | null;
@@ -98,6 +116,7 @@ export type ReportTab =
   | 'gstFilingHub'
   | 'pdfVault'
   | 'foxproStatements'
+  | 'masterTripStatus'
   | 'invoiceRegister'
   | 'purchaseRegister'
   | 'cnWise'
@@ -117,6 +136,20 @@ type FoxproStatementKind =
   | 'dailyTrip'
   | 'logisticsBill';
 
+const downloadCsvRows = (fileName: string, headers: string[], rows: Array<Array<string | number>>) => {
+  const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+};
+
 const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   ownerUid,
   activeFy,
@@ -131,6 +164,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   parties,
   drivers = [],
   vehicles = [],
+  staffCommissions = [],
   tripExpenses = [],
   company,
   driveAccessToken = null,
@@ -140,10 +174,35 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   onShowConfirm,
 }) => {
   const [tab, setTab] = useState<ReportTab>(initialSubTab);
+  const [reportOrientation, setReportOrientation] = useState<PrintOrientation>('l');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannedDocInfo, setScannedDocInfo] = useState<{ fileName: string; dataUrl: string } | null>(null);
   const [corridorFilter, setCorridorFilter] = useState<string>('ALL');
   const [statementKind, setStatementKind] = useState<FoxproStatementKind>('party');
   const [statementFilter, setStatementFilter] = useState('');
   const [tripDateFilter, setTripDateFilter] = useState('');
+  const [tripDateFrom, setTripDateFrom] = useState('');
+  const [tripDateTo, setTripDateTo] = useState('');
+  const [dailyPodFilter, setDailyPodFilter] = useState<'ALL' | 'WITH_POD' | 'WITHOUT_POD'>('ALL');
+
+  // Master Trip Status filters
+  const [mtsFromDate, setMtsFromDate] = useState('');
+  const [mtsToDate, setMtsToDate] = useState('');
+  const [mtsPartyFilter, setMtsPartyFilter] = useState('');
+  const [mtsBrokerFilter, setMtsBrokerFilter] = useState('');
+  const [mtsDriverFilter, setMtsDriverFilter] = useState('');
+  const [mtsPodFilter, setMtsPodFilter] = useState<'ALL' | 'WITH_POD' | 'WITHOUT_POD'>('ALL');
+
+  // Invoice Register batch print state
+  const [batchRange, setBatchRange] = useState<'1d' | '6m' | '1y' | 'custom'>('1y');
+  const [batchFrom, setBatchFrom] = useState('');
+  const [batchTo, setBatchTo] = useState('');
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  // Account Book & Final Results sub-tabs
+  const [accountBookSubTab, setAccountBookSubTab] = useState<'partyLedger' | 'cashBankBook' | 'journalBook'>('partyLedger');
+  const [finalResultsView, setFinalResultsView] = useState<'trialBalance' | 'incomeExp' | 'balanceSheet'>('trialBalance');
+
   const [selectedPartyLedger, setSelectedPartyLedger] = useState<string>('ALL');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -1068,20 +1127,31 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     }
 
     if (statementKind === 'dailyTrip') {
-      const list = consignments.filter((cn) => {
-        if (tripDateFilter && cn.cnDate !== tripDateFilter) return false;
-        if (!f) return true;
-        return `${cn.cnNo} ${cn.truckNo} ${cn.consignorName} ${cn.toCity}`.toLowerCase().includes(f);
-      });
       const hireByCn = new Map<string, LorryHire>();
       lorryHires.forEach((h) => hireByCn.set(h.cnNo, h));
+      const list = consignments.filter((cn) => {
+        if (tripDateFilter && cn.cnDate !== tripDateFilter) return false;
+        if (tripDateFrom && cn.cnDate && cn.cnDate < tripDateFrom) return false;
+        if (tripDateTo && cn.cnDate && cn.cnDate > tripDateTo) return false;
+        const hire = hireByCn.get(cn.cnNo);
+        const hasPod = Boolean(hire?.podReceived);
+        if (dailyPodFilter === 'WITH_POD' && !hasPod) return false;
+        if (dailyPodFilter === 'WITHOUT_POD' && hasPod) return false;
+        if (!f) return true;
+        return `${cn.cnNo} ${cn.truckNo} ${cn.consignorName} ${cn.consigneeName} ${cn.toCity}`.toLowerCase().includes(f);
+      });
       const sumFreight = list.reduce((s, c) => s + Number(c.totalFreight || 0), 0);
       const sumHire = list.reduce((s, c) => s + Number(hireByCn.get(c.cnNo)?.hireAmount || 0), 0);
+      const dateLabel = tripDateFilter
+        ? formatDateDDMMYYYY(tripDateFilter)
+        : tripDateFrom || tripDateTo
+          ? `${tripDateFrom ? formatDateDDMMYYYY(tripDateFrom) : 'Start'} to ${tripDateTo ? formatDateDDMMYYYY(tripDateTo) : 'End'}`
+          : 'All Dates';
       return {
         title: 'D-A-I-L-Y   T-R-I-P   R-E-P-O-R-T',
-        subtitle: `FY: ${activeFy} · Date: ${tripDateFilter ? formatDateDDMMYYYY(tripDateFilter) : 'All Dates'} · Trips: ${list.length}`,
-        fileName: `Daily_Trip_Report_${tripDateFilter || todayISO()}.pdf`,
-        orientation: 'l',
+        subtitle: `FY: ${activeFy} · Date: ${dateLabel} · POD: ${dailyPodFilter} · Trips: ${list.length}`,
+        fileName: `Daily_Trip_Report_${tripDateFilter || tripDateFrom || todayISO()}.pdf`,
+        orientation: reportOrientation,
         columns: [
           { label: 'S.NO', widthPct: 6, align: 'center' },
           { label: 'CN NO / DATE', widthPct: 15, align: 'left' },
@@ -1110,7 +1180,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
               `To: ${cn.consigneeName}`,
               cn.packages || '-',
               cn.billed ? 'BILLED' : 'UNBILLED',
-              hire ? (hire.podReceived ? 'POD OK' : 'POD LOCK') : '-',
+              hire ? (hire.podReceived ? 'POD OK' : 'POD LOCK') : 'NO POD',
             ],
           };
         }),
@@ -1180,6 +1250,10 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     statementKind,
     statementFilter,
     tripDateFilter,
+    tripDateFrom,
+    tripDateTo,
+    dailyPodFilter,
+    reportOrientation,
     search,
     invoices,
     consignments,
@@ -1189,6 +1263,219 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     bankReceipts,
     activeFy,
   ]);
+
+  // Unified Master Trip Status Rows
+  const masterTripStatusRows = useMemo(() => {
+    const hireByCn = new Map<string, LorryHire>();
+    lorryHires.forEach((h) => hireByCn.set(h.cnNo, h));
+    const invByCn = new Map<string, Invoice>();
+    invoices.forEach((inv) => {
+      (inv.consignmentRows || []).forEach((r) => {
+        if (r.cnNo) invByCn.set(r.cnNo, inv);
+      });
+    });
+
+    const pQ = mtsPartyFilter.trim().toLowerCase();
+    const bQ = mtsBrokerFilter.trim().toLowerCase();
+    const dQ = mtsDriverFilter.trim().toLowerCase();
+
+    return consignments
+      .map((cn) => {
+        const hire = hireByCn.get(cn.cnNo);
+        const inv = invByCn.get(cn.cnNo);
+        const party = cn.billingPartyName || cn.consignorName || '-';
+        const broker = hire?.brokerName || cn.brokerName || '-';
+        const driver = cn.driverName || hire?.driverName || '-';
+        const truck = cn.truckNo || hire?.truckNo || '-';
+        const route = `${cn.fromCity || '-'} → ${cn.toCity || '-'}`;
+        const freight = Number(cn.totalFreight || 0);
+        const hireAmt = Number(hire?.hireAmount || 0);
+        const hasPod = Boolean(hire?.podReceived);
+        const podStatus = hire ? (hire.podReceived ? 'POD Received' : 'Without POD') : 'Without POD';
+        const billStatus = inv
+          ? `${inv.invoiceNo} (${inv.status})`
+          : cn.billed
+            ? 'Billed'
+            : 'Unbilled';
+        const dueAmt = inv ? Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) : freight;
+        return {
+          id: cn.id,
+          cnDate: cn.cnDate,
+          cnNo: cn.cnNo,
+          party,
+          broker,
+          driver,
+          truck,
+          route,
+          freight,
+          hireAmt,
+          hasPod,
+          podStatus,
+          billStatus,
+          dueAmt,
+          invStatus: inv?.status || (cn.billed ? 'Billed' : 'Unbilled'),
+          ownerName: hire?.ownerName || cn.ownerName || '-',
+          advAmt: Number(hire?.advancePaid || 0),
+          balPayable: Number(hire?.balancePayable || 0),
+        };
+      })
+      .filter((row) => {
+        if (mtsFromDate && row.cnDate && row.cnDate < mtsFromDate) return false;
+        if (mtsToDate && row.cnDate && row.cnDate > mtsToDate) return false;
+        if (pQ && !row.party.toLowerCase().includes(pQ)) return false;
+        if (bQ && !row.broker.toLowerCase().includes(bQ)) return false;
+        if (dQ && !row.driver.toLowerCase().includes(dQ)) return false;
+        if (mtsPodFilter === 'WITH_POD' && !row.hasPod) return false;
+        if (mtsPodFilter === 'WITHOUT_POD' && row.hasPod) return false;
+        if (q) {
+          return `${row.cnNo} ${row.party} ${row.broker} ${row.driver} ${row.truck} ${row.route} ${row.billStatus}`
+            .toLowerCase()
+            .includes(q);
+        }
+        return true;
+      });
+  }, [
+    consignments,
+    lorryHires,
+    invoices,
+    mtsFromDate,
+    mtsToDate,
+    mtsPartyFilter,
+    mtsBrokerFilter,
+    mtsDriverFilter,
+    mtsPodFilter,
+    q,
+  ]);
+
+  // Cash / Bank Book & Journal Book Computations
+  const cashBankBookRows = useMemo(() => {
+    const fyOpenings = company.fyOpeningBalances?.[normalizeFyLabel(activeFy)] || {};
+    const cashOb = fyOpenings['__CASH__'];
+    const bankOb = fyOpenings['__BANK__'];
+    const rows: Array<{
+      id: string;
+      date: string;
+      voucherNo: string;
+      book: 'Cash' | 'Bank';
+      particulars: string;
+      mode: string;
+      receipt: number;
+      payment: number;
+      runningBalance: number;
+    }> = [];
+
+    if (cashOb && Number(cashOb.amount || 0) > 0) {
+      rows.push({
+        id: 'ob_cash',
+        date: '',
+        voucherNo: 'OPENING',
+        book: 'Cash',
+        particulars: `Cash Opening Balance (${normalizeFyLabel(activeFy)})`,
+        mode: 'Cash',
+        receipt: cashOb.balanceType === 'Dr' ? Number(cashOb.amount) : 0,
+        payment: cashOb.balanceType === 'Cr' ? Number(cashOb.amount) : 0,
+        runningBalance: 0,
+      });
+    }
+    if (bankOb && Number(bankOb.amount || 0) > 0) {
+      rows.push({
+        id: 'ob_bank',
+        date: '',
+        voucherNo: 'OPENING',
+        book: 'Bank',
+        particulars: `Bank Opening Balance (${normalizeFyLabel(activeFy)})`,
+        mode: 'Bank',
+        receipt: bankOb.balanceType === 'Dr' ? Number(bankOb.amount) : 0,
+        payment: bankOb.balanceType === 'Cr' ? Number(bankOb.amount) : 0,
+        runningBalance: 0,
+      });
+    }
+
+    transactions.forEach((tx) => {
+      const modeStr = String(tx.paymentMode || 'Cash');
+      const isCash = modeStr.toLowerCase().includes('cash');
+      const amt = Number(tx.amount || 0);
+      rows.push({
+        id: `cb_${tx.id}`,
+        date: tx.txDate,
+        voucherNo: tx.txCode || '-',
+        book: isCash ? 'Cash' : 'Bank',
+        particulars: `${tx.partyName || tx.ledgerAccount} — ${tx.narration || tx.ledgerAccount}`,
+        mode: `${modeStr}${tx.utrNo || tx.upiRefId || tx.chequeNo ? ` (${tx.utrNo || tx.upiRefId || tx.chequeNo})` : ''}`,
+        receipt: tx.txType === 'Income' ? amt : 0,
+        payment: tx.txType === 'Expense' ? amt : 0,
+        runningBalance: 0,
+      });
+    });
+
+    rows.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    let run = 0;
+    return rows.map((r) => {
+      run += r.receipt - r.payment;
+      return { ...r, runningBalance: Math.round(run * 100) / 100 };
+    });
+  }, [transactions, company.fyOpeningBalances, activeFy]);
+
+  const journalBookRows = useMemo(() => {
+    const out: Array<{
+      id: string;
+      date: string;
+      voucherNo: string;
+      voucherType: string;
+      drAccount: string;
+      crAccount: string;
+      narration: string;
+      amount: number;
+    }> = [];
+
+    invoices.forEach((inv) => {
+      const isCredit = inv.docKind === 'Credit Note';
+      out.push({
+        id: `j_inv_${inv.id}`,
+        date: inv.invoiceDate,
+        voucherNo: inv.invoiceNo,
+        voucherType: inv.docKind || 'Sales Journal',
+        drAccount: isCredit ? 'Freight / Sales Returns A/c' : `${inv.partyName} (Debtor)`,
+        crAccount: isCredit ? `${inv.partyName} (Debtor)` : 'Freight Income & GST A/c',
+        narration: `Against ${(inv.consignmentRows || []).map((c) => c.cnNo).filter(Boolean).join(', ') || inv.invoiceNo}`,
+        amount: Number(inv.grandTotal || 0),
+      });
+    });
+
+    lorryHires.forEach((h) => {
+      out.push({
+        id: `j_lh_${h.id}`,
+        date: h.cnDate || '',
+        voucherNo: h.cnNo,
+        voucherType: 'Lorry Hire Journal',
+        drAccount: 'Lorry Hire Expense A/c',
+        crAccount: `${h.ownerName || h.brokerName || h.truckNo} (Creditor)`,
+        narration: `${h.truckNo} · ${h.fromCity || '-'} → ${h.toCity || '-'}`,
+        amount: Number(h.hireAmount || 0),
+      });
+    });
+
+    transactions
+      .filter((tx) => /adj|write|journal|tds|contra/i.test(`${tx.txCode} ${tx.ledgerAccount} ${tx.narration || ''}`))
+      .forEach((tx) => {
+        out.push({
+          id: `j_tx_${tx.id}`,
+          date: tx.txDate,
+          voucherNo: tx.txCode || '-',
+          voucherType: 'Journal / Adj',
+          drAccount: tx.txType === 'Expense' ? tx.ledgerAccount : tx.partyName,
+          crAccount: tx.txType === 'Expense' ? tx.partyName : tx.ledgerAccount,
+          narration: tx.narration || tx.ledgerAccount,
+          amount: Number(tx.amount || 0),
+        });
+      });
+
+    return out
+      .filter((r) =>
+        q ? `${r.voucherNo} ${r.voucherType} ${r.drAccount} ${r.crAccount} ${r.narration}`.toLowerCase().includes(q) : true
+      )
+      .sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  }, [invoices, lorryHires, transactions, q]);
 
   // Final Results (P&L + Balance Sheet)
   const financials = useMemo(() => {
@@ -1342,6 +1629,249 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     await executeAskAi();
   };
 
+  // Master Trip Status: 5 Dedicated 1-Click PDF Exports
+  const buildMasterTripSpecPdf = async (
+    kind: 'PARTY' | 'BROKER' | 'STAFF' | 'MONTHLY' | 'DUE_PARTY'
+  ): Promise<GeneratedPdfResult> => {
+    const rows = masterTripStatusRows;
+    if (kind === 'PARTY') {
+      const totFrt = rows.reduce((s, r) => s + r.freight, 0);
+      return generateFoxproStatementPDF(
+        {
+          title: 'M-A-S-T-E-R   T-R-I-P   S-T-A-T-U-S   —   P-A-R-T-Y   W-I-S-E',
+          subtitle: `FY: ${activeFy} · Trips: ${rows.length} · Filter: ${mtsPartyFilter || 'All Parties'}`,
+          fileName: `Master_Trip_PARTY_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+          columns: [
+            { label: 'CN NO / DATE', widthPct: 14, align: 'left' },
+            { label: 'PARTY NAME', widthPct: 24, align: 'left' },
+            { label: 'TRUCK / ROUTE', widthPct: 24, align: 'left' },
+            { label: 'FREIGHT (INR)', widthPct: 12, align: 'right' },
+            { label: 'POD STATUS', widthPct: 13, align: 'center' },
+            { label: 'BILL STATUS', widthPct: 13, align: 'right' },
+          ],
+          rows: rows.map((r) => ({
+            line1: [r.cnNo, r.party, r.truck, formatINR(r.freight), r.podStatus, r.billStatus],
+            line2: [formatDateDDMMYYYY(r.cnDate), '', r.route, '', '', `Due: ${formatINR(r.dueAmt)}`],
+          })),
+          totalsLabel: 'TOTAL PARTY FREIGHT :',
+          totalsLine1: ['', '', '', formatINR(totFrt), '', ''],
+          totalAmountForWords: totFrt,
+        },
+        company,
+        reportOrientation
+      );
+    }
+    if (kind === 'BROKER') {
+      const totHire = rows.reduce((s, r) => s + r.hireAmt, 0);
+      const totBal = rows.reduce((s, r) => s + r.balPayable, 0);
+      return generateFoxproStatementPDF(
+        {
+          title: 'M-A-S-T-E-R   T-R-I-P   S-T-A-T-U-S   —   B-R-O-K-E-R   W-I-S-E',
+          subtitle: `FY: ${activeFy} · Trips: ${rows.length} · Filter: ${mtsBrokerFilter || 'All Brokers'}`,
+          fileName: `Master_Trip_BROKER_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+          columns: [
+            { label: 'CN NO / DATE', widthPct: 14, align: 'left' },
+            { label: 'BROKER / OWNER', widthPct: 24, align: 'left' },
+            { label: 'TRUCK / ROUTE', widthPct: 24, align: 'left' },
+            { label: 'HIRE (INR)', widthPct: 12, align: 'right' },
+            { label: 'ADV / BAL', widthPct: 14, align: 'right' },
+            { label: 'POD STATUS', widthPct: 12, align: 'center' },
+          ],
+          rows: rows.map((r) => ({
+            line1: [r.cnNo, r.broker, r.truck, formatINR(r.hireAmt), formatINR(r.balPayable), r.podStatus],
+            line2: [formatDateDDMMYYYY(r.cnDate), r.ownerName, r.route, '', `Adv: ${formatINR(r.advAmt)}`, r.billStatus],
+          })),
+          totalsLabel: 'TOTAL BROKER HIRE :',
+          totalsLine1: ['', '', '', formatINR(totHire), formatINR(totBal), ''],
+          totalAmountForWords: totHire,
+        },
+        company,
+        reportOrientation
+      );
+    }
+    if (kind === 'STAFF') {
+      const scRows = staffCommissions.filter((sc) => {
+        if (mtsFromDate && sc.entryDate && sc.entryDate < mtsFromDate) return false;
+        if (mtsToDate && sc.entryDate && sc.entryDate > mtsToDate) return false;
+        return true;
+      });
+      const totStaff = scRows.reduce((s, c) => s + Number(c.amount || 0), 0);
+      return generateFoxproStatementPDF(
+        {
+          title: 'M-A-S-T-E-R   T-R-I-P   S-T-A-T-U-S   —   S-T-A-F-F   C-O-M-M-I-S-S-I-O-N',
+          subtitle: `FY: ${activeFy} · Staff Entries: ${scRows.length} · Active Trips: ${rows.length}`,
+          fileName: `Master_Trip_STAFF_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+          columns: [
+            { label: 'DATE / CHALLAN', widthPct: 16, align: 'left' },
+            { label: 'STAFF NAME', widthPct: 24, align: 'left' },
+            { label: 'TRUCK / WHEEL', widthPct: 20, align: 'left' },
+            { label: 'ENTRY TYPE', widthPct: 14, align: 'center' },
+            { label: 'PAYMENT MODE', widthPct: 12, align: 'left' },
+            { label: 'AMOUNT (INR)', widthPct: 14, align: 'right' },
+          ],
+          rows: (scRows.length > 0
+            ? scRows.map((sc) => ({
+                line1: [
+                  formatDateDDMMYYYY(sc.entryDate),
+                  sc.staffName,
+                  sc.truckNo || '-',
+                  sc.entryType,
+                  sc.paymentMode || 'Cash',
+                  formatINR(sc.amount),
+                ],
+                line2: [sc.challanNo, sc.staffUpiId || '', sc.wheelType || '', '', sc.upiRefId || '', ''],
+              }))
+            : rows.map((r) => ({
+                line1: [formatDateDDMMYYYY(r.cnDate), r.driver, r.truck, 'Trip Duty', r.podStatus, formatINR(r.freight)],
+                line2: [r.cnNo, r.party, r.route, '', '', ''],
+              }))),
+          totalsLabel: 'TOTAL STAFF / TRIP VALUE :',
+          totalsLine1: ['', '', '', '', '', formatINR(scRows.length > 0 ? totStaff : rows.reduce((s, r) => s + r.freight, 0))],
+          totalAmountForWords: scRows.length > 0 ? totStaff : rows.reduce((s, r) => s + r.freight, 0),
+        },
+        company,
+        reportOrientation
+      );
+    }
+    if (kind === 'MONTHLY') {
+      const monthMap = new Map<string, { month: string; trips: number; freight: number; hire: number; podOk: number }>();
+      rows.forEach((r) => {
+        const m = (r.cnDate || todayISO()).slice(0, 7);
+        const cur = monthMap.get(m) || { month: m, trips: 0, freight: 0, hire: 0, podOk: 0 };
+        cur.trips += 1;
+        cur.freight += r.freight;
+        cur.hire += r.hireAmt;
+        if (r.hasPod) cur.podOk += 1;
+        monthMap.set(m, cur);
+      });
+      const mList = Array.from(monthMap.values()).sort((a, b) => a.month.localeCompare(b.month));
+      const totFrt = mList.reduce((s, m) => s + m.freight, 0);
+      const totHire = mList.reduce((s, m) => s + m.hire, 0);
+      return generateFoxproStatementPDF(
+        {
+          title: 'M-O-N-T-H-L-Y   T-R-I-P   &   P-O-D   S-U-M-M-A-R-Y',
+          subtitle: `FY: ${activeFy} · Months: ${mList.length} · Total Trips: ${rows.length}`,
+          fileName: `Master_Trip_MONTHLY_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+          columns: [
+            { label: 'MONTH (YYYY-MM)', widthPct: 18, align: 'left' },
+            { label: 'TOTAL TRIPS', widthPct: 14, align: 'right' },
+            { label: 'POD OK / PENDING', widthPct: 18, align: 'center' },
+            { label: 'FREIGHT (INR)', widthPct: 18, align: 'right' },
+            { label: 'LORRY HIRE (INR)', widthPct: 16, align: 'right' },
+            { label: 'GROSS MARGIN', widthPct: 16, align: 'right' },
+          ],
+          rows: mList.map((m) => ({
+            line1: [
+              m.month,
+              String(m.trips),
+              `${m.podOk} OK / ${m.trips - m.podOk} Pend`,
+              formatINR(m.freight),
+              formatINR(m.hire),
+              formatINR(m.freight - m.hire),
+            ],
+          })),
+          totalsLabel: 'MONTHLY TOTALS :',
+          totalsLine1: ['', String(rows.length), '', formatINR(totFrt), formatINR(totHire), formatINR(totFrt - totHire)],
+          totalAmountForWords: totFrt,
+        },
+        company,
+        reportOrientation
+      );
+    }
+    // DUE_PARTY
+    const dueRows = rows.filter((r) => r.invStatus !== 'Paid');
+    const totDue = dueRows.reduce((s, r) => s + r.dueAmt, 0);
+    return generateFoxproStatementPDF(
+      {
+        title: 'D-U-E   P-A-R-T-Y   T-R-I-P   &   B-I-L-L-I-N-G   S-T-A-T-U-S',
+        subtitle: `FY: ${activeFy} · Unpaid/Unbilled Trips: ${dueRows.length}`,
+        fileName: `Master_Trip_DUE_PARTY_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+        columns: [
+          { label: 'CN NO / DATE', widthPct: 14, align: 'left' },
+          { label: 'PARTY NAME', widthPct: 24, align: 'left' },
+          { label: 'TRUCK / ROUTE', widthPct: 24, align: 'left' },
+          { label: 'POD STATUS', widthPct: 12, align: 'center' },
+          { label: 'BILL STATUS', widthPct: 14, align: 'left' },
+          { label: 'DUE AMOUNT', widthPct: 12, align: 'right' },
+        ],
+        rows: dueRows.map((r) => ({
+          line1: [r.cnNo, r.party, r.truck, r.podStatus, r.billStatus, formatINR(r.dueAmt)],
+          line2: [formatDateDDMMYYYY(r.cnDate), '', r.route, '', '', ''],
+        })),
+        totalsLabel: 'TOTAL DUE AMOUNT :',
+        totalsLine1: ['', '', '', '', '', formatINR(totDue)],
+        totalAmountForWords: totDue,
+      },
+      company,
+      reportOrientation
+    );
+  };
+
+  const handleMasterTripQuickPdf = async (
+    kind: 'PARTY' | 'BROKER' | 'STAFF' | 'MONTHLY' | 'DUE_PARTY'
+  ) => {
+    const pdf = await buildMasterTripSpecPdf(kind);
+    onPreviewPdf(pdf, 'Reports_Ledgers');
+  };
+
+  const handleBatchInvoiceRegisterPdf = async (mode: 'preview' | 'print' | 'download') => {
+    const todayStr = todayISO();
+    const sixMonthsAgoDate = new Date();
+    sixMonthsAgoDate.setMonth(sixMonthsAgoDate.getMonth() - 6);
+    const sixMonthsAgo = sixMonthsAgoDate.toISOString().slice(0, 10);
+    const activeFyNorm = normalizeFyLabel(activeFy);
+
+    const matched = filteredInvoices.filter((inv) => {
+      const d = String(inv.invoiceDate || '').slice(0, 10);
+      if (batchRange === '1d') return d === todayStr;
+      if (batchRange === '6m') return Boolean(d && d >= sixMonthsAgo && d <= todayStr);
+      if (batchRange === '1y') {
+        const invFy = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
+        return invFy === activeFyNorm;
+      }
+      if (batchFrom && d && d < batchFrom) return false;
+      if (batchTo && d && d > batchTo) return false;
+      return true;
+    });
+
+    if (matched.length === 0) {
+      setStatusMsg('No invoices matched the selected Batch Print date range.');
+      return;
+    }
+
+    const periodLabel =
+      batchRange === '1d'
+        ? `1_Day_${todayStr}`
+        : batchRange === '6m'
+          ? `6_Months_${sixMonthsAgo}_to_${todayStr}`
+          : batchRange === '1y'
+            ? `Full_FY_${activeFyNorm}`
+            : `Custom_${batchFrom || 'start'}_to_${batchTo || 'end'}`;
+
+    setBatchBusy(true);
+    try {
+      const pdf = await generateBatchInvoicesPDF({
+        invoices: matched,
+        periodLabel,
+        company,
+        includeAnnexure: false,
+        orientation: reportOrientation,
+        copyCount: 1,
+      });
+      if (mode === 'preview') onPreviewPdf(pdf, 'Bills_Invoices');
+      else if (mode === 'print') printPdfDirect(pdf);
+      else downloadPdfDirect(pdf);
+      setStatusMsg(`Combined Batch PDF ready for ${matched.length} Invoice(s) (${periodLabel.replace(/_/g, ' ')}).`);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const buildCurrentPdf = async (): Promise<GeneratedPdfResult> => {
     if (tab === 'gstRegister') {
       return generateGstRegisterPDF({
@@ -1349,11 +1879,33 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         subtitle: `Financial Year: ${activeFy} · As of ${formatDateDDMMYYYY(todayISO())} · Total Bills: ${filteredInvoices.length}`,
         company,
         fileName: `GST_Register_${activeFy.replace(/\s+/g, '_')}_${todayISO()}.pdf`,
-        orientation: 'l',
+        orientation: reportOrientation,
       });
     }
     if (tab === 'foxproStatements') {
-      return generateFoxproStatementPDF(activeStatementSpec, company, 'l');
+      return generateFoxproStatementPDF(activeStatementSpec, company, reportOrientation);
+    }
+    if (tab === 'masterTripStatus') {
+      return generateTableReportPDF({
+        title: `Master Trip Status Report (${activeFy})`,
+        subtitle: `Trips: ${masterTripStatusRows.length} · POD Filter: ${mtsPodFilter}`,
+        headers: ['CN Date', 'CN No', 'Party', 'Broker', 'Driver', 'Truck', 'Route', 'Freight / Hire', 'POD Status', 'Bill Status'],
+        rows: masterTripStatusRows.map((r) => [
+          formatDateDDMMYYYY(r.cnDate),
+          r.cnNo,
+          r.party,
+          r.broker,
+          r.driver,
+          r.truck,
+          r.route,
+          `${formatINR(r.freight)} / ${formatINR(r.hireAmt)}`,
+          r.podStatus,
+          r.billStatus,
+        ]),
+        company,
+        fileName: `Master_Trip_Status_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+      });
     }
     if (tab === 'invoiceRegister') {
       return generateTableReportPDF({
@@ -1371,6 +1923,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         ]),
         company,
         fileName: `Invoice_Register_${todayISO()}.pdf`,
+        orientation: reportOrientation,
       });
     }
     if (tab === 'purchaseRegister') {
@@ -1389,6 +1942,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         ]),
         company,
         fileName: `Lorry_Hire_Register_${todayISO()}.pdf`,
+        orientation: reportOrientation,
       });
     }
     if (tab === 'cnWise') {
@@ -1407,6 +1961,24 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         ]),
         company,
         fileName: `CN_Wise_Profitability_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+      });
+    }
+    if (tab === 'lorryWise') {
+      return generateTableReportPDF({
+        title: 'Lorry-Wise Income & Profitability',
+        subtitle: `As of ${formatDateDDMMYYYY(todayISO())}`,
+        headers: ['Truck No', 'Trips', 'Freight Revenue', 'Lorry Hire Cost', 'Net Fleet Margin'],
+        rows: filteredLorryWise.map((l) => [
+          l.truckNo,
+          String(l.trips),
+          formatINR(l.freightIncome),
+          formatINR(l.hireExpense),
+          formatINR(l.freightIncome - l.hireExpense),
+        ]),
+        company,
+        fileName: `Lorry_Wise_Profitability_${todayISO()}.pdf`,
+        orientation: reportOrientation,
       });
     }
     if (tab === 'aging') {
@@ -1425,6 +1997,100 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         ]),
         company,
         fileName: `Party_Aging_Report_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+      });
+    }
+    if (tab === 'finalResults' && isMasterAdmin) {
+      if (finalResultsView === 'trialBalance') {
+        const tbRows = [
+          ...accountBookRows.map((r) => [
+            r.party,
+            r.side === 'Dr' ? formatINR(r.netBalance) : '-',
+            r.side === 'Cr' ? formatINR(r.netBalance) : '-',
+          ]),
+          ['Freight & Billing Revenue', '-', formatINR(financials.totalRevenue)],
+          ['Lorry Hire Expense', formatINR(financials.lorryHireCost), '-'],
+          ['Direct Fleet & Operational Expenses', formatINR(financials.directExpenses), '-'],
+        ];
+        return generateTableReportPDF({
+          title: `Trial Balance (${activeFy})`,
+          subtitle: `As of ${formatDateDDMMYYYY(todayISO())} · Accounts: ${tbRows.length}`,
+          headers: ['Ledger / Account Head', 'Debit Balance (Rs)', 'Credit Balance (Rs)'],
+          rows: tbRows,
+          company,
+          fileName: `Trial_Balance_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+        });
+      }
+      if (finalResultsView === 'incomeExp') {
+        return generateTableReportPDF({
+          title: `Income & Expenditure Statement (${activeFy})`,
+          subtitle: `As of ${formatDateDDMMYYYY(todayISO())}`,
+          headers: ['Particulars', 'Category', 'Amount (Rs)'],
+          rows: [
+            ['Gross Freight & Billing Revenue', 'Income', formatINR(financials.totalRevenue)],
+            ['Lorry Hire Payable / Cost', 'Direct Cost', formatINR(financials.lorryHireCost)],
+            ['Direct Fleet & Operational Expenses', 'Operating Expense', formatINR(financials.directExpenses)],
+            ['Total Expenditure', 'Total Cost', formatINR(financials.totalExpense)],
+            ['Net Operating Profit / Surplus', 'Net Result', formatINR(financials.netProfit)],
+          ],
+          company,
+          fileName: `Income_Expenditure_${todayISO()}.pdf`,
+          orientation: reportOrientation,
+        });
+      }
+      return generateTableReportPDF({
+        title: `Balance Sheet (${activeFy})`,
+        subtitle: `As of ${formatDateDDMMYYYY(todayISO())}`,
+        headers: ['Side', 'Account Head', 'Amount (Rs)'],
+        rows: [
+          ['Asset', 'Sundry Debtors (Unpaid Invoices)', formatINR(financials.receivables)],
+          ['Liability', 'Sundry Creditors (Pending Lorry Hire)', formatINR(financials.payables)],
+          ['Capital / Reserve', 'Current Year Net Operating Profit', formatINR(financials.netProfit)],
+          ['Position', 'Net Working Position', formatINR(financials.receivables - financials.payables + financials.netProfit)],
+        ],
+        company,
+        fileName: `Balance_Sheet_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+      });
+    }
+    if (tab === 'accountBook' && accountBookSubTab === 'cashBankBook') {
+      return generateTableReportPDF({
+        title: `Cash / Bank Book (${activeFy})`,
+        subtitle: `As of ${formatDateDDMMYYYY(todayISO())} · Entries: ${cashBankBookRows.length}`,
+        headers: ['Date', 'Vch No', 'Book', 'Particulars', 'Mode / Ref', 'Receipt (Rs)', 'Payment (Rs)', 'Balance (Rs)'],
+        rows: cashBankBookRows.map((r) => [
+          r.date ? formatDateDDMMYYYY(r.date) : 'OPENING',
+          r.voucherNo,
+          r.book,
+          r.particulars,
+          r.mode,
+          r.receipt > 0 ? formatINR(r.receipt) : '-',
+          r.payment > 0 ? formatINR(r.payment) : '-',
+          formatINR(r.runningBalance),
+        ]),
+        company,
+        fileName: `Cash_Bank_Book_${todayISO()}.pdf`,
+        orientation: reportOrientation,
+      });
+    }
+    if (tab === 'accountBook' && accountBookSubTab === 'journalBook') {
+      return generateTableReportPDF({
+        title: `Journal Book (${activeFy})`,
+        subtitle: `As of ${formatDateDDMMYYYY(todayISO())} · Entries: ${journalBookRows.length}`,
+        headers: ['Date', 'Vch No', 'Type', 'Debit A/c', 'Credit A/c', 'Narration', 'Amount (Rs)'],
+        rows: journalBookRows.map((r) => [
+          r.date ? formatDateDDMMYYYY(r.date) : '-',
+          r.voucherNo,
+          r.voucherType,
+          r.drAccount,
+          r.crAccount,
+          r.narration,
+          formatINR(r.amount),
+        ]),
+        company,
+        fileName: `Journal_Book_${todayISO()}.pdf`,
+        orientation: reportOrientation,
       });
     }
     if (tab === 'accountBook' && selectedPartyLedger !== 'ALL') {
@@ -1436,7 +2102,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           title: 'N-E-X-T - G-E-N   P-A-R-T-Y   L-E-D-G-E-R   S-T-A-T-E-M-E-N-T',
           subtitle: `Party: ${selectedPartyLedger} · FY: ${activeFy} · As of ${formatDateDDMMYYYY(todayISO())}`,
           fileName: `Party_Ledger_${selectedPartyLedger.replace(/[^a-zA-Z0-9_-]/g, '_')}_${todayISO()}.pdf`,
-          orientation: 'l',
+          orientation: reportOrientation,
           summaryLines: [
             { label: 'Total Billed', value: `Rs. ${formatINR(partyLedgerSummary.totalBilled)}` },
             { label: 'Total Received', value: `Rs. ${formatINR(partyLedgerSummary.totalReceived)}` },
@@ -1490,7 +2156,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           totalAmountForWords: partyLedgerSummary.netBalance,
         },
         company,
-        'l'
+        reportOrientation
       );
     }
 
@@ -1499,7 +2165,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         title: 'A-C-C-O-U-N-T   B-O-O-K   &   P-A-R-T-Y   L-E-D-G-E-R   S-U-M-M-A-R-Y',
         subtitle: `FY: ${activeFy} · As of ${formatDateDDMMYYYY(todayISO())} · Accounts: ${filteredAccountBook.length}`,
         fileName: `Account_Book_${todayISO()}.pdf`,
-        orientation: 'l',
+        orientation: reportOrientation,
         summaryLines: [
           { label: 'Total Billed', value: `Rs. ${formatINR(partyLedgerSummary.totalBilled)}` },
           { label: 'Total Received', value: `Rs. ${formatINR(partyLedgerSummary.totalReceived)}` },
@@ -1536,15 +2202,32 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         totalAmountForWords: partyLedgerSummary.netBalance,
       },
       company,
-      'l'
+      reportOrientation
     );
   };
 
-  const handleReportPdfAction = async (mode: 'preview' | 'print' | 'download') => {
+  const handleReportPdfAction = async (mode: 'preview' | 'print' | 'download' | 'whatsapp' | 'email') => {
     const pdf = await buildCurrentPdf();
     if (mode === 'preview') onPreviewPdf(pdf, 'Reports_Ledgers');
     else if (mode === 'print') printPdfDirect(pdf);
-    else downloadPdfDirect(pdf);
+    else if (mode === 'download') downloadPdfDirect(pdf);
+    else {
+      const matchedParty =
+        selectedPartyLedger !== 'ALL'
+          ? parties.find((p) => p.name.trim().toLowerCase() === selectedPartyLedger.trim().toLowerCase())
+          : undefined;
+      const res = await sharePdfDirect({
+        pdf,
+        channel: mode,
+        phone: matchedParty?.phone,
+        email: matchedParty?.email,
+        partyName: selectedPartyLedger !== 'ALL' ? selectedPartyLedger : company.companyName || 'Dolphin Road Carrier',
+        docNo: pdf.fileName.replace(/\.pdf$/i, ''),
+        docLabel: `ERP Report (${activeFy})`,
+        company,
+      });
+      setStatusMsg(res.message);
+    }
   };
 
   // Column definitions
@@ -1720,6 +2403,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     { id: 'gstFilingHub', label: 'GST & RCM Filing Hub' },
     { id: 'pdfVault', label: 'PDF Store Vault (5 Folders)' },
     { id: 'foxproStatements', label: 'FoxPro Statements (6)' },
+    { id: 'masterTripStatus', label: 'Master Trip Status' },
     { id: 'invoiceRegister', label: 'Invoice Register' },
     { id: 'purchaseRegister', label: 'Purchase / Lorry Hire' },
     { id: 'cnWise', label: 'CN-Wise P&L' },
@@ -1778,6 +2462,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
           {tab !== 'aiAdvisor' && tab !== 'gstFilingHub' && tab !== 'pdfVault' && tab !== 'tripProfit' && (
             <>
+              <OrientationToggle value={reportOrientation} onChange={setReportOrientation} compact />
               <button
                 type="button"
                 onClick={() => void handleReportPdfAction('preview')}
@@ -1802,10 +2487,58 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                 <Download className="w-3.5 h-3.5" />
                 Download PDF
               </button>
+              <button
+                type="button"
+                onClick={() => void handleReportPdfAction('whatsapp')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                WhatsApp
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleReportPdfAction('email')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Email
+              </button>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-amber-300 text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                Scan Doc
+              </button>
             </>
           )}
         </div>
       </div>
+
+      {scannedDocInfo && (
+        <div className="px-4 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-900 text-xs flex items-center justify-between gap-2">
+          <span>
+            Attached Scanned Document: <strong>{scannedDocInfo.fileName}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <a
+              href={scannedDocInfo.dataUrl}
+              download={scannedDocInfo.fileName}
+              className="px-2 py-0.5 rounded bg-blue-700 text-white font-bold"
+            >
+              Download Scan
+            </a>
+            <button
+              type="button"
+              onClick={() => setScannedDocInfo(null)}
+              className="text-red-700 font-bold cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
@@ -1994,21 +2727,78 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                 />
               </div>
               {statementKind === 'dailyTrip' && (
-                <div className="flex items-center gap-1.5">
-                  <label className="font-semibold text-slate-700">Trip Date:</label>
-                  <input
-                    type="date"
-                    value={tripDateFilter}
-                    onChange={(e) => setTripDateFilter(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono-num"
-                  />
-                  {tripDateFilter && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-300 bg-slate-100 p-0.5">
+                    {(
+                      [
+                        ['ALL', 'All CNs'],
+                        ['WITH_POD', 'With POD'],
+                        ['WITHOUT_POD', 'Without POD'],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setDailyPodFilter(id)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-bold cursor-pointer ${
+                          dailyPodFilter === id
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-semibold text-slate-700">Exact:</label>
+                    <input
+                      type="date"
+                      value={tripDateFilter}
+                      onChange={(e) => {
+                        setTripDateFilter(e.target.value);
+                        if (e.target.value) {
+                          setTripDateFrom('');
+                          setTripDateTo('');
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg border border-slate-300 font-mono-num"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-semibold text-slate-700">From:</label>
+                    <input
+                      type="date"
+                      value={tripDateFrom}
+                      onChange={(e) => {
+                        setTripDateFrom(e.target.value);
+                        if (e.target.value) setTripDateFilter('');
+                      }}
+                      className="px-2 py-1 rounded-lg border border-slate-300 font-mono-num"
+                    />
+                    <label className="font-semibold text-slate-700">To:</label>
+                    <input
+                      type="date"
+                      value={tripDateTo}
+                      onChange={(e) => {
+                        setTripDateTo(e.target.value);
+                        if (e.target.value) setTripDateFilter('');
+                      }}
+                      className="px-2 py-1 rounded-lg border border-slate-300 font-mono-num"
+                    />
+                  </div>
+                  {(tripDateFilter || tripDateFrom || tripDateTo || dailyPodFilter !== 'ALL') && (
                     <button
                       type="button"
-                      onClick={() => setTripDateFilter('')}
+                      onClick={() => {
+                        setTripDateFilter('');
+                        setTripDateFrom('');
+                        setTripDateTo('');
+                        setDailyPodFilter('ALL');
+                      }}
                       className="text-blue-700 font-semibold hover:underline cursor-pointer"
                     >
-                      All Dates
+                      Reset
                     </button>
                   )}
                 </div>
@@ -2107,15 +2897,274 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         </div>
       )}
 
+      {tab === 'masterTripStatus' && (
+        <div className="space-y-3">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Master Trip Status Register ({masterTripStatusRows.length} Trips)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Complete CN Date, Party, Broker, Driver, Truck, Route, Freight/Hire, POD Status &amp; Bill Status with 5 Dedicated 1-Click PDFs
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    ['PARTY', 'PARTY PDF', 'bg-blue-700 hover:bg-blue-800'],
+                    ['BROKER', 'BROKER PDF', 'bg-amber-600 hover:bg-amber-700'],
+                    ['STAFF', 'STAFF PDF', 'bg-indigo-700 hover:bg-indigo-800'],
+                    ['MONTHLY', 'MONTHLY PDF', 'bg-emerald-700 hover:bg-emerald-800'],
+                    ['DUE_PARTY', 'DUE PARTY PDF', 'bg-rose-700 hover:bg-rose-800'],
+                  ] as const
+                ).map(([kind, label, cls]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => void handleMasterTripQuickPdf(kind)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-white text-xs font-extrabold cursor-pointer ${cls}`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvRows(
+                      `Master_Trip_Status_${todayISO()}.csv`,
+                      ['CN Date', 'CN No', 'Party', 'Broker', 'Driver', 'Truck', 'Route', 'Freight', 'Hire', 'POD Status', 'Bill Status'],
+                      masterTripStatusRows.map((r) => [
+                        formatDateDDMMYYYY(r.cnDate),
+                        r.cnNo,
+                        r.party,
+                        r.broker,
+                        r.driver,
+                        r.truck,
+                        r.route,
+                        r.freight,
+                        r.hireAmt,
+                        r.podStatus,
+                        r.billStatus,
+                      ])
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  CSV
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">From Date</label>
+                <input
+                  type="date"
+                  value={mtsFromDate}
+                  onChange={(e) => setMtsFromDate(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">To Date</label>
+                <input
+                  type="date"
+                  value={mtsToDate}
+                  onChange={(e) => setMtsToDate(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Party Filter</label>
+                <input
+                  type="text"
+                  value={mtsPartyFilter}
+                  onChange={(e) => setMtsPartyFilter(e.target.value)}
+                  placeholder="Party name..."
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Broker Filter</label>
+                <input
+                  type="text"
+                  value={mtsBrokerFilter}
+                  onChange={(e) => setMtsBrokerFilter(e.target.value)}
+                  placeholder="Broker name..."
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Driver Filter</label>
+                <input
+                  type="text"
+                  value={mtsDriverFilter}
+                  onChange={(e) => setMtsDriverFilter(e.target.value)}
+                  placeholder="Driver name..."
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">POD Status</label>
+                <select
+                  value={mtsPodFilter}
+                  onChange={(e) => setMtsPodFilter(e.target.value as 'ALL' | 'WITH_POD' | 'WITHOUT_POD')}
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="ALL">All POD Status</option>
+                  <option value="WITH_POD">With POD</option>
+                  <option value="WITHOUT_POD">Without POD</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                <tr>
+                  <th className="p-2 text-left">CN Date</th>
+                  <th className="p-2 text-left">CN No</th>
+                  <th className="p-2 text-left">Party</th>
+                  <th className="p-2 text-left">Broker</th>
+                  <th className="p-2 text-left">Driver</th>
+                  <th className="p-2 text-left">Truck</th>
+                  <th className="p-2 text-left">Route</th>
+                  <th className="p-2 text-right">Freight / Hire (₹)</th>
+                  <th className="p-2 text-center">POD Status</th>
+                  <th className="p-2 text-left">Bill Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {masterTripStatusRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="p-8 text-center text-slate-500">
+                      No trips match the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  masterTripStatusRows.map((r) => (
+                    <tr key={r.id} className="hover:bg-slate-50">
+                      <td className="p-2 font-mono-num whitespace-nowrap">{formatDateDDMMYYYY(r.cnDate)}</td>
+                      <td className="p-2 font-mono-num font-bold text-blue-800 whitespace-nowrap">{r.cnNo}</td>
+                      <td className="p-2 font-semibold text-slate-900">{r.party}</td>
+                      <td className="p-2 text-slate-700">{r.broker}</td>
+                      <td className="p-2 text-slate-700">{r.driver}</td>
+                      <td className="p-2 font-mono-num font-semibold">{r.truck}</td>
+                      <td className="p-2 text-slate-700">{r.route}</td>
+                      <td className="p-2 text-right font-mono-num whitespace-nowrap">
+                        <span className="text-emerald-700 font-bold">{formatINR(r.freight)}</span>
+                        <span className="text-slate-400"> / </span>
+                        <span className="text-orange-700">{formatINR(r.hireAmt)}</span>
+                      </td>
+                      <td className="p-2 text-center">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            r.hasPod ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {r.podStatus}
+                        </span>
+                      </td>
+                      <td className="p-2 font-mono-num text-[11px] font-semibold">{r.billStatus}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {tab === 'invoiceRegister' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-          <PaginatedDataTable
-            data={filteredInvoices}
-            columns={invCols}
-            getRowId={(i) => i.id}
-            defaultPageSize={50}
-            emptyMessage="No invoices in register."
-          />
+        <div className="space-y-3">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-extrabold text-slate-800">
+                <Layers className="w-4 h-4 text-blue-700" />
+                Batch Invoice PDF (All Selected Invoices in 1 File):
+              </span>
+              {(
+                [
+                  ['1d', '1 Day'],
+                  ['6m', '6 Months'],
+                  ['1y', 'Full Year'],
+                  ['custom', 'Custom Dates'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setBatchRange(id)}
+                  className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                    batchRange === id
+                      ? 'bg-[#0D47A1] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              {batchRange === 'custom' && (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={batchFrom}
+                    onChange={(e) => setBatchFrom(e.target.value)}
+                    className="px-2 py-1 rounded border border-slate-300 font-mono-num"
+                  />
+                  <span>to</span>
+                  <input
+                    type="date"
+                    value={batchTo}
+                    onChange={(e) => setBatchTo(e.target.value)}
+                    className="px-2 py-1 rounded border border-slate-300 font-mono-num"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => void handleBatchInvoiceRegisterPdf('preview')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Preview Batch
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => void handleBatchInvoiceRegisterPdf('download')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Combined PDF
+              </button>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={() => void handleBatchInvoiceRegisterPdf('print')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print All
+              </button>
+            </div>
+          </div>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <PaginatedDataTable
+              data={filteredInvoices}
+              columns={invCols}
+              getRowId={(i) => i.id}
+              defaultPageSize={50}
+              emptyMessage="No invoices in register."
+            />
+          </div>
         </div>
       )}
 
@@ -2401,199 +3450,123 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
       {tab === 'accountBook' && (
         <div className="space-y-3">
-          {/* Next-Gen Party Ledger Top Summary KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Total Billed
-              </div>
-              <div className="text-lg font-extrabold font-mono-num text-blue-900 mt-0.5">
-                ₹ {formatINR(partyLedgerSummary.totalBilled)}
-              </div>
-            </div>
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Total Received
-              </div>
-              <div className="text-lg font-extrabold font-mono-num text-emerald-700 mt-0.5">
-                ₹ {formatINR(partyLedgerSummary.totalReceived)}
-              </div>
-            </div>
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Total TDS Deducted
-              </div>
-              <div className="text-lg font-extrabold font-mono-num text-amber-700 mt-0.5">
-                ₹ {formatINR(partyLedgerSummary.totalTds)}
-              </div>
-            </div>
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                Net Balance ({partyLedgerSummary.netSide})
-              </div>
-              <div className="text-lg font-extrabold font-mono-num text-slate-900 mt-0.5">
-                ₹ {formatINR(partyLedgerSummary.netBalance)} {partyLedgerSummary.netSide}
-              </div>
-            </div>
-          </div>
-
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="font-bold text-slate-800">Next-Gen Party Ledger:</label>
-              <div className="min-w-[260px] max-w-md flex-1">
-                <SearchableSelect
-                  ariaLabel="Select Party Ledger"
-                  value={selectedPartyLedger}
-                  onChange={setSelectedPartyLedger}
-                  options={[
-                    {
-                      value: 'ALL',
-                      label: `All Parties Account Summary (${filteredAccountBook.length})`,
-                      pinFirst: true,
-                    },
-                    ...partyLedgerOptions.map((pName) => {
-                      const matches = parties.filter(
-                        (p) => p.name.trim().toLowerCase() === pName.trim().toLowerCase()
-                      );
-                      let optionLabel = pName;
-                      if (matches.length === 1) {
-                        optionLabel = `${pName} [${matches[0].partyType}] | ${formatPartyDetailsLine(matches[0])}`;
-                      } else if (matches.length > 1) {
-                        optionLabel = `${pName} (${matches.length} records: ${matches
-                          .map((m) => m.gstin || m.pan || m.phone || m.address || m.partyType)
-                          .filter(Boolean)
-                          .join(' / ')})`;
-                      }
-                      return { value: pName, label: optionLabel };
-                    }),
-                  ]}
-                  triggerClassName="!py-1.5 !font-bold"
-                  searchPlaceholder="Search party ledger A-Z..."
-                />
-              </div>
-              {selectedPartyLedger !== 'ALL' && (
+          {/* Account Book Mode Selector: Party Ledger | Cash / Bank Book | Journal Book */}
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['partyLedger', 'Party Ledger (Account Book)'],
+                  ['cashBankBook', 'Cash / Bank Book'],
+                  ['journalBook', 'Journal Book'],
+                ] as const
+              ).map(([id, label]) => (
                 <button
+                  key={id}
                   type="button"
-                  onClick={() => setSelectedPartyLedger('ALL')}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold text-slate-700 cursor-pointer"
+                  onClick={() => setAccountBookSubTab(id)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                    accountBookSubTab === id
+                      ? 'bg-[#0D47A1] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
                 >
-                  Back to All Parties
+                  {label}
                 </button>
-              )}
+              ))}
             </div>
-
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={handleRecalculateBalances}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <Calculator className="w-3.5 h-3.5" />
-                Recalculate Balances
-              </button>
-              <button
-                type="button"
-                disabled={readOnly}
-                onClick={handleAutoTransferBalances}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                FY Carry Forward
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (accountBookSubTab === 'cashBankBook') {
+                  downloadCsvRows(
+                    `Cash_Bank_Book_${todayISO()}.csv`,
+                    ['Date', 'Voucher No', 'Book', 'Particulars', 'Mode/Ref', 'Receipt', 'Payment', 'Running Balance'],
+                    cashBankBookRows.map((r) => [
+                      r.date ? formatDateDDMMYYYY(r.date) : 'OPENING',
+                      r.voucherNo,
+                      r.book,
+                      r.particulars,
+                      r.mode,
+                      r.receipt,
+                      r.payment,
+                      r.runningBalance,
+                    ])
+                  );
+                } else if (accountBookSubTab === 'journalBook') {
+                  downloadCsvRows(
+                    `Journal_Book_${todayISO()}.csv`,
+                    ['Date', 'Voucher No', 'Voucher Type', 'Debit Account', 'Credit Account', 'Narration', 'Amount'],
+                    journalBookRows.map((r) => [
+                      r.date ? formatDateDDMMYYYY(r.date) : '-',
+                      r.voucherNo,
+                      r.voucherType,
+                      r.drAccount,
+                      r.crAccount,
+                      r.narration,
+                      r.amount,
+                    ])
+                  );
+                } else {
+                  downloadCsvRows(
+                    `Account_Book_${todayISO()}.csv`,
+                    ['Party / Account', 'Total Debit', 'Total Credit', 'Net Balance', 'Dr/Cr'],
+                    filteredAccountBook.map((r) => [r.party, r.debit, r.credit, r.netBalance, r.side])
+                  );
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
           </div>
 
-          {selectedPartyLedger !== 'ALL' && (() => {
-            const matchedParties = parties.filter(
-              (p) => p.name.trim().toLowerCase() === selectedPartyLedger.trim().toLowerCase()
-            );
-            if (matchedParties.length === 0) return null;
-            return (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                {matchedParties.map((mp) => (
-                  <EntityQuickPreviewCard
-                    key={mp.id}
-                    kind="party"
-                    party={mp}
-                    duplicateCount={matchedParties.length}
-                    compact
-                  />
-                ))}
-              </div>
-            );
-          })()}
-
-          {selectedPartyLedger === 'ALL' ? (
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <PaginatedDataTable
-                data={filteredAccountBook}
-                columns={accountBookCols}
-                getRowId={(r) => r.party}
-                defaultPageSize={50}
-                emptyMessage="No ledger entries."
-              />
-            </div>
-          ) : (
+          {accountBookSubTab === 'cashBankBook' && (
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-              <div className="bg-slate-800 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
-                <span>
-                  Party Statement: {selectedPartyLedger} ({partyLedgerSummary.entries.length} entries)
-                </span>
+              <div className="bg-slate-800 text-white px-4 py-2 flex items-center justify-between text-xs font-bold">
+                <span>Cash &amp; Bank Book ({cashBankBookRows.length} Entries)</span>
                 <span className="font-mono-num">
-                  Closing: ₹ {formatINR(partyLedgerSummary.netBalance)} {partyLedgerSummary.netSide}
+                  Closing Cash/Bank: ₹ {formatINR(cashBankBookRows[cashBankBookRows.length - 1]?.runningBalance || 0)}
                 </span>
               </div>
-              <table className="w-full text-xs text-left border-collapse">
+              <table className="w-full text-xs border-collapse">
                 <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
                   <tr>
-                    <th className="py-2 px-3">Date / Ref</th>
-                    <th className="py-2 px-3">Type</th>
-                    <th className="py-2 px-3">Automatic Accounting Narration</th>
-                    <th className="py-2 px-3">Mode / UPI Ref / UTR / Cheque</th>
-                    <th className="py-2 px-3 text-right">Debit (₹)</th>
-                    <th className="py-2 px-3 text-right">Credit (₹)</th>
-                    <th className="py-2 px-3 text-right">TDS (₹)</th>
-                    <th className="py-2 px-3 text-right">Running Balance</th>
+                    <th className="p-2 text-left">Date</th>
+                    <th className="p-2 text-left">Vch No</th>
+                    <th className="p-2 text-left">Book</th>
+                    <th className="p-2 text-left">Particulars</th>
+                    <th className="p-2 text-left">Mode / Ref</th>
+                    <th className="p-2 text-right">Receipt (₹)</th>
+                    <th className="p-2 text-right">Payment (₹)</th>
+                    <th className="p-2 text-right">Balance (₹)</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {partyLedgerSummary.entries.length === 0 ? (
+                <tbody className="divide-y divide-slate-100">
+                  {cashBankBookRows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="p-8 text-center text-slate-500">
-                        No ledger transactions recorded for {selectedPartyLedger}.
+                      <td colSpan={8} className="p-6 text-center text-slate-500">
+                        No Cash/Bank entries recorded.
                       </td>
                     </tr>
                   ) : (
-                    partyLedgerSummary.entries.map((e) => (
-                      <tr key={e.id} className="hover:bg-slate-50">
-                        <td className="py-2 px-3 font-mono-num whitespace-nowrap">
-                          <div className="font-semibold text-slate-900">
-                            {e.date ? formatDateDDMMYYYY(e.date) : 'OPENING'}
-                          </div>
-                          <div className="text-[10px] text-blue-700 font-bold">{e.voucherNo}</div>
+                    cashBankBookRows.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="p-2 font-mono-num whitespace-nowrap">
+                          {r.date ? formatDateDDMMYYYY(r.date) : 'OPENING'}
                         </td>
-                        <td className="py-2 px-3 whitespace-nowrap">
-                          <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[10px] font-bold">
-                            {e.type}
-                          </span>
+                        <td className="p-2 font-mono-num font-bold text-blue-800">{r.voucherNo}</td>
+                        <td className="p-2 font-bold">{r.book}</td>
+                        <td className="p-2">{r.particulars}</td>
+                        <td className="p-2 font-mono-num text-[11px]">{r.mode}</td>
+                        <td className="p-2 text-right font-mono-num text-emerald-700 font-semibold">
+                          {r.receipt > 0 ? formatINR(r.receipt) : '-'}
                         </td>
-                        <td className="py-2 px-3 text-slate-800 max-w-md">{e.narration}</td>
-                        <td className="py-2 px-3 font-mono-num text-[11px] text-slate-700">
-                          <div className="font-bold text-slate-900">{e.paymentMode}</div>
-                          <div className="text-[10px] text-slate-600">{e.referenceChain}</div>
+                        <td className="p-2 text-right font-mono-num text-orange-700 font-semibold">
+                          {r.payment > 0 ? formatINR(r.payment) : '-'}
                         </td>
-                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-blue-900">
-                          {e.debit > 0 ? formatINR(e.debit) : '-'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-emerald-700">
-                          {e.credit > 0 ? formatINR(e.credit) : '-'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num text-amber-700">
-                          {e.tdsAmount > 0 ? formatINR(e.tdsAmount) : '-'}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono-num font-extrabold text-slate-900 whitespace-nowrap">
-                          ₹ {formatINR(e.runningBalance)} {e.balanceSide}
+                        <td className="p-2 text-right font-mono-num font-extrabold">
+                          ₹ {formatINR(r.runningBalance)}
                         </td>
                       </tr>
                     ))
@@ -2601,6 +3574,259 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                 </tbody>
               </table>
             </div>
+          )}
+
+          {accountBookSubTab === 'journalBook' && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+              <div className="bg-slate-800 text-white px-4 py-2 flex items-center justify-between text-xs font-bold">
+                <span>Journal Book ({journalBookRows.length} Vouchers)</span>
+                <span className="font-mono-num">
+                  Total Journal Value: ₹ {formatINR(journalBookRows.reduce((s, r) => s + r.amount, 0))}
+                </span>
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                  <tr>
+                    <th className="p-2 text-left">Date</th>
+                    <th className="p-2 text-left">Vch No</th>
+                    <th className="p-2 text-left">Type</th>
+                    <th className="p-2 text-left">Debit Account</th>
+                    <th className="p-2 text-left">Credit Account</th>
+                    <th className="p-2 text-left">Narration</th>
+                    <th className="p-2 text-right">Amount (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {journalBookRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-slate-500">
+                        No Journal entries recorded.
+                      </td>
+                    </tr>
+                  ) : (
+                    journalBookRows.map((r) => (
+                      <tr key={r.id} className="hover:bg-slate-50">
+                        <td className="p-2 font-mono-num whitespace-nowrap">
+                          {r.date ? formatDateDDMMYYYY(r.date) : '-'}
+                        </td>
+                        <td className="p-2 font-mono-num font-bold text-blue-800">{r.voucherNo}</td>
+                        <td className="p-2 font-semibold">{r.voucherType}</td>
+                        <td className="p-2 font-semibold text-blue-900">{r.drAccount}</td>
+                        <td className="p-2 font-semibold text-emerald-800">{r.crAccount}</td>
+                        <td className="p-2 text-slate-600">{r.narration}</td>
+                        <td className="p-2 text-right font-mono-num font-extrabold">₹ {formatINR(r.amount)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {accountBookSubTab === 'partyLedger' && (
+            <>
+              {/* Next-Gen Party Ledger Top Summary KPI Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Total Billed
+                  </div>
+                  <div className="text-lg font-extrabold font-mono-num text-blue-900 mt-0.5">
+                    ₹ {formatINR(partyLedgerSummary.totalBilled)}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Total Received
+                  </div>
+                  <div className="text-lg font-extrabold font-mono-num text-emerald-700 mt-0.5">
+                    ₹ {formatINR(partyLedgerSummary.totalReceived)}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Total TDS Deducted
+                  </div>
+                  <div className="text-lg font-extrabold font-mono-num text-amber-700 mt-0.5">
+                    ₹ {formatINR(partyLedgerSummary.totalTds)}
+                  </div>
+                </div>
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                    Net Balance ({partyLedgerSummary.netSide})
+                  </div>
+                  <div className="text-lg font-extrabold font-mono-num text-slate-900 mt-0.5">
+                    ₹ {formatINR(partyLedgerSummary.netBalance)} {partyLedgerSummary.netSide}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="font-bold text-slate-800">Next-Gen Party Ledger:</label>
+                  <div className="min-w-[260px] max-w-md flex-1">
+                    <SearchableSelect
+                      ariaLabel="Select Party Ledger"
+                      value={selectedPartyLedger}
+                      onChange={setSelectedPartyLedger}
+                      options={[
+                        {
+                          value: 'ALL',
+                          label: `All Parties Account Summary (${filteredAccountBook.length})`,
+                          pinFirst: true,
+                        },
+                        ...partyLedgerOptions.map((pName) => {
+                          const matches = parties.filter(
+                            (p) => p.name.trim().toLowerCase() === pName.trim().toLowerCase()
+                          );
+                          let optionLabel = pName;
+                          if (matches.length === 1) {
+                            optionLabel = `${pName} [${matches[0].partyType}] | ${formatPartyDetailsLine(matches[0])}`;
+                          } else if (matches.length > 1) {
+                            optionLabel = `${pName} (${matches.length} records: ${matches
+                              .map((m) => m.gstin || m.pan || m.phone || m.address || m.partyType)
+                              .filter(Boolean)
+                              .join(' / ')})`;
+                          }
+                          return { value: pName, label: optionLabel };
+                        }),
+                      ]}
+                      triggerClassName="!py-1.5 !font-bold"
+                      searchPlaceholder="Search party ledger A-Z..."
+                    />
+                  </div>
+                  {selectedPartyLedger !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPartyLedger('ALL')}
+                      className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 font-semibold text-slate-700 cursor-pointer"
+                    >
+                      Back to All Parties
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={handleRecalculateBalances}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <Calculator className="w-3.5 h-3.5" />
+                    Recalculate Balances
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readOnly}
+                    onClick={handleAutoTransferBalances}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    FY Carry Forward
+                  </button>
+                </div>
+              </div>
+
+              {selectedPartyLedger !== 'ALL' && (() => {
+                const matchedParties = parties.filter(
+                  (p) => p.name.trim().toLowerCase() === selectedPartyLedger.trim().toLowerCase()
+                );
+                if (matchedParties.length === 0) return null;
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {matchedParties.map((mp) => (
+                      <EntityQuickPreviewCard
+                        key={mp.id}
+                        kind="party"
+                        party={mp}
+                        duplicateCount={matchedParties.length}
+                        compact
+                      />
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {selectedPartyLedger === 'ALL' ? (
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                  <PaginatedDataTable
+                    data={filteredAccountBook}
+                    columns={accountBookCols}
+                    getRowId={(r) => r.party}
+                    defaultPageSize={50}
+                    emptyMessage="No ledger entries."
+                  />
+                </div>
+              ) : (
+                <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+                  <div className="bg-slate-800 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
+                    <span>
+                      Party Statement: {selectedPartyLedger} ({partyLedgerSummary.entries.length} entries)
+                    </span>
+                    <span className="font-mono-num">
+                      Closing: ₹ {formatINR(partyLedgerSummary.netBalance)} {partyLedgerSummary.netSide}
+                    </span>
+                  </div>
+                  <table className="w-full text-xs text-left border-collapse">
+                    <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2 px-3">Date / Ref</th>
+                        <th className="py-2 px-3">Type</th>
+                        <th className="py-2 px-3">Automatic Accounting Narration</th>
+                        <th className="py-2 px-3">Mode / UPI Ref / UTR / Cheque</th>
+                        <th className="py-2 px-3 text-right">Debit (₹)</th>
+                        <th className="py-2 px-3 text-right">Credit (₹)</th>
+                        <th className="py-2 px-3 text-right">TDS (₹)</th>
+                        <th className="py-2 px-3 text-right">Running Balance</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {partyLedgerSummary.entries.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="p-8 text-center text-slate-500">
+                            No ledger transactions recorded for {selectedPartyLedger}.
+                          </td>
+                        </tr>
+                      ) : (
+                        partyLedgerSummary.entries.map((e) => (
+                          <tr key={e.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 font-mono-num whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {e.date ? formatDateDDMMYYYY(e.date) : 'OPENING'}
+                              </div>
+                              <div className="text-[10px] text-blue-700 font-bold">{e.voucherNo}</div>
+                            </td>
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-800 text-[10px] font-bold">
+                                {e.type}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-slate-800 max-w-md">{e.narration}</td>
+                            <td className="py-2 px-3 font-mono-num text-[11px] text-slate-700">
+                              <div className="font-bold text-slate-900">{e.paymentMode}</div>
+                              <div className="text-[10px] text-slate-600">{e.referenceChain}</div>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num font-semibold text-blue-900">
+                              {e.debit > 0 ? formatINR(e.debit) : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num font-semibold text-emerald-700">
+                              {e.credit > 0 ? formatINR(e.credit) : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num text-amber-700">
+                              {e.tdsAmount > 0 ? formatINR(e.tdsAmount) : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono-num font-extrabold text-slate-900 whitespace-nowrap">
+                              ₹ {formatINR(e.runningBalance)} {e.balanceSide}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -2622,68 +3848,184 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       )}
 
       {tab === 'finalResults' && isMasterAdmin && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="bg-[#0D47A1] text-white px-4 py-2.5 text-sm font-bold">
-              Profit &amp; Loss Statement ({activeFy})
-            </div>
-            <div className="p-4 space-y-2.5 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="font-medium text-slate-700">Gross Freight &amp; Billing Revenue</span>
-                <span className="font-mono-num font-bold text-emerald-700">
-                  ₹ {formatINR(financials.totalRevenue)}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="font-medium text-slate-700">Lorry Hire Payable / Cost</span>
-                <span className="font-mono-num text-orange-700">
-                  ₹ {formatINR(financials.lorryHireCost)}
-                </span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="font-medium text-slate-700">Direct Fleet &amp; Operational Expenses</span>
-                <span className="font-mono-num text-orange-700">
-                  ₹ {formatINR(financials.directExpenses)}
-                </span>
-              </div>
-              <div className="flex justify-between pt-2 text-sm font-extrabold">
-                <span>Net Operating Profit</span>
-                <span
-                  className={`font-mono-num ${
-                    financials.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+        <div className="space-y-3">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['trialBalance', 'Trial Balance'],
+                  ['incomeExp', 'Income & Expenditure'],
+                  ['balanceSheet', 'Balance Sheet'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setFinalResultsView(id)}
+                  className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer ${
+                    finalResultsView === id
+                      ? 'bg-[#0D47A1] text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                   }`}
                 >
-                  ₹ {formatINR(financials.netProfit)}
-                </span>
-              </div>
+                  {label}
+                </button>
+              ))}
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (finalResultsView === 'trialBalance') {
+                  downloadCsvRows(
+                    `Trial_Balance_${todayISO()}.csv`,
+                    ['Ledger / Account Head', 'Debit (Rs)', 'Credit (Rs)'],
+                    [
+                      ...accountBookRows.map((r) => [
+                        r.party,
+                        r.side === 'Dr' ? r.netBalance : 0,
+                        r.side === 'Cr' ? r.netBalance : 0,
+                      ]),
+                      ['Freight & Billing Revenue', 0, financials.totalRevenue],
+                      ['Lorry Hire Expense', financials.lorryHireCost, 0],
+                      ['Direct Operational Expenses', financials.directExpenses, 0],
+                    ]
+                  );
+                } else if (finalResultsView === 'incomeExp') {
+                  downloadCsvRows(
+                    `Income_Expenditure_${todayISO()}.csv`,
+                    ['Particulars', 'Category', 'Amount (Rs)'],
+                    [
+                      ['Gross Freight & Billing Revenue', 'Income', financials.totalRevenue],
+                      ['Lorry Hire Cost', 'Expense', financials.lorryHireCost],
+                      ['Direct Operational Expenses', 'Expense', financials.directExpenses],
+                      ['Net Operating Profit', 'Net Result', financials.netProfit],
+                    ]
+                  );
+                } else {
+                  downloadCsvRows(
+                    `Balance_Sheet_${todayISO()}.csv`,
+                    ['Side', 'Account Head', 'Amount (Rs)'],
+                    [
+                      ['Asset', 'Sundry Debtors (Unpaid Invoices)', financials.receivables],
+                      ['Liability', 'Sundry Creditors (Pending Lorry Hire)', financials.payables],
+                      ['Capital / Reserve', 'Current Year Net Profit', financials.netProfit],
+                    ]
+                  );
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
           </div>
 
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="bg-slate-800 text-white px-4 py-2.5 text-sm font-bold">
-              Balance Sheet Snapshot
+          {finalResultsView === 'trialBalance' && (
+            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
+              <div className="bg-[#0D47A1] text-white px-4 py-2.5 text-sm font-bold">
+                Trial Balance ({activeFy})
+              </div>
+              <table className="w-full text-xs border-collapse">
+                <thead className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                  <tr>
+                    <th className="p-2.5 text-left">Ledger / Account Head</th>
+                    <th className="p-2.5 text-right">Debit Balance (₹)</th>
+                    <th className="p-2.5 text-right">Credit Balance (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono-num">
+                  {accountBookRows.map((r) => (
+                    <tr key={r.party} className="hover:bg-slate-50">
+                      <td className="p-2.5 font-sans font-semibold text-slate-900">{r.party}</td>
+                      <td className="p-2.5 text-right text-amber-800">{r.side === 'Dr' ? formatINR(r.netBalance) : '-'}</td>
+                      <td className="p-2.5 text-right text-emerald-700">{r.side === 'Cr' ? formatINR(r.netBalance) : '-'}</td>
+                    </tr>
+                  ))}
+                  <tr className="bg-slate-50">
+                    <td className="p-2.5 font-sans font-bold">Freight &amp; Billing Revenue</td>
+                    <td className="p-2.5 text-right">-</td>
+                    <td className="p-2.5 text-right text-emerald-700 font-bold">{formatINR(financials.totalRevenue)}</td>
+                  </tr>
+                  <tr className="bg-slate-50">
+                    <td className="p-2.5 font-sans font-bold">Lorry Hire Cost</td>
+                    <td className="p-2.5 text-right text-orange-700 font-bold">{formatINR(financials.lorryHireCost)}</td>
+                    <td className="p-2.5 text-right">-</td>
+                  </tr>
+                  <tr className="bg-slate-50">
+                    <td className="p-2.5 font-sans font-bold">Direct Fleet &amp; Operational Expenses</td>
+                    <td className="p-2.5 text-right text-orange-700 font-bold">{formatINR(financials.directExpenses)}</td>
+                    <td className="p-2.5 text-right">-</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-            <div className="p-4 space-y-2.5 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="font-medium text-slate-700">Sundry Debtors (Unpaid Invoices)</span>
-                <span className="font-mono-num font-bold text-blue-800">
-                  ₹ {formatINR(financials.receivables)}
-                </span>
+          )}
+
+          {(finalResultsView === 'incomeExp' || finalResultsView === 'balanceSheet') && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="bg-[#0D47A1] text-white px-4 py-2.5 text-sm font-bold">
+                  Income &amp; Expenditure / P&amp;L ({activeFy})
+                </div>
+                <div className="p-4 space-y-2.5 text-xs">
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="font-medium text-slate-700">Gross Freight &amp; Billing Revenue</span>
+                    <span className="font-mono-num font-bold text-emerald-700">
+                      ₹ {formatINR(financials.totalRevenue)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="font-medium text-slate-700">Lorry Hire Payable / Cost</span>
+                    <span className="font-mono-num text-orange-700">
+                      ₹ {formatINR(financials.lorryHireCost)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="font-medium text-slate-700">Direct Fleet &amp; Operational Expenses</span>
+                    <span className="font-mono-num text-orange-700">
+                      ₹ {formatINR(financials.directExpenses)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between pt-2 text-sm font-extrabold">
+                    <span>Net Operating Profit</span>
+                    <span
+                      className={`font-mono-num ${
+                        financials.netProfit >= 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      ₹ {formatINR(financials.netProfit)}
+                    </span>
+                  </div>
+                </div>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100">
-                <span className="font-medium text-slate-700">Sundry Creditors (Locked/Pending Lorry Hire)</span>
-                <span className="font-mono-num font-bold text-orange-700">
-                  ₹ {formatINR(financials.payables)}
-                </span>
-              </div>
-              <div className="flex justify-between pt-2 text-sm font-extrabold">
-                <span>Net Working Position</span>
-                <span className="font-mono-num text-slate-900">
-                  ₹ {formatINR(financials.receivables - financials.payables + financials.netProfit)}
-                </span>
+
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="bg-slate-800 text-white px-4 py-2.5 text-sm font-bold">
+                  Balance Sheet Snapshot ({activeFy})
+                </div>
+                <div className="p-4 space-y-2.5 text-xs">
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="font-medium text-slate-700">Sundry Debtors (Unpaid Invoices)</span>
+                    <span className="font-mono-num font-bold text-blue-800">
+                      ₹ {formatINR(financials.receivables)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-1.5 border-b border-slate-100">
+                    <span className="font-medium text-slate-700">Sundry Creditors (Locked/Pending Lorry Hire)</span>
+                    <span className="font-mono-num font-bold text-orange-700">
+                      ₹ {formatINR(financials.payables)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between pt-2 text-sm font-extrabold">
+                    <span>Net Working Position</span>
+                    <span className="font-mono-num text-slate-900">
+                      ₹ {formatINR(financials.receivables - financials.payables + financials.netProfit)}
+                    </span>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -2740,6 +4082,17 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           onPreviewPdf={onPreviewPdf}
         />
       )}
+
+      <CameraPodQrScannerModal
+        open={scannerOpen}
+        mode="pod"
+        title="Scan Supporting Document / Slip / POD"
+        onClose={() => setScannerOpen(false)}
+        onCapturePodImage={(dataUrl, fileName) => {
+          setScannedDocInfo({ dataUrl, fileName });
+          setStatusMsg(`Scanned document attached: ${fileName}`);
+        }}
+      />
     </div>
   );
 };

@@ -939,6 +939,8 @@ export interface DropdownMasterConfig {
   packageModes?: string[];
   rateModes?: string[];
   deliveryPlaces?: string[];
+  driverExpenses?: string[];
+  invoiceExpenses?: string[];
   states?: string[];
   bankNames?: string[];
   paymentModes?: string[];

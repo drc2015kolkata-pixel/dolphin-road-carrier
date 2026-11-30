@@ -275,22 +275,34 @@ export function isLumpSumRateMode(mode?: string): boolean {
     m.includes('lump') ||
     m.includes('minimum guarantee') ||
     m.includes('trip') ||
+    m.includes('container') ||
+    m.includes('ftl') ||
     m.includes('trailer') ||
     m.includes('odc')
   ) {
     return true;
   }
   if (
+    m.includes('weight') ||
     m.includes('mt') ||
     m.includes('ton') ||
     m.includes('kg') ||
     m.includes('quintal') ||
     m.includes('qtl') ||
+    m.includes('pkg') ||
     m.includes('package') ||
     m.includes('box') ||
     m.includes('bag') ||
     m.includes('drum') ||
+    m.includes('pcs') ||
+    m.includes('piece') ||
+    m.includes('nos') ||
+    m.includes('number') ||
+    m.includes('mtr') ||
+    m.includes('meter') ||
+    m.includes('inch') ||
     m.includes('cft') ||
+    m.includes('cbm') ||
     m.includes('cubic') ||
     m.includes('km')
   ) {
@@ -326,14 +338,28 @@ export function computeRateModeAmount(params: {
   if (m.includes('mt') || m.includes('ton')) {
     return mt > 0 ? roundPaise(mt * rate) : roundPaise(rate);
   }
+  if (m.includes('weight')) {
+    if (mt > 0) return roundPaise(mt * rate);
+    if (kg > 0) return roundPaise(kg * rate);
+    return roundPaise(rate);
+  }
   if (
+    m.includes('pkg') ||
     m.includes('package') ||
     m.includes('box') ||
     m.includes('bag') ||
     m.includes('drum') ||
-    m.includes('pcs')
+    m.includes('pcs') ||
+    m.includes('piece') ||
+    m.includes('nos') ||
+    m.includes('number')
   ) {
     return pkgs > 0 ? roundPaise(pkgs * rate) : roundPaise(rate);
+  }
+  if (m.includes('cft') || m.includes('cbm') || m.includes('cubic') || m.includes('km')) {
+    if (mt > 0) return roundPaise(mt * rate);
+    if (pkgs > 0) return roundPaise(pkgs * rate);
+    return roundPaise(rate);
   }
   if (mt > 0) return roundPaise(mt * rate);
   if (pkgs > 0) return roundPaise(pkgs * rate);

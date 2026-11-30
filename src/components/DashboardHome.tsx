@@ -52,6 +52,10 @@ import {
 import {
   COMMON_EXPENSE_HEAD_OPTIONS,
   PAYMENT_MODE_OPTIONS,
+  addDropdownItem,
+  deleteDropdownItem,
+  editDropdownItem,
+  getEffectiveDropdownList,
   sortAlphaList,
 } from '../lib/dropdownMasterStore';
 import {
@@ -80,6 +84,8 @@ import { SearchableSelect } from './SearchableSelect';
 import { EditableSearchSelect } from './EditableSearchSelect';
 import { ExpiryAlertBadge } from './ExpiryAlertBadge';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
 
 export interface DashboardLastSavedNos {
   cnNo: string;
@@ -174,6 +180,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
   const [saving, setSaving] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [voucherCamOpen, setVoucherCamOpen] = useState(false);
+  const [voucherOrientation, setVoucherOrientation] = useState<PrintOrientation>('l');
 
   const [searchQuery, setSearchQuery] = useState('');
   const debouncedSearch = useDebouncedValue(searchQuery, 200);
@@ -235,11 +242,13 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
             'Customer A/c',
             'Lorry Hire Payable A/c',
             ...COMMON_EXPENSE_HEAD_OPTIONS,
+            ...getEffectiveDropdownList(company, 'driverExpenses'),
+            ...getEffectiveDropdownList(company, 'invoiceExpenses'),
             'Office & Admin A/c',
           ])
         )
       ),
-    []
+    [company]
   );
 
   const nextSequentialVoucherNo = useMemo(() => {
@@ -537,6 +546,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       ]),
       company,
       fileName: `Transaction_Records_${todayISO()}.pdf`,
+      orientation: voucherOrientation,
     });
 
   const handlePrintTransactions = async () => {
@@ -976,7 +986,12 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 value={ledgerAccount}
                 onChange={setLedgerAccount}
                 options={ledgerHeadOptions}
-                placeholder="Search Expense Head / Ledger A/c..."
+                onAddOption={(val) => addDropdownItem(ownerUid, company, 'driverExpenses', val)}
+                onEditOption={(oldVal, newVal) =>
+                  editDropdownItem(ownerUid, company, 'driverExpenses', oldVal, newVal)
+                }
+                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'driverExpenses', val)}
+                placeholder="Search or +Add Expense Head / Ledger A/c..."
                 className="flex-1 min-w-0"
               />
             </div>
@@ -1160,6 +1175,11 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
           )}
 
           <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-1.5 mt-auto">
+            <OrientationToggle
+              value={voucherOrientation}
+              onChange={setVoucherOrientation}
+              compact
+            />
             <button
               type="submit"
               disabled={saving}

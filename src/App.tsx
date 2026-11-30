@@ -4762,6 +4762,7 @@ export default function App() {
                 parties={parties}
                 drivers={drivers}
                 vehicles={vehicles}
+                staffCommissions={staffCommissions}
                 tripExpenses={visibleTripExpenses}
                 company={companySettings}
                 driveAccessToken={driveAccessToken}

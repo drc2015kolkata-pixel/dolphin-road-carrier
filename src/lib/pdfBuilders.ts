@@ -64,6 +64,29 @@ export interface FoxproStatementSpec {
 const LEGAL_SHIELD_NOTICE =
   "Consignor/Party must arrange valid Transit/Material Insurance before dispatch. Goods carried strictly at Owner's Risk under Carriage by Road Act 2007 Sec 10 & 17; Force Majeure; MSMED Act 2006 max 45-day payment; Kolkata Jurisdiction.";
 
+export interface AccountantGstHsnRow {
+  hsn: string;
+  description: string;
+  uqc: string;
+  totalValue: number;
+  taxableValue: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  billCount: number;
+}
+
+export interface AccountantGstRcmRow {
+  liabilityType: string;
+  gstPaidBy: string;
+  docCount: number;
+  taxableValue: number;
+  igst: number;
+  cgst: number;
+  sgst: number;
+  totalTax: number;
+}
+
 export type PdfTaskPayload =
   | {
       kind: 'invoice';
@@ -72,6 +95,30 @@ export type PdfTaskPayload =
       includeAnnexure: boolean;
       orientation?: PdfOrientation;
       copyCount?: BillCopyCount;
+      assets: PdfAssets;
+    }
+  | {
+      kind: 'batchInvoices';
+      invoices: Invoice[];
+      periodLabel: string;
+      company: CompanySettings;
+      includeAnnexure?: boolean;
+      orientation?: PdfOrientation;
+      copyCount?: BillCopyCount;
+      assets: PdfAssets;
+    }
+  | {
+      kind: 'accountantGstReport';
+      periodLabel: string;
+      activeFy: string;
+      b2bRows: string[][];
+      cdnrRows: string[][];
+      hsnRows: AccountantGstHsnRow[];
+      rcmRows: AccountantGstRcmRow[];
+      totals: { bills: number; taxable: number; igst: number; cgst: number; sgst: number; grand: number };
+      company: CompanySettings;
+      fileName: string;
+      orientation?: PdfOrientation;
       assets: PdfAssets;
     }
   | {
@@ -544,6 +591,20 @@ export function buildPdfArrayBuffer(task: PdfTaskPayload): {
       resolvedCopies
     );
   }
+  if (task.kind === 'batchInvoices') {
+    return buildBatchInvoicesDoc(
+      task.invoices,
+      task.periodLabel,
+      task.company,
+      Boolean(task.includeAnnexure),
+      task.assets,
+      task.orientation || 'p',
+      task.copyCount || 1
+    );
+  }
+  if (task.kind === 'accountantGstReport') {
+    return buildAccountantGstReportDoc(task);
+  }
   if (task.kind === 'lr3copy') {
     return buildLR3CopyDoc(
       task.cn,
@@ -659,20 +720,19 @@ function getBillCopyLabels(copyCount: BillCopyCount): string[] {
   ];
 }
 
-function buildInvoiceDoc(
+function appendInvoicePagesToDoc(
+  doc: jsPDF,
   invoice: Invoice,
   company: CompanySettings,
   includeAnnexure: boolean,
   assets: PdfAssets,
   orientation: PdfOrientation = 'p',
-  copyCount: BillCopyCount = 1
+  copyCount: BillCopyCount = 1,
+  startsOnNewPage = false
 ) {
-  const doc = new jsPDF({
-    orientation: orientation === 'l' ? 'landscape' : 'portrait',
-    unit: 'mm',
-    format: 'a4',
-    compress: true,
-  });
+  if (startsOnNewPage) {
+    doc.addPage();
+  }
 
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
@@ -1161,8 +1221,24 @@ function buildInvoiceDoc(
       }
     }
   });
+}
 
-  stampAllPageNumbers(doc, 'THIS IS A SYSTEM GENERATED PRINT AUTHORISED BY DOLPHIN ROAD CARRIER.', M, 3.8);
+function buildInvoiceDoc(
+  invoice: Invoice,
+  company: CompanySettings,
+  includeAnnexure: boolean,
+  assets: PdfAssets,
+  orientation: PdfOrientation = 'p',
+  copyCount: BillCopyCount = 1
+) {
+  const doc = new jsPDF({
+    orientation: orientation === 'l' ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+  appendInvoicePagesToDoc(doc, invoice, company, includeAnnexure, assets, orientation, copyCount, false);
+  stampAllPageNumbers(doc, 'THIS IS A SYSTEM GENERATED PRINT AUTHORISED BY DOLPHIN ROAD CARRIER.', BILL_MARGIN, 3.8);
 
   const cleanBillName = formatReadablePdfName(
     invoice.partyName || 'Party',
@@ -1174,6 +1250,48 @@ function buildInvoiceDoc(
     buffer: doc.output('arraybuffer'),
     fileName: `${cleanBillName}.pdf`,
     title: `${invoice.docKind || 'Tax Invoice'} - ${invoice.invoiceNo} (${copyCount} ${copyCount === 1 ? 'Copy' : 'Copies'})`,
+    orientation,
+    copyCount,
+  };
+}
+
+function buildBatchInvoicesDoc(
+  invoices: Invoice[],
+  periodLabel: string,
+  company: CompanySettings,
+  includeAnnexure: boolean,
+  assets: PdfAssets,
+  orientation: PdfOrientation = 'p',
+  copyCount: BillCopyCount = 1
+) {
+  const doc = new jsPDF({
+    orientation: orientation === 'l' ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  if (!invoices.length) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(`No invoices found for ${periodLabel || 'selected range'}.`, 20, 30);
+  } else {
+    invoices.forEach((inv, idx) => {
+      appendInvoicePagesToDoc(doc, inv, company, includeAnnexure, assets, orientation, copyCount, idx > 0);
+    });
+  }
+
+  stampAllPageNumbers(
+    doc,
+    `BATCH INVOICE PRINT (${invoices.length} BILLS · ${periodLabel}) — ${company.companyName || 'DOLPHIN ROAD CARRIER'}`,
+    BILL_MARGIN,
+    3.8
+  );
+
+  return {
+    buffer: doc.output('arraybuffer'),
+    fileName: `DRC_Batch_Invoices_${sanitizeFileName(periodLabel || 'Range')}_${todayISO()}.pdf`,
+    title: `Batch Invoices (${invoices.length} Bills — ${periodLabel})`,
     orientation,
     copyCount,
   };
@@ -2358,6 +2476,13 @@ function buildDeclaration194CDoc(
 // 5. MULTI-PAGE TABLE REPORTS (Supports Both Portrait & Landscape)
 // ============================================================================
 
+function isNumericReportHeader(header: string): boolean {
+  const h = String(header || '').toLowerCase();
+  return /₹|\binr\b|\bamt\b|amount|freight|hire|balance|\btotal\b|\bgst\b|sgst|cgst|igst|tax|debit|credit|\bdr\b|\bcr\b|margin|revenue|cost|income|expense|age|days|trips|wt|weight|qty|rate|pending|paid|tds|due|value|closing|opening/.test(
+    h
+  );
+}
+
 function buildTableReportDoc(params: {
   title: string;
   subtitle: string;
@@ -2379,66 +2504,364 @@ function buildTableReportDoc(params: {
 
   const pw = doc.internal.pageSize.getWidth();
   const ph = doc.internal.pageSize.getHeight();
-  const cw = pw - SAFE_MARGIN * 2;
-  const ROWS_PER_PAGE = orientation === 'l' ? 21 : 32;
-  const totalPages = Math.max(1, Math.ceil(rows.length / ROWS_PER_PAGE));
+  const M = BILL_MARGIN;
+  const cw = pw - M * 2;
+  const ch = ph - M * 2;
 
-  for (let p = 0; p < totalPages; p++) {
-    if (p > 0) doc.addPage();
+  const colCount = Math.max(1, headers.length);
+  const bodyFontSize = orientation === 'l' ? (colCount >= 9 ? 6.5 : 7.1) : (colCount >= 8 ? 5.9 : 6.4);
+  const headerFontSize = orientation === 'l' ? (colCount >= 9 ? 6.6 : 7.2) : (colCount >= 8 ? 6.0 : 6.5);
+
+  // Content-weighted proportional column widths so narrow IDs never steal space and long names wrap cleanly
+  const sampleRows = rows.slice(0, 80);
+  const rawWeights = headers.map((hdr, cIdx) => {
+    let maxLen = String(hdr || '').length;
+    sampleRows.forEach((r) => {
+      const cellStr = String(r?.[cIdx] ?? '');
+      if (cellStr.length > maxLen) maxLen = cellStr.length;
+    });
+    return Math.min(34, Math.max(7, maxLen));
+  });
+  const totalWeight = rawWeights.reduce((s, w) => s + w, 0) || colCount;
+  const colWidths = rawWeights.map((w) => (w / totalWeight) * cw);
+  const colLefts: number[] = [];
+  let accX = M;
+  colWidths.forEach((w) => {
+    colLefts.push(accX);
+    accX += w;
+  });
+
+  const drawReportHeader = (pageNumLabel?: string) => {
     drawCenteredWatermark(doc, assets, company.companyName || 'DOLPHIN ROAD CARRIER');
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.45);
+    doc.rect(M, M, cw, ch);
 
-    drawTopLeftLogo(doc, assets, SAFE_MARGIN, 8, 15, 15);
-
+    drawTopLeftLogo(doc, assets, M + 2.5, M + 2, 14, 14);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
+    doc.setFontSize(12);
     doc.setTextColor(13, 71, 161);
-    doc.text(company.companyName, SAFE_MARGIN + 19, 13.5);
-    doc.setFontSize(9);
+    doc.text(company.companyName || 'DOLPHIN ROAD CARRIER', M + 19, M + 6.8);
+    doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${title} — ${subtitle}`, SAFE_MARGIN + 19, 19.5);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.text(`Page ${p + 1} of ${totalPages}`, pw - SAFE_MARGIN, 13.5, { align: 'right' });
-
-    const colWidth = cw / Math.max(1, headers.length);
-    let y = 27;
-    doc.setFillColor(13, 71, 161);
-    doc.rect(SAFE_MARGIN, y, cw, 7, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.4);
-    headers.forEach((h, i) => {
-      doc.text(h.slice(0, 22), SAFE_MARGIN + 2 + i * colWidth, y + 4.8);
-    });
-
-    y += 10.5;
-    doc.setTextColor(15, 23, 42);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.1);
-
-    const slice = rows.slice(p * ROWS_PER_PAGE, (p + 1) * ROWS_PER_PAGE);
-    slice.forEach((row, rIdx) => {
-      if (rIdx % 2 === 1) {
-        doc.setFillColor(248, 250, 252);
-        doc.rect(SAFE_MARGIN, y - 4, cw, 6, 'F');
-      }
-      row.forEach((cell, cIdx) => {
-        doc.text(String(cell ?? '').slice(0, 28), SAFE_MARGIN + 2 + cIdx * colWidth, y);
-      });
-      y += 6.2;
-    });
-
-    if (p === totalPages - 1 && y + 26 < ph - 10) {
-      drawBottomRightStampAndSign(doc, assets, pw - SAFE_MARGIN, ph - 32, 26, 15);
+    const titleLines = doc.splitTextToSize(`${title} — ${subtitle}`, cw - 36);
+    doc.text(titleLines.slice(0, 2), M + 19, M + 11.8);
+    if (pageNumLabel) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.4);
+      doc.text(pageNumLabel, pw - M - 2, M + 6.8, { align: 'right' });
     }
+
+    let y = M + 19;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(headerFontSize);
+    const wrappedHeaders = headers.map((h, i) =>
+      doc.splitTextToSize(String(h || ''), Math.max(8, colWidths[i] - 2.4))
+    );
+    const maxHdrLines = Math.max(1, ...wrappedHeaders.map((lines) => lines.length));
+    const hdrH = Math.max(6.8, maxHdrLines * 3.2 + 2.6);
+
+    doc.setFillColor(13, 71, 161);
+    doc.rect(M, y, cw, hdrH, 'F');
+    doc.setTextColor(255, 255, 255);
+    wrappedHeaders.forEach((lines, i) => {
+      const numeric = isNumericReportHeader(headers[i]);
+      const tx = numeric ? colLefts[i] + colWidths[i] - 1.2 : colLefts[i] + 1.2;
+      doc.text(lines, tx, y + 4.0, { align: numeric ? 'right' : 'left' });
+    });
+
+    return y + hdrH;
+  };
+
+  let curY = drawReportHeader();
+  const maxY = ph - M - 14;
+
+  if (rows.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('No records found for this report.', pw / 2, curY + 12, { align: 'center' });
+    curY += 18;
   }
 
-  stampAllPageNumbers(doc);
+  rows.forEach((row, rIdx) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(bodyFontSize);
+    const cellLines = headers.map((_, cIdx) =>
+      doc.splitTextToSize(String(row?.[cIdx] ?? ''), Math.max(8, colWidths[cIdx] - 2.4))
+    );
+    const maxLines = Math.max(1, ...cellLines.map((l) => l.length));
+    const rowH = Math.max(5.8, maxLines * 3.15 + 2.2);
+
+    if (curY + rowH > maxY) {
+      doc.addPage();
+      curY = drawReportHeader();
+    }
+
+    if (rIdx % 2 === 1) {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(M, curY, cw, rowH, 'F');
+    }
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.2);
+    doc.line(M, curY + rowH, M + cw, curY + rowH);
+    for (let i = 1; i < colLefts.length; i++) {
+      doc.line(colLefts[i], curY, colLefts[i], curY + rowH);
+    }
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(bodyFontSize);
+    cellLines.forEach((lines, cIdx) => {
+      const numeric = isNumericReportHeader(headers[cIdx]);
+      doc.setFont('helvetica', cIdx === 0 || numeric ? 'bold' : 'normal');
+      const tx = numeric ? colLefts[cIdx] + colWidths[cIdx] - 1.2 : colLefts[cIdx] + 1.2;
+      doc.text(lines, tx, curY + 3.8, { align: numeric ? 'right' : 'left' });
+    });
+
+    curY += rowH;
+  });
+
+  if (curY + 22 < ph - M) {
+    drawBottomRightStampAndSign(doc, assets, pw - M - 2, ph - M - 22, 24, 14);
+  }
+
+  stampAllPageNumbers(doc, `${title} — ${company.companyName || 'DOLPHIN ROAD CARRIER'}`, M, 3.8);
 
   return {
     buffer: doc.output('arraybuffer'),
     fileName,
     title,
+    orientation,
+  };
+}
+
+// ============================================================================
+// 5B. MONTHLY ACCOUNTANT GST REPORT (GSTR-1 B2B + CDNR + HSN 9965/9967 + GTA RCM)
+// ============================================================================
+
+function buildAccountantGstReportDoc(
+  task: Extract<PdfTaskPayload, { kind: 'accountantGstReport' }>
+) {
+  const orientation: PdfOrientation = task.orientation || 'l';
+  const doc = new jsPDF({
+    orientation: orientation === 'l' ? 'landscape' : 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const M = BILL_MARGIN;
+  const pw = doc.internal.pageSize.getWidth();
+  const ph = doc.internal.pageSize.getHeight();
+  const cw = pw - M * 2;
+  const ch = ph - M * 2;
+
+  const drawPageChrome = (sectionLabel: string) => {
+    drawCenteredWatermark(doc, task.assets, task.company.companyName || 'DOLPHIN ROAD CARRIER');
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.5);
+    doc.rect(M, M, cw, ch);
+    drawTopLeftLogo(doc, task.assets, M + 2.5, M + 2, 14, 14);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(13, 71, 161);
+    doc.text(task.company.companyName || 'DOLPHIN ROAD CARRIER', M + 18.5, M + 6.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.0);
+    doc.setTextColor(30, 41, 59);
+    doc.text(
+      `GSTIN: ${task.company.gstin || '19DOTPS3540M1ZZ'}  |  PAN: ${task.company.pan || 'DOTPS3540M'}  |  FY: ${task.activeFy}  |  Period: ${task.periodLabel}`,
+      M + 18.5,
+      M + 11.2
+    );
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`MONTHLY ACCOUNTANT GST REPORT — ${sectionLabel}`, M + 18.5, M + 16.0);
+    return M + 19.5;
+  };
+
+  const renderSectionTable = (
+    sectionTitle: string,
+    headers: string[],
+    rows: string[][],
+    startOnNewPage: boolean,
+    startY: number
+  ): number => {
+    let curY = startY;
+    if (startOnNewPage || curY + 24 > ph - M - 10) {
+      doc.addPage();
+      curY = drawPageChrome(sectionTitle);
+    }
+
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(30, 64, 175);
+    doc.setLineWidth(0.35);
+    doc.rect(M, curY, cw, 6.2, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(13, 71, 161);
+    doc.text(sectionTitle, M + 2.5, curY + 4.3);
+    curY += 6.2;
+
+    const colCount = Math.max(1, headers.length);
+    const sampleRows = rows.slice(0, 60);
+    const rawW = headers.map((h, i) => {
+      let mx = h.length;
+      sampleRows.forEach((r) => {
+        const l = String(r?.[i] ?? '').length;
+        if (l > mx) mx = l;
+      });
+      return Math.min(30, Math.max(7, mx));
+    });
+    const totW = rawW.reduce((s, w) => s + w, 0) || colCount;
+    const widths = rawW.map((w) => (w / totW) * cw);
+    const lefts: number[] = [];
+    let lx = M;
+    widths.forEach((w) => {
+      lefts.push(lx);
+      lx += w;
+    });
+
+    const fSize = orientation === 'l' ? (colCount >= 9 ? 6.2 : 6.8) : 5.8;
+    const drawTblHdr = (yPos: number) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(fSize);
+      const hWrapped = headers.map((h, i) => doc.splitTextToSize(h, Math.max(7, widths[i] - 2)));
+      const hLines = Math.max(1, ...hWrapped.map((x) => x.length));
+      const hH = Math.max(6, hLines * 2.9 + 2.2);
+      doc.setFillColor(15, 23, 42);
+      doc.rect(M, yPos, cw, hH, 'F');
+      doc.setTextColor(255, 255, 255);
+      hWrapped.forEach((lines, i) => {
+        const num = isNumericReportHeader(headers[i]);
+        const tx = num ? lefts[i] + widths[i] - 1.2 : lefts[i] + 1.2;
+        doc.text(lines, tx, yPos + 3.6, { align: num ? 'right' : 'left' });
+      });
+      return yPos + hH;
+    };
+
+    curY = drawTblHdr(curY);
+    if (rows.length === 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(7.2);
+      doc.setTextColor(100, 116, 139);
+      doc.text('No records in this section for selected period.', M + 3, curY + 5);
+      return curY + 8.5;
+    }
+
+    rows.forEach((row, rIdx) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(fSize);
+      const wrapped = headers.map((_, cIdx) =>
+        doc.splitTextToSize(String(row?.[cIdx] ?? ''), Math.max(7, widths[cIdx] - 2))
+      );
+      const linesCount = Math.max(1, ...wrapped.map((x) => x.length));
+      const rH = Math.max(5.4, linesCount * 2.9 + 2);
+      if (curY + rH > ph - M - 10) {
+        doc.addPage();
+        curY = drawPageChrome(sectionTitle);
+        curY = drawTblHdr(curY);
+      }
+      if (rIdx % 2 === 1) {
+        doc.setFillColor(248, 250, 252);
+        doc.rect(M, curY, cw, rH, 'F');
+      }
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.2);
+      doc.line(M, curY + rH, M + cw, curY + rH);
+      for (let i = 1; i < lefts.length; i++) {
+        doc.line(lefts[i], curY, lefts[i], curY + rH);
+      }
+      doc.setTextColor(15, 23, 42);
+      wrapped.forEach((lines, cIdx) => {
+        const num = isNumericReportHeader(headers[cIdx]);
+        doc.setFont('helvetica', cIdx === 0 || num ? 'bold' : 'normal');
+        const tx = num ? lefts[cIdx] + widths[cIdx] - 1.2 : lefts[cIdx] + 1.2;
+        doc.text(lines, tx, curY + 3.5, { align: num ? 'right' : 'left' });
+      });
+      curY += rH;
+    });
+
+    return curY + 4;
+  };
+
+  let curY = drawPageChrome('SUMMARY & GSTR-1 B2B');
+  // Top KPI strip
+  doc.setFillColor(239, 246, 255);
+  doc.setDrawColor(147, 197, 253);
+  doc.rect(M, curY, cw, 9, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `Bills: ${task.totals.bills}   |   Taxable: Rs.${formatINR(task.totals.taxable)}   |   IGST: Rs.${formatINR(task.totals.igst)}   |   CGST: Rs.${formatINR(task.totals.cgst)}   |   SGST: Rs.${formatINR(task.totals.sgst)}   |   Grand Total: Rs.${formatINR(task.totals.grand)}`,
+    M + 3,
+    curY + 5.7
+  );
+  curY += 11;
+
+  curY = renderSectionTable(
+    '1. GSTR-1 B2B REGISTERED INVOICES',
+    ['GSTIN', 'Party Name', 'Inv No', 'Date', 'Inv Value', 'POS', 'RCM', 'Rate%', 'Taxable', 'IGST', 'CGST', 'SGST'],
+    task.b2bRows,
+    false,
+    curY
+  );
+
+  curY = renderSectionTable(
+    '2. CDNR — CREDIT / DEBIT NOTES',
+    ['Note Type', 'Party GSTIN', 'Party Name', 'Note No', 'Date', 'Original Bill', 'Taxable', 'IGST', 'CGST', 'SGST', 'Reason'],
+    task.cdnrRows,
+    false,
+    curY
+  );
+
+  curY = renderSectionTable(
+    '3. HSN / SAC 9965 & 9967 SUMMARY',
+    ['SAC / HSN', 'Service Description', 'UQC', 'Bills', 'Total Value (INR)', 'Taxable Value (INR)', 'IGST', 'CGST', 'SGST'],
+    task.hsnRows.map((r) => [
+      r.hsn,
+      r.description,
+      r.uqc,
+      String(r.billCount),
+      formatINR(r.totalValue),
+      formatINR(r.taxableValue),
+      formatINR(r.igst),
+      formatINR(r.cgst),
+      formatINR(r.sgst),
+    ]),
+    false,
+    curY
+  );
+
+  curY = renderSectionTable(
+    '4. GTA RCM vs FCM TAX LIABILITY SUMMARY',
+    ['Tax Mode', 'GST Paid By', 'Docs', 'Taxable Value (INR)', 'IGST', 'CGST', 'SGST', 'Total GST'],
+    task.rcmRows.map((r) => [
+      r.liabilityType,
+      r.gstPaidBy,
+      String(r.docCount),
+      formatINR(r.taxableValue),
+      formatINR(r.igst),
+      formatINR(r.cgst),
+      formatINR(r.sgst),
+      formatINR(r.totalTax),
+    ]),
+    false,
+    curY
+  );
+
+  if (curY + 22 < ph - M) {
+    drawBottomRightStampAndSign(doc, task.assets, pw - M - 2, ph - M - 22, 24, 14);
+  }
+  stampAllPageNumbers(doc, `Accountant GST Report (${task.periodLabel}) — ${task.company.companyName}`, M, 3.8);
+
+  return {
+    buffer: doc.output('arraybuffer'),
+    fileName: task.fileName,
+    title: `Monthly Accountant GST Report — ${task.periodLabel}`,
     orientation,
   };
 }
@@ -2467,6 +2890,7 @@ function buildGstRegisterDoc(
   const ph = doc.internal.pageSize.getHeight();
   const cw = pw - M * 2;
   const ch = ph - M * 2;
+  const isPortrait = orientation === 'p';
 
   // 8 Columns totaling 100% width:
   // S.NO (5%) | BILL NO / BL. DATE (14%) | PARTY NAME / GSTIN (26%) | FREIGHT CHARGES (11%) |
@@ -2483,24 +2907,26 @@ function buildGstRegisterDoc(
     drawTopLeftLogo(doc, assets, M + 2.5, M + 2, 16, 16);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13);
+    doc.setFontSize(isPortrait ? 11.5 : 13);
     doc.setTextColor(13, 71, 161);
     doc.text(company.companyName || 'DOLPHIN ROAD CARRIER', pw / 2, M + 7, { align: 'center' });
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
+    doc.setFontSize(isPortrait ? 6.4 : 7.2);
     doc.setTextColor(30, 41, 59);
-    doc.text(`${company.address}   |   GSTIN: ${company.gstin}   |   PAN: ${company.pan}`, pw / 2, M + 11.5, {
-      align: 'center',
-    });
+    const hdrInfo = doc.splitTextToSize(
+      `${company.address}   |   GSTIN: ${company.gstin}   |   PAN: ${company.pan}`,
+      cw - 38
+    );
+    doc.text(hdrInfo[0] || '', pw / 2, M + 11.5, { align: 'center' });
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(12);
+    doc.setFontSize(isPortrait ? 10.5 : 12);
     doc.setTextColor(15, 23, 42);
     doc.text('G-S-T   R-E-G-I-S-T-E-R', pw / 2, M + 17.5, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.5);
+    doc.setFontSize(isPortrait ? 6.6 : 7.5);
     doc.text(subtitle, pw / 2, M + 21.8, { align: 'center' });
 
     const hdrY = M + 24;
@@ -2514,36 +2940,35 @@ function buildGstRegisterDoc(
     }
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(6.9);
+    doc.setFontSize(isPortrait ? 5.8 : 6.9);
     doc.setTextColor(15, 23, 42);
     doc.text('S.NO', (colX(0) + colX(1)) / 2, hdrY + 5.2, { align: 'center' });
 
-    doc.text('BILL NO', colX(1) + 1.5, hdrY + 3.6);
-    doc.text('BL. DATE', colX(1) + 1.5, hdrY + 7.2);
+    doc.text('BILL NO', colX(1) + 1.2, hdrY + 3.6);
+    doc.text('BL. DATE', colX(1) + 1.2, hdrY + 7.2);
 
-    doc.text('PARTY NAME', colX(2) + 1.5, hdrY + 3.6);
-    doc.text('GSTIN / COUNTRY', colX(2) + 1.5, hdrY + 7.2);
+    doc.text('PARTY NAME', colX(2) + 1.2, hdrY + 3.6);
+    doc.text('GSTIN / COUNTRY', colX(2) + 1.2, hdrY + 7.2);
 
-    doc.text('FREIGHT', colX(4) - 1.5, hdrY + 3.6, { align: 'right' });
-    doc.text('CHARGES', colX(4) - 1.5, hdrY + 7.2, { align: 'right' });
+    doc.text('FREIGHT', colX(4) - 1.2, hdrY + 3.6, { align: 'right' });
+    doc.text('CHARGES', colX(4) - 1.2, hdrY + 7.2, { align: 'right' });
 
-    doc.text('TAXABLE', colX(5) - 1.5, hdrY + 3.6, { align: 'right' });
-    doc.text('VALUE', colX(5) - 1.5, hdrY + 7.2, { align: 'right' });
+    doc.text('TAXABLE', colX(5) - 1.2, hdrY + 3.6, { align: 'right' });
+    doc.text('VALUE', colX(5) - 1.2, hdrY + 7.2, { align: 'right' });
 
-    doc.text('SGST AMT', colX(6) - 1.5, hdrY + 3.6, { align: 'right' });
-    doc.text('CGST AMT', colX(6) - 1.5, hdrY + 7.2, { align: 'right' });
+    doc.text('SGST AMT', colX(6) - 1.2, hdrY + 3.6, { align: 'right' });
+    doc.text('CGST AMT', colX(6) - 1.2, hdrY + 7.2, { align: 'right' });
 
-    doc.text('IGST AMT', colX(7) - 1.5, hdrY + 3.6, { align: 'right' });
-    doc.text('TOT GST', colX(7) - 1.5, hdrY + 7.2, { align: 'right' });
+    doc.text('IGST AMT', colX(7) - 1.2, hdrY + 3.6, { align: 'right' });
+    doc.text('TOT GST', colX(7) - 1.2, hdrY + 7.2, { align: 'right' });
 
-    doc.text('TOTAL', colX(8) - 1.5, hdrY + 3.6, { align: 'right' });
-    doc.text('AMOUNT', colX(8) - 1.5, hdrY + 7.2, { align: 'right' });
+    doc.text('TOTAL', colX(8) - 1.2, hdrY + 3.6, { align: 'right' });
+    doc.text('AMOUNT', colX(8) - 1.2, hdrY + 7.2, { align: 'right' });
 
     return hdrY + hdrH;
   };
 
   let curY = drawHeader();
-  const rowH = 9.5;
   const maxY = ph - M - 24;
 
   let sumFreight = 0;
@@ -2555,6 +2980,17 @@ function buildGstRegisterDoc(
   let sumTotalAmt = 0;
 
   invoices.forEach((inv, idx) => {
+    const partyColW = colX(3) - colX(2) - 2.4;
+    const billColW = colX(2) - colX(1) - 2.4;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isPortrait ? 5.9 : 7.0);
+    const partyLines = doc.splitTextToSize(String(inv.partyName || '-'), partyColW);
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(isPortrait ? 5.8 : 6.9);
+    const billLines = doc.splitTextToSize(String(inv.invoiceNo || '-'), billColW);
+
+    const rowH = Math.max(9.5, (partyLines.length > 1 || billLines.length > 1 ? 11.4 : 9.5));
+
     if (curY + rowH > maxY) {
       doc.addPage();
       curY = drawHeader();
@@ -2592,57 +3028,59 @@ function buildGstRegisterDoc(
       doc.line(colX(i), curY, colX(i), curY + rowH);
     }
 
-    const y1 = curY + 3.9;
-    const y2 = curY + 7.9;
+    const y1 = curY + 3.8;
+    const y2 = curY + rowH - 1.6;
     doc.setTextColor(15, 23, 42);
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(7.2);
+    doc.setFontSize(isPortrait ? 6.0 : 7.2);
     doc.text(`${idx + 1}`, (colX(0) + colX(1)) / 2, y1 + 1.5, { align: 'center' });
 
-    doc.text(String(inv.invoiceNo || '-').slice(0, 20), colX(1) + 1.5, y1);
+    doc.setFontSize(isPortrait ? 5.8 : 6.9);
+    doc.text(billLines.slice(0, 2), colX(1) + 1.2, y1);
     doc.setFont('courier', 'normal');
-    doc.setFontSize(6.8);
-    doc.text(formatDateDDMMYYYY(inv.invoiceDate) || '-', colX(1) + 1.5, y2);
+    doc.setFontSize(isPortrait ? 5.5 : 6.6);
+    doc.text(formatDateDDMMYYYY(inv.invoiceDate) || '-', colX(1) + 1.2, y2);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.1);
-    doc.text(String(inv.partyName || '-').slice(0, 38), colX(2) + 1.5, y1);
+    doc.setFontSize(isPortrait ? 5.9 : 7.0);
+    doc.text(partyLines.slice(0, 2), colX(2) + 1.2, y1);
     doc.setFont('courier', 'normal');
-    doc.setFontSize(6.7);
+    doc.setFontSize(isPortrait ? 5.4 : 6.4);
     const gstIdLine =
       inv.billingCountry && inv.billingCountry !== 'India'
         ? `${inv.billingCountry.toUpperCase()} (EXPORT 0%) PAN:${inv.partyPan || '-'}`
-        : `${inv.partyGstin || 'UNREGISTERED'} | ${inv.gstPaidBy || (inv.reverseCharge ? 'Consignee' : 'Transporter')}`;
-    doc.text(gstIdLine.slice(0, 40), colX(2) + 1.5, y2);
+        : `${inv.partyGstin || 'UNREG'} | ${inv.gstPaidBy || (inv.reverseCharge ? 'Consignee' : 'Transporter')}`;
+    const gstWrapped = doc.splitTextToSize(gstIdLine, partyColW);
+    doc.text(gstWrapped[0] || '', colX(2) + 1.2, y2);
 
     doc.setFont('courier', 'normal');
-    doc.setFontSize(7.2);
-    doc.text(formatINR(freight), colX(4) - 1.5, y1, { align: 'right' });
+    doc.setFontSize(isPortrait ? 5.8 : 7.0);
+    doc.text(formatINR(freight), colX(4) - 1.2, y1, { align: 'right' });
     if (extras > 0) {
-      doc.setFontSize(6.4);
-      doc.text(`+${formatINR(extras)}`, colX(4) - 1.5, y2, { align: 'right' });
+      doc.setFontSize(isPortrait ? 5.3 : 6.2);
+      doc.text(`+${formatINR(extras)}`, colX(4) - 1.2, y2, { align: 'right' });
     }
 
-    doc.setFontSize(7.2);
-    doc.text(formatINR(taxable), colX(5) - 1.5, y1, { align: 'right' });
-    doc.setFontSize(6.4);
-    doc.text(`${Number(inv.gstRate ?? 5)}%`, colX(5) - 1.5, y2, { align: 'right' });
+    doc.setFontSize(isPortrait ? 5.8 : 7.0);
+    doc.text(formatINR(taxable), colX(5) - 1.2, y1, { align: 'right' });
+    doc.setFontSize(isPortrait ? 5.3 : 6.2);
+    doc.text(`${Number(inv.gstRate ?? 5)}%`, colX(5) - 1.2, y2, { align: 'right' });
 
-    doc.setFontSize(7.1);
-    doc.text(formatINR(sgst), colX(6) - 1.5, y1, { align: 'right' });
-    doc.text(formatINR(cgst), colX(6) - 1.5, y2, { align: 'right' });
+    doc.setFontSize(isPortrait ? 5.8 : 7.0);
+    doc.text(formatINR(sgst), colX(6) - 1.2, y1, { align: 'right' });
+    doc.text(formatINR(cgst), colX(6) - 1.2, y2, { align: 'right' });
 
-    doc.text(formatINR(igst), colX(7) - 1.5, y1, { align: 'right' });
+    doc.text(formatINR(igst), colX(7) - 1.2, y1, { align: 'right' });
     doc.setFont('courier', 'bold');
-    doc.text(formatINR(totGst), colX(7) - 1.5, y2, { align: 'right' });
+    doc.text(formatINR(totGst), colX(7) - 1.2, y2, { align: 'right' });
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(7.4);
-    doc.text(formatINR(grandTotal), colX(8) - 1.5, y1, { align: 'right' });
+    doc.setFontSize(isPortrait ? 6.0 : 7.2);
+    doc.text(formatINR(grandTotal), colX(8) - 1.2, y1, { align: 'right' });
     doc.setFont('courier', 'normal');
-    doc.setFontSize(6.5);
-    doc.text(String(inv.status || 'Unpaid').toUpperCase(), colX(8) - 1.5, y2, { align: 'right' });
+    doc.setFontSize(isPortrait ? 5.3 : 6.3);
+    doc.text(String(inv.status || 'Unpaid').toUpperCase(), colX(8) - 1.2, y2, { align: 'right' });
 
     curY += rowH;
   });
@@ -2663,27 +3101,27 @@ function buildGstRegisterDoc(
   }
 
   doc.setFont('courier', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(isPortrait ? 6.8 : 8.2);
   doc.setTextColor(13, 71, 161);
-  doc.text('TOTAL IN RUPEES :', colX(3) - 3, curY + 7, { align: 'right' });
+  doc.text('TOTAL IN RUPEES :', colX(3) - 2, curY + 7, { align: 'right' });
 
   doc.setTextColor(15, 23, 42);
-  doc.setFontSize(7.2);
-  doc.text(formatINR(sumFreight), colX(4) - 1.5, curY + 5, { align: 'right' });
-  doc.text(formatINR(sumTaxable), colX(5) - 1.5, curY + 5, { align: 'right' });
+  doc.setFontSize(isPortrait ? 5.7 : 7.0);
+  doc.text(formatINR(sumFreight), colX(4) - 1.2, curY + 5, { align: 'right' });
+  doc.text(formatINR(sumTaxable), colX(5) - 1.2, curY + 5, { align: 'right' });
 
-  doc.text(`S:${formatINR(sumSgst)}`, colX(6) - 1.5, curY + 4.2, { align: 'right' });
-  doc.text(`C:${formatINR(sumCgst)}`, colX(6) - 1.5, curY + 9.0, { align: 'right' });
+  doc.text(`S:${formatINR(sumSgst)}`, colX(6) - 1.2, curY + 4.2, { align: 'right' });
+  doc.text(`C:${formatINR(sumCgst)}`, colX(6) - 1.2, curY + 9.0, { align: 'right' });
 
-  doc.text(`I:${formatINR(sumIgst)}`, colX(7) - 1.5, curY + 4.2, { align: 'right' });
-  doc.text(`T:${formatINR(sumTotGst)}`, colX(7) - 1.5, curY + 9.0, { align: 'right' });
+  doc.text(`I:${formatINR(sumIgst)}`, colX(7) - 1.2, curY + 4.2, { align: 'right' });
+  doc.text(`T:${formatINR(sumTotGst)}`, colX(7) - 1.2, curY + 9.0, { align: 'right' });
 
-  doc.setFontSize(7.8);
-  doc.text(formatINR(sumTotalAmt), colX(8) - 1.5, curY + 6.8, { align: 'right' });
+  doc.setFontSize(isPortrait ? 6.1 : 7.6);
+  doc.text(formatINR(sumTotalAmt), colX(8) - 1.2, curY + 6.8, { align: 'right' });
 
   const wordsY = curY + totH + 5;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.4);
+  doc.setFontSize(isPortrait ? 6.8 : 7.4);
   doc.text(amountToIndianWords(sumTotalAmt), M + 2, wordsY);
 
   if (wordsY + 18 < ph - M) {
@@ -2722,6 +3160,11 @@ function buildFoxproStatementDoc(
   const ph = doc.internal.pageSize.getHeight();
   const cw = pw - M * 2;
   const ch = ph - M * 2;
+  const isPortrait = orientation === 'p';
+  const manyCols = spec.columns.length >= 7;
+  const fSize1 = isPortrait ? (manyCols ? 5.9 : 6.4) : (manyCols ? 6.7 : 7.1);
+  const fSize2 = isPortrait ? 5.5 : 6.4;
+  const hdrFSize = isPortrait ? (manyCols ? 5.8 : 6.4) : 6.9;
 
   const totalPct = spec.columns.reduce((s, c) => s + c.widthPct, 0) || 100;
   const edges: number[] = [0];
@@ -2741,25 +3184,28 @@ function buildFoxproStatementDoc(
     drawTopLeftLogo(doc, assets, M + 2.5, M + 2, 16, 16);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12.5);
+    doc.setFontSize(isPortrait ? 11.2 : 12.5);
     doc.setTextColor(13, 71, 161);
     doc.text(company.companyName || 'DOLPHIN ROAD CARRIER', pw / 2, M + 6.8, { align: 'center' });
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.1);
+    doc.setFontSize(isPortrait ? 6.3 : 7.1);
     doc.setTextColor(30, 41, 59);
-    doc.text(`${company.address}   |   PH: ${company.phones}   |   GSTIN: ${company.gstin}`, pw / 2, M + 11.2, {
-      align: 'center',
-    });
+    const compLine = doc.splitTextToSize(
+      `${company.address}   |   PH: ${company.phones}   |   GSTIN: ${company.gstin}`,
+      cw - 36
+    );
+    doc.text(compLine[0] || '', pw / 2, M + 11.2, { align: 'center' });
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(11);
+    doc.setFontSize(isPortrait ? 9.6 : 11);
     doc.setTextColor(15, 23, 42);
     doc.text(spec.title, pw / 2, M + 16.8, { align: 'center' });
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.4);
-    doc.text(spec.subtitle, pw / 2, M + 21, { align: 'center' });
+    doc.setFontSize(isPortrait ? 6.6 : 7.4);
+    const subLines = doc.splitTextToSize(spec.subtitle, cw - 36);
+    doc.text(subLines[0] || '', pw / 2, M + 21, { align: 'center' });
 
     let yTop = M + 23;
 
@@ -2776,18 +3222,26 @@ function buildFoxproStatementDoc(
       spec.summaryLines.forEach((item, idx) => {
         const r = Math.floor(idx / colsPerRow);
         const c = idx % colsPerRow;
-        const bx = M + c * cellW + 2.5;
+        const bx = M + c * cellW + 2.2;
         const by = yTop + 4.4 + r * 5.2;
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.9);
+        doc.setFontSize(isPortrait ? 6.2 : 6.9);
         doc.text(`${item.label}:`, bx, by);
         doc.setFont('helvetica', 'normal');
-        doc.text(String(item.value || '-').slice(0, 38), bx + 25, by);
+        const valText = doc.splitTextToSize(String(item.value || '-'), Math.max(20, cellW - 28));
+        doc.text(valText[0] || '-', bx + 24, by);
       });
       yTop += boxH + 1.5;
     }
 
-    const hdrH = 7.5;
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(hdrFSize);
+    const hdrWrapped = spec.columns.map((col, i) =>
+      doc.splitTextToSize(col.label, Math.max(8, colX(i + 1) - colX(i) - 2.4))
+    );
+    const maxHdrLines = Math.max(1, ...hdrWrapped.map((l) => l.length));
+    const hdrH = Math.max(7.5, maxHdrLines * 3.1 + 2.8);
+
     doc.setFillColor(226, 232, 240);
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.35);
@@ -2796,18 +3250,16 @@ function buildFoxproStatementDoc(
       doc.line(colX(i), yTop, colX(i), yTop + hdrH);
     }
 
-    doc.setFont('courier', 'bold');
-    doc.setFontSize(6.9);
     doc.setTextColor(15, 23, 42);
     spec.columns.forEach((col, i) => {
       const align = col.align || 'left';
       const tx =
         align === 'right'
-          ? colX(i + 1) - 1.5
+          ? colX(i + 1) - 1.2
           : align === 'center'
           ? (colX(i) + colX(i + 1)) / 2
-          : colX(i) + 1.5;
-      doc.text(col.label, tx, yTop + 5, { align });
+          : colX(i) + 1.2;
+      doc.text(hdrWrapped[i], tx, yTop + 4.2, { align });
     });
 
     return yTop + hdrH;
@@ -2825,7 +3277,28 @@ function buildFoxproStatementDoc(
 
   spec.rows.forEach((row, idx) => {
     const hasLine2 = Boolean(row.line2 && row.line2.some((v) => v && v.trim() !== ''));
-    const rowH = hasLine2 ? 9.2 : 6.2;
+
+    // Measure wrapped lines across columns so zero content is ever truncated or overflows horizontally
+    const wrapped1 = spec.columns.map((col, cIdx) => {
+      const colW = Math.max(7, colX(cIdx + 1) - colX(cIdx) - 2.4);
+      doc.setFont('helvetica', cIdx === 0 || col.align === 'right' ? 'bold' : 'normal');
+      doc.setFontSize(fSize1);
+      return doc.splitTextToSize(String(row.line1[cIdx] ?? ''), colW);
+    });
+    const wrapped2 = spec.columns.map((_, cIdx) => {
+      if (!hasLine2 || !row.line2?.[cIdx]) return [];
+      const colW = Math.max(7, colX(cIdx + 1) - colX(cIdx) - 2.4);
+      doc.setFont('courier', 'normal');
+      doc.setFontSize(fSize2);
+      return doc.splitTextToSize(String(row.line2[cIdx]), colW);
+    });
+
+    const maxL1 = Math.max(1, ...wrapped1.map((l) => l.length));
+    const maxL2 = hasLine2 ? Math.max(0, ...wrapped2.map((l) => l.length)) : 0;
+    const rowH = Math.max(
+      hasLine2 ? 9.0 : 6.0,
+      maxL1 * 3.1 + (maxL2 > 0 ? maxL2 * 2.85 + 1.0 : 0) + 2.4
+    );
 
     if (curY + rowH > maxY) {
       doc.addPage();
@@ -2847,22 +3320,21 @@ function buildFoxproStatementDoc(
       const align = col.align || 'left';
       const tx =
         align === 'right'
-          ? colX(cIdx + 1) - 1.5
+          ? colX(cIdx + 1) - 1.2
           : align === 'center'
           ? (colX(cIdx) + colX(cIdx + 1)) / 2
-          : colX(cIdx) + 1.5;
+          : colX(cIdx) + 1.2;
 
-      const maxChars = Math.max(8, Math.floor(((edges[cIdx + 1] - edges[cIdx]) * cw) / 1.55));
       doc.setFont('helvetica', cIdx === 0 || align === 'right' ? 'bold' : 'normal');
-      doc.setFontSize(7.0);
+      doc.setFontSize(fSize1);
       doc.setTextColor(15, 23, 42);
-      doc.text(String(row.line1[cIdx] ?? '').slice(0, maxChars), tx, curY + 4.1, { align });
+      doc.text(wrapped1[cIdx], tx, curY + 3.8, { align });
 
-      if (hasLine2 && row.line2?.[cIdx]) {
+      if (wrapped2[cIdx].length > 0) {
         doc.setFont('courier', 'normal');
-        doc.setFontSize(6.5);
+        doc.setFontSize(fSize2);
         doc.setTextColor(71, 85, 105);
-        doc.text(String(row.line2[cIdx]).slice(0, maxChars), tx, curY + 7.9, { align });
+        doc.text(wrapped2[cIdx], tx, curY + 3.8 + maxL1 * 3.1 + 0.6, { align });
       }
     });
 
@@ -2886,7 +3358,7 @@ function buildFoxproStatementDoc(
     }
 
     doc.setFont('courier', 'bold');
-    doc.setFontSize(7.4);
+    doc.setFontSize(isPortrait ? 6.4 : 7.4);
     doc.setTextColor(13, 71, 161);
     if (spec.totalsLabel) {
       doc.text(spec.totalsLabel, M + 2, curY + 5.2);
@@ -2898,22 +3370,22 @@ function buildFoxproStatementDoc(
       const align = col.align || 'left';
       const tx =
         align === 'right'
-          ? colX(cIdx + 1) - 1.5
+          ? colX(cIdx + 1) - 1.2
           : align === 'center'
           ? (colX(cIdx) + colX(cIdx + 1)) / 2
-          : colX(cIdx) + 1.5;
+          : colX(cIdx) + 1.2;
       doc.text(val1, tx, curY + (hasTot2 ? 4.3 : 5.3), { align });
       if (hasTot2 && spec.totalsLine2?.[cIdx]) {
-        doc.setFontSize(6.6);
+        doc.setFontSize(isPortrait ? 5.8 : 6.6);
         doc.text(spec.totalsLine2[cIdx], tx, curY + 8.6, { align });
-        doc.setFontSize(7.4);
+        doc.setFontSize(isPortrait ? 6.4 : 7.4);
       }
     });
 
     curY += totH + 4.5;
     if (typeof spec.totalAmountForWords === 'number') {
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.3);
+      doc.setFontSize(isPortrait ? 6.7 : 7.3);
       doc.text(amountToIndianWords(spec.totalAmountForWords), M + 2, curY);
       curY += 5;
     }
@@ -3823,23 +4295,36 @@ function buildTallyLedgerDoc(
 
   let curY = drawHeader();
   const maxY = ph - M - 34;
-  const rowH = 8.2;
+  const isPortrait = orientation === 'p';
 
   // Opening balance row
   doc.setFillColor(239, 246, 255);
   doc.rect(M, curY, cw, 6.8, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.1);
+  doc.setFontSize(isPortrait ? 6.4 : 7.1);
   doc.setTextColor(30, 58, 138);
-  doc.text(formatDateDDMMYYYY(statement.dateFrom), colX(0) + 1.5, curY + 4.6);
-  doc.text(`Opening Balance (${statement.openingSide})`, colX(1) + 1.5, curY + 4.6);
-  doc.text('Opening', colX(2) + 1.5, curY + 4.6);
-  doc.text('OPEN', colX(3) + 1.5, curY + 4.6);
-  doc.text(statement.openingDr > 0 ? formatINR(statement.openingDr) : '-', colX(5) - 1.5, curY + 4.6, { align: 'right' });
-  doc.text(statement.openingCr > 0 ? formatINR(statement.openingCr) : '-', colX(6) - 1.5, curY + 4.6, { align: 'right' });
+  doc.text(formatDateDDMMYYYY(statement.dateFrom), colX(0) + 1.2, curY + 4.6);
+  doc.text(`Opening Balance (${statement.openingSide})`, colX(1) + 1.2, curY + 4.6);
+  doc.text('Opening', colX(2) + 1.2, curY + 4.6);
+  doc.text('OPEN', colX(3) + 1.2, curY + 4.6);
+  doc.text(statement.openingDr > 0 ? formatINR(statement.openingDr) : '-', colX(5) - 1.2, curY + 4.6, { align: 'right' });
+  doc.text(statement.openingCr > 0 ? formatINR(statement.openingCr) : '-', colX(6) - 1.2, curY + 4.6, { align: 'right' });
   curY += 6.8;
 
+  const partColW = Math.max(25, colX(2) - colX(1) - 2.6);
+  const vchColW = Math.max(12, colX(4) - colX(3) - 2.2);
+
   statement.rows.forEach((r, idx) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isPortrait ? 6.3 : 6.9);
+    const partLines = doc.splitTextToSize(String(r.particulars || '-'), partColW);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(isPortrait ? 5.6 : 6.0);
+    const narLines = r.narration ? doc.splitTextToSize(String(r.narration), partColW) : [];
+    const vchLines = doc.splitTextToSize(String(r.voucherNo || '-'), vchColW);
+
+    const rowH = Math.max(8.2, partLines.length * 3.0 + narLines.length * 2.7 + 2.6);
+
     if (curY + rowH > maxY) {
       doc.addPage();
       curY = drawHeader();
@@ -3854,21 +4339,24 @@ function buildTallyLedgerDoc(
 
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.9);
-    doc.text(formatDateDDMMYYYY(r.date), colX(0) + 1.5, curY + 4);
+    doc.setFontSize(isPortrait ? 6.2 : 6.9);
+    doc.text(formatDateDDMMYYYY(r.date), colX(0) + 1.2, curY + 4);
     doc.setFont('helvetica', 'bold');
-    doc.text(String(r.particulars || '-').slice(0, 44), colX(1) + 1.5, curY + 3.6);
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(6);
-    doc.setTextColor(71, 85, 105);
-    doc.text(String(r.narration || '').slice(0, 48), colX(1) + 1.5, curY + 6.9);
+    doc.setFontSize(isPortrait ? 6.3 : 6.9);
+    doc.text(partLines, colX(1) + 1.2, curY + 3.6);
+    if (narLines.length > 0) {
+      doc.setFont('helvetica', 'italic');
+      doc.setFontSize(isPortrait ? 5.6 : 6.0);
+      doc.setTextColor(71, 85, 105);
+      doc.text(narLines, colX(1) + 1.2, curY + 3.6 + partLines.length * 3.0 + 0.5);
+    }
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.7);
+    doc.setFontSize(isPortrait ? 6.1 : 6.7);
     doc.setTextColor(15, 23, 42);
-    doc.text(r.voucherType, colX(2) + 1.5, curY + 4.4);
-    doc.text(String(r.voucherNo || '-').slice(0, 16), colX(3) + 1.5, curY + 4.4);
-    doc.text(r.debit > 0 ? formatINR(r.debit) : '-', colX(5) - 1.5, curY + 4.4, { align: 'right' });
-    doc.text(r.credit > 0 ? formatINR(r.credit) : '-', colX(6) - 1.5, curY + 4.4, { align: 'right' });
+    doc.text(r.voucherType, colX(2) + 1.2, curY + 4.4);
+    doc.text(vchLines[0] || '-', colX(3) + 1.2, curY + 4.4);
+    doc.text(r.debit > 0 ? formatINR(r.debit) : '-', colX(5) - 1.2, curY + 4.4, { align: 'right' });
+    doc.text(r.credit > 0 ? formatINR(r.credit) : '-', colX(6) - 1.2, curY + 4.4, { align: 'right' });
     curY += rowH;
   });
 
@@ -3881,35 +4369,35 @@ function buildTallyLedgerDoc(
   doc.setFillColor(241, 245, 249);
   doc.rect(M, curY, cw, 19.5, 'FD');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.4);
+  doc.setFontSize(isPortrait ? 6.6 : 7.4);
   doc.setTextColor(15, 23, 42);
 
-  doc.text('Opening Balance :', colX(1) + 1.5, curY + 4.5);
-  doc.text(statement.openingDr > 0 ? formatINR(statement.openingDr) : '-', colX(5) - 1.5, curY + 4.5, { align: 'right' });
-  doc.text(statement.openingCr > 0 ? formatINR(statement.openingCr) : '-', colX(6) - 1.5, curY + 4.5, { align: 'right' });
+  doc.text('Opening Balance :', colX(1) + 1.2, curY + 4.5);
+  doc.text(statement.openingDr > 0 ? formatINR(statement.openingDr) : '-', colX(5) - 1.2, curY + 4.5, { align: 'right' });
+  doc.text(statement.openingCr > 0 ? formatINR(statement.openingCr) : '-', colX(6) - 1.2, curY + 4.5, { align: 'right' });
 
-  doc.text('Current Total (Total Debit | Total Credit) :', colX(1) + 1.5, curY + 9.5);
-  doc.text(formatINR(statement.totalDr), colX(5) - 1.5, curY + 9.5, { align: 'right' });
-  doc.text(formatINR(statement.totalCr), colX(6) - 1.5, curY + 9.5, { align: 'right' });
+  doc.text('Current Total (Total Debit | Total Credit) :', colX(1) + 1.2, curY + 9.5);
+  doc.text(formatINR(statement.totalDr), colX(5) - 1.2, curY + 9.5, { align: 'right' });
+  doc.text(formatINR(statement.totalCr), colX(6) - 1.2, curY + 9.5, { align: 'right' });
 
   doc.line(M, curY + 11.5, M + cw, curY + 11.5);
   doc.setTextColor(statement.closingSide === 'Dr' ? 180 : 5, statement.closingSide === 'Dr' ? 83 : 120, 9);
-  doc.text(`Closing Balance (${statement.closingSide}) :`, colX(1) + 1.5, curY + 16.5);
+  doc.text(`Closing Balance (${statement.closingSide}) :`, colX(1) + 1.2, curY + 16.5);
   doc.text(
     statement.closingSide === 'Dr' ? `${formatINR(statement.closingBalance)} Dr` : '-',
-    colX(5) - 1.5,
+    colX(5) - 1.2,
     curY + 16.5,
     { align: 'right' }
   );
   doc.text(
     statement.closingSide === 'Cr' ? `${formatINR(statement.closingBalance)} Cr` : '-',
-    colX(6) - 1.5,
+    colX(6) - 1.2,
     curY + 16.5,
     { align: 'right' }
   );
 
   doc.setTextColor(5, 120, 80);
-  doc.setFontSize(7);
+  doc.setFontSize(isPortrait ? 6.4 : 7);
   doc.text(
     `Tally Math & Ledger Audit: ${statement.auditBalanced ? '0 Difference (100% Tallied)' : `Diff Rs.${formatINR(statement.auditDifference)}`}`,
     M + 2.5,

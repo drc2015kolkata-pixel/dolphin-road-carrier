@@ -76,6 +76,16 @@
     display: flex !important;
     flex-direction: column !important;
   }
+  table {
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    table-layout: auto !important;
+  }
+  th, td {
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+  }
 }
 
 /* 90-degree CSS landscape fallback for Android/mobile portrait screens */

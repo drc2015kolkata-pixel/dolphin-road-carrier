@@ -122,6 +122,8 @@ import {
   dedupeAndSortLorryHires,
 } from '../lib/dedupeAndSort';
 import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
+import { OrientationToggle } from './OrientationToggle';
+import { PrintOrientation } from '../lib/printOrientation';
 
 interface LorryHirePodModuleProps {
   ownerUid: string;
@@ -226,6 +228,9 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   onShowConfirm,
 }) => {
   const [showCommissionLedger, setShowCommissionLedger] = useState(false);
+  const [voucherOrientation, setVoucherOrientation] = useState<PrintOrientation>('p');
+  const [quickDriverExpHead, setQuickDriverExpHead] = useState('Loading / Unloading Labour');
+  const [quickDriverExpAmt, setQuickDriverExpAmt] = useState('');
   const podFileRef = useRef<HTMLInputElement | null>(null);
   const podCamRef = useRef<HTMLInputElement | null>(null);
   const savedRegisterRef = useRef<HTMLDivElement | null>(null);
@@ -239,6 +244,37 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       },
     [company, ownerUid]
   );
+
+  const driverExpenseOptions = useMemo(
+    () => getEffectiveDropdownList(effectiveCompany, 'driverExpenses'),
+    [effectiveCompany]
+  );
+
+  const applyQuickDriverExpense = () => {
+    const amt = Number(quickDriverExpAmt || 0);
+    if (!Number.isFinite(amt) || amt <= 0) return;
+    const h = quickDriverExpHead.toLowerCase();
+    if (h.includes('unloading') || h.includes('labour') || h.includes('hamali')) {
+      setUnloadingCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else if (h.includes('loading')) {
+      setLoadingCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else if (h.includes('kata') || h.includes('weigh')) {
+      setKataCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else if (h.includes('shortage')) {
+      setShortageCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else if (h.includes('damage')) {
+      setDamageCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else if (h.includes('parking') || h.includes('toll') || h.includes('border') || h.includes('checkpost')) {
+      setParkingCharge((p) => String((Number(p || 0) + amt).toFixed(2)));
+    } else {
+      setExtraAdvanceAmt((p) => String((Number(p || 0) + amt).toFixed(2)));
+    }
+    setRemarks((prev) => {
+      const note = `${quickDriverExpHead}: ₹${formatINR(amt)}`;
+      return prev.trim() ? `${prev.trim()} | ${note}` : note;
+    });
+    setQuickDriverExpAmt('');
+  };
 
   const accountBankOptions = useMemo(() => {
     const bankMain = effectiveCompany.bankName
@@ -1292,7 +1328,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         title: 'L-O-R-R-Y   H-I-R-E   S-E-T-T-L-E-M-E-N-T   V-O-U-C-H-E-R',
         subtitle: `CN: ${h.cnNo} (${formatDateDDMMYYYY(h.cnDate)}) | Truck: ${h.truckNo} | Branch: ${h.branchCode || activeBranchCode}`,
         fileName: `LorryHire_${h.cnNo.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`,
-        orientation: 'p',
+        orientation: voucherOrientation,
         summaryLines: [
           { label: 'Lorry Owner', value: h.ownerName || '-' },
           { label: 'Broker', value: h.brokerName || '-' },
@@ -1315,7 +1351,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           'INDEMNITY CLAUSE: 100% Leakage, Breakage, Wet Damage & Shortage Indemnity by Lorry Owner & Broker (Indian Contract Act Sec 124). Transporter liability NIL; full shortage, wet/leakage damage & delay claim recoverable from Lorry Hire balance & security.',
       },
       effectiveCompany,
-      'p'
+      voucherOrientation
     );
   };
 
@@ -3020,6 +3056,43 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   className="w-full px-2.5 py-1.5 rounded border border-red-300 bg-white font-mono-num font-bold text-red-700"
                 />
               </div>
+              <div className="col-span-2 sm:col-span-3 pt-1 border-t border-slate-200 flex flex-wrap items-end gap-2">
+                <div className="flex-1 min-w-[180px]">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-0.5">
+                    Driver / Trip Expense Head (+Add / Edit)
+                  </label>
+                  <EditableSearchSelect
+                    ariaLabel="Lorry Driver Expense Head"
+                    value={quickDriverExpHead}
+                    onChange={setQuickDriverExpHead}
+                    options={driverExpenseOptions}
+                    onAddOption={(val) => addDropdownItem(ownerUid, effectiveCompany, 'driverExpenses', val)}
+                    onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'driverExpenses', o, n)}
+                    onDeleteOption={(val) => deleteDropdownItem(ownerUid, effectiveCompany, 'driverExpenses', val)}
+                    placeholder="Select or +Add Driver Expense..."
+                  />
+                </div>
+                <div className="w-28">
+                  <label className="block text-[11px] font-bold text-slate-700 mb-0.5">Amt (₹)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={quickDriverExpAmt}
+                    onChange={(e) => setQuickDriverExpAmt(e.target.value)}
+                    placeholder="500"
+                    className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={applyQuickDriverExpense}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-[#0D47A1] hover:bg-blue-800 text-white font-bold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Apply
+                </button>
+              </div>
             </div>
 
             <div className="bg-white p-3 rounded-lg border border-blue-200 space-y-1 text-[11px] font-mono-num">
@@ -3083,6 +3156,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         </div>
 
         <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+          <OrientationToggle value={voucherOrientation} onChange={setVoucherOrientation} compact />
           <button
             type="button"
             onClick={() => {

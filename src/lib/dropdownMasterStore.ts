@@ -36,6 +36,84 @@ export const ALL_INDIA_NON_LIQUID_GOODS: string[] = [
   'Ceramic Tiles, Marbles & Sanitaryware',
   'Solid Industrial Chemicals (Bags/Drums)',
   'General Cargo / Sundry Goods',
+  // Expanded A-to-Z Solid Transportable Cargo (Zero Liquids)
+  'AAC Blocks & Concrete Pavers',
+  'Agricultural Implements & Tractor Parts',
+  'Aluminium Foils, Coils & Scrap',
+  'Animal Feed & Poultry Mash (Bags)',
+  'Asbestos & Fibre Cement Sheets',
+  'Bakery, Biscuits & Dry Confectionery Cartons',
+  'Bamboo, Cane & Coir Products',
+  'Bearings, Fasteners, Nuts & Bolts',
+  'Bicycles, E-Rickshaw Kits & Cycle Parts',
+  'Books, Stationery & Printed Cartons',
+  'Brass, Copper & Zinc Ingots/Rods',
+  'Building Scaffolding & Shuttering Plates',
+  'Carbon Black & Graphite Powder (Bags)',
+  'Cast Iron Foundry Castings & Manhole Covers',
+  'Caustic Soda Flakes & Soda Ash (Solid Bags)',
+  'Chalk, Gypsum & POP Bags',
+  'Cold-Rolled Angles, Channels & Beams',
+  'Computer Hardware, Servers & Telecom Racks',
+  'Cotton Yarn Cones & Raw Cotton Bales',
+  'Dal, Pulses & Dry Oilseeds (Bags)',
+  'Dolomite, Limestone & Silica Sand (Bags)',
+  'Dry Fruits, Cashew & Grocery Cartons',
+  'Earthmoving & JCB Spare Assemblies',
+  'Electric Motors, Generators & Switchgears',
+  'Empty Glass Bottles & Metal Tin Containers',
+  'Engineering Fabricated Trusses & Towers',
+  'Ferro Alloys, Manganese & Silicon Lumps',
+  'Fibre Glass Wool & Insulation Rolls',
+  'Footwear, Leather Goods & Rexine Rolls',
+  'Galvanized Wire Mesh, Fencing & Nails',
+  'Glass Sheets & Toughened Architectural Glass',
+  'Grain Husk, Rice Bran & Oilcake (Dry Bags)',
+  'Granite Slabs, Kota Stone & Quartz',
+  'HDPE / LDPE Woven Sacks & Tarpaulin Bales',
+  'Heavy Industrial Valves, Pumps & Boilers',
+  'Home Appliances (AC, Fridge, Washing Machine)',
+  'Industrial Salt & Mineral Powder (Bags)',
+  'Jute Sacks, Hessian Cloth & Twine Bales',
+  'Kitchen Utensils, Stainless Steel & Crockery',
+  'Laminates, Veneer, MDF & Particle Boards',
+  'LED Lights, Fans & Wiring Accessories',
+  'Maize, Corn, Sorghum & Millet Bags',
+  'Medical Diagnostic Equipment & Dry Consumables',
+  'Metal Scrap, Foundry Scrap & Briquettes',
+  'Moulded Plastic Crates, Tanks & Furniture',
+  'Non-Woven Fabric Rolls & Hygiene Cartons',
+  'Office Modular Furniture & Safes',
+  'Packing Wood, Pallets & Dunnage Boxes',
+  'Paddy, Cottonseed & Dry Agro Produce',
+  'Paint Powder Coating & Dry Pigments (Bags)',
+  'Paper Cartons, Kraft Paper & Duplex Board',
+  'Plywood Doors, Flush Doors & Teak Timber',
+  'Polymer Resins, Masterbatch & PP Granules',
+  'Refractory Bricks & Fireclay Mortar Bags',
+  'Rubber Sheets, Conveyor Belts & Hoses',
+  'Sand, Stone Chips & Aggregates (Solid Bulk)',
+  'Sanitary Fittings, CPVC Pipes & Water Meters',
+  'Soap Bars, Detergent Powder & Toiletries (Cartons)',
+  'Spices (Turmeric, Chilli, Coriander Dry Bags)',
+  'Stainless Steel Pipes, Plates & Wire Rods',
+  'Stationery Paper Reams & Newsprint Reels',
+  'Steel Almirahs, Racks & Shelving Systems',
+  'Stone Crushers & Quarry Machinery Parts',
+  'Surgical Instruments & Hospital Beds',
+  'Synthetic Fibres, Polyester Yarn & Fabrics',
+  'Tea Cartons, Coffee Beans & Dry Cocoa',
+  'Textile Machinery & Loom Spares',
+  'Tobacco Leaves (Cured Dry Bales)',
+  'Tools, Hand Tools & Workshop Equipment',
+  'Two-Wheelers & Packaged Automobile Assemblies',
+  'Tyre Retreading Tread Rubber & Tubes',
+  'UPVC Windows, Profiles & Aluminium Sections',
+  'Vermiculite, Perlite & Bentonite Bags',
+  'Welding Electrodes, Rods & Flux Bags',
+  'Wire Ropes, Slings & Chain Pulleys',
+  'Wooden Logs, Veneer Cores & Charcoal Bags',
+  'Zinc Oxide, Titanium Dioxide & Dry Minerals',
 ];
 
 export const ALL_INDIA_STATES_DISTRICTS: StateDistrictGroup[] = [
@@ -418,27 +496,55 @@ export const DEFAULT_PACKAGE_MODES: string[] = [
   'BALES',
   'BOXES',
   'BUNDLES',
+  'CANS / TINS (SEALED)',
+  'CARTONS',
   'COILS',
+  'CORRUGATED BOXES',
   'CRATES (WOODEN)',
-  'DRUMS',
+  'DRUMS (SOLID)',
+  'FIBER DRUMS',
   'FTL (FULL TRUCK LOAD)',
+  'GUNNY BAGS',
+  'HDPE BAGS',
   'INCH',
+  'JUTE BALES',
   'LOOSE',
   'METER',
+  'MTR',
   'MULTI',
   'NOS',
   'NUMBER',
+  'NUMBERS',
   'PACKAGES',
   'PALLETS',
   'PART LOAD',
+  'PCS',
   'PIECES',
+  'PKG',
+  'PP SACKS',
+  'REELS',
   'ROLLS',
+  'SACHETS / POUCHES',
   'SHEETS / PLATES',
+  'SHRINK WRAPPED',
+  'SKIDS',
+  'STEEL DRUMS (SOLID)',
   'TINS / CASES',
+  'TRAYS',
+  'WOODEN CRATES',
+  'WOODEN PALLETS',
 ];
 
 export const DEFAULT_RATE_MODES: string[] = [
+  'CBM',
+  'CFT',
+  'Container',
+  'FIXED',
   'Fixed Lorry Freight (Lump Sum)',
+  'KG',
+  'KM',
+  'MT',
+  'PKGS',
   'Per Bag / Sack',
   'Per Box / Carton',
   'Per Inch',
@@ -450,6 +556,48 @@ export const DEFAULT_RATE_MODES: string[] = [
   'Per Quintal',
   'Per Ton / MT',
   'Per Trip',
+  'Quintal',
+  'Trip',
+  'WEIGHT',
+];
+
+export const DEFAULT_DRIVER_EXPENSES: string[] = [
+  'Border / Checkpost Entry',
+  'Diesel / Fuel Advance',
+  'Driver Advance (Cash / UPI)',
+  'Driver Bhatta / Fooding',
+  'Extra Waiting / Halting Cash',
+  'GPS / Weighing Slip (Kanta)',
+  'Loading / Hamali Cash',
+  'Miscellaneous Trip Cash',
+  'Parking / Yard Entry Fee',
+  'Police / Naka / Route Escort',
+  'RTO / Permit / Challan',
+  'Toll / FASTag Recharge',
+  'Tyre Puncture / Mechanical Repair',
+  'Unloading / Union Tips',
+  'Urea / AdBlue Refill',
+];
+
+export const DEFAULT_INVOICE_EXPENSES: string[] = [
+  'Collection Charges (Coll.)',
+  'Detention Charges',
+  'Documentation / Bill Misc Fee',
+  'Extra Freight / Route Diversion',
+  'Fumigation / Phytosanitary Charges',
+  'Godown / Warehousing Charges',
+  'Green Tax / Border Entry Charges',
+  'Halting / Waiting Charges',
+  'Insurance / Carrier Risk Charges',
+  'Labour / Hamali Charges',
+  'Loading Charges',
+  'ODC / Pilot Escort Charges',
+  'Palletization / Shrink Wrap Charges',
+  'ST / Bilty Charges',
+  'Surcharge / Fuel Surcharge',
+  'Toll / Checkpost Reimbursement',
+  'Unloading Charges',
+  'Weighbridge / Kanta Charges',
 ];
 
 export const DEFAULT_CREDIT_DAY_PRESETS: number[] = [10, 15, 20, 30, 45, 60];
@@ -722,6 +870,8 @@ export type DropdownCategoryKey =
   | 'packageModes'
   | 'rateModes'
   | 'deliveryPlaces'
+  | 'driverExpenses'
+  | 'invoiceExpenses'
   | 'states'
   | 'bankNames'
   | 'paymentModes'
@@ -732,6 +882,8 @@ const CATEGORY_DEFAULTS: Record<DropdownCategoryKey, string[]> = {
   packageModes: DEFAULT_PACKAGE_MODES,
   rateModes: DEFAULT_RATE_MODES,
   deliveryPlaces: DEFAULT_DELIVERY_PLACES,
+  driverExpenses: DEFAULT_DRIVER_EXPENSES,
+  invoiceExpenses: DEFAULT_INVOICE_EXPENSES,
   states: ALL_INDIA_STATES_DISTRICTS.map((s) => s.label),
   bankNames: DEFAULT_BANK_NAMES,
   paymentModes: PAYMENT_MODE_OPTIONS,
@@ -744,11 +896,16 @@ export function getEffectiveDropdownList(
 ): string[] {
   const custom = company.dropdownMaster?.[category];
   if (Array.isArray(custom)) {
-    if (category === 'packageModes') {
-      return mergeDropdownOptions(custom, ['MULTI', 'NOS', 'METER', 'LOOSE', 'BAGS', 'NUMBER', 'PACKAGES', 'PIECES', 'BOXES', 'BUNDLES', 'DRUMS', 'ROLLS', 'PALLETS', 'INCH']);
-    }
-    if (category === 'paymentModes') {
-      return mergeDropdownOptions(PAYMENT_MODE_OPTIONS, custom);
+    if (
+      category === 'packageModes' ||
+      category === 'goodsTypes' ||
+      category === 'rateModes' ||
+      category === 'deliveryPlaces' ||
+      category === 'driverExpenses' ||
+      category === 'invoiceExpenses' ||
+      category === 'paymentModes'
+    ) {
+      return mergeDropdownOptions(CATEGORY_DEFAULTS[category], custom);
     }
     return sortAlphaList(custom);
   }

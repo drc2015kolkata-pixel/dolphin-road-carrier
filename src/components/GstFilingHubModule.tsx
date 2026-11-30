@@ -35,13 +35,20 @@ import {
   TransactionRecord,
 } from '../types/erp';
 import { formatDateDDMMYYYY, formatINR, todayISO } from '../lib/formatters';
-import { FoxproStatementSpec } from '../lib/pdfBuilders';
 import {
+  AccountantGstHsnRow,
+  AccountantGstRcmRow,
+  FoxproStatementSpec,
+} from '../lib/pdfBuilders';
+import {
+  downloadPdfDirect,
+  generateAccountantGstReportPDF,
   generateAppFormatBlueprintPDF,
   generateFoxproStatementPDF,
   GeneratedPdfResult,
   printPdfDirect,
 } from '../lib/pdfEngine';
+import { PrintOrientation } from '../lib/printOrientation';
 import { uploadBlueprintPdfToDrive, uploadNamedPdfToDrive } from '../lib/driveBackup';
 import { BACKUP_ISOLATED_DRIVE_EMAIL } from '../lib/firebase';
 import { validateSafeUploadFile } from '../lib/gstinValidator';
@@ -58,6 +65,7 @@ import {
   STATUTORY_DOC_PRESETS,
   StoredKycFile,
 } from '../lib/kycVaultStorage';
+import { OrientationToggle } from './OrientationToggle';
 import { SearchableSelect } from './SearchableSelect';
 
 interface GstFilingHubModuleProps {
@@ -132,6 +140,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
 }) => {
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [selectedBusiness, setSelectedBusiness] = useState<BusinessFilter>('ALL');
+  const [gstOrientation, setGstOrientation] = useState<PrintOrientation>('l');
   const [subTab, setSubTab] = useState<GstSubTab>('gstr1');
   const [exportStatus, setExportStatus] = useState('');
   const [exportError, setExportError] = useState('');
@@ -434,6 +443,123 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     selectedBusiness,
   ]);
 
+  const accountantGstSections = useMemo(() => {
+    const b2bBills = filteredBills.filter(
+      (b) =>
+        b.docKind === 'Tax Invoice' &&
+        Boolean(b.partyGstin) &&
+        !/^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry)
+    );
+    const b2bRows: string[][] = b2bBills.map((b) => [
+      b.partyGstin,
+      b.partyName,
+      b.docNo,
+      formatDateDDMMYYYY(b.docDate),
+      formatINR(b.grandTotal),
+      b.partyGstin ? `${b.partyGstin.slice(0, 2)}-State` : '19-WB',
+      b.reverseCharge ? 'Y' : 'N',
+      `${b.gstRate}%`,
+      formatINR(b.taxableValue),
+      formatINR(b.igstAmt),
+      formatINR(b.cgstAmt),
+      formatINR(b.sgstAmt),
+    ]);
+
+    const cdnrBills = filteredBills.filter((b) => b.docKind !== 'Tax Invoice');
+    const cdnrRows: string[][] = cdnrBills.map((b) => [
+      b.docKind === 'Credit Note' ? 'C (Credit)' : 'D (Debit)',
+      b.partyGstin || 'URP',
+      b.partyName,
+      b.docNo,
+      formatDateDDMMYYYY(b.docDate),
+      b.linkedDocNo || '-',
+      formatINR(b.taxableValue),
+      formatINR(b.igstAmt),
+      formatINR(b.cgstAmt),
+      formatINR(b.sgstAmt),
+      b.reverseCharge ? 'GTA RCM Adj' : 'Rate/Freight Adj',
+    ]);
+
+    const hsnMap = new Map<string, AccountantGstHsnRow>();
+    filteredBills.forEach((b) => {
+      const sign = b.docKind === 'Credit Note' ? -1 : 1;
+      const sac = (b.sac || company.hsn || '996511').trim();
+      const desc = sac.startsWith('9965')
+        ? 'Goods Transport Agency (GTA) Road Freight'
+        : sac.startsWith('9967')
+          ? 'Supporting Transport / Cargo Handling Services'
+          : 'Freight & Logistics Services';
+      const cur = hsnMap.get(sac) || {
+        hsn: sac,
+        description: desc,
+        uqc: 'OTH-OTHERS',
+        totalValue: 0,
+        taxableValue: 0,
+        igst: 0,
+        cgst: 0,
+        sgst: 0,
+        billCount: 0,
+      };
+      cur.totalValue = roundPaise(cur.totalValue + sign * b.grandTotal);
+      cur.taxableValue = roundPaise(cur.taxableValue + sign * b.taxableValue);
+      cur.igst = roundPaise(cur.igst + sign * b.igstAmt);
+      cur.cgst = roundPaise(cur.cgst + sign * b.cgstAmt);
+      cur.sgst = roundPaise(cur.sgst + sign * b.sgstAmt);
+      cur.billCount += 1;
+      hsnMap.set(sac, cur);
+    });
+    const hsnRows = Array.from(hsnMap.values()).sort((a, b) => a.hsn.localeCompare(b.hsn));
+
+    const rcmMap = new Map<string, AccountantGstRcmRow>();
+    filteredBills.forEach((b) => {
+      const sign = b.docKind === 'Credit Note' ? -1 : 1;
+      const isExport = /^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry || 'India');
+      const isRcm =
+        b.reverseCharge ||
+        (b.totalTax === 0 && !isExport && (b.gstPaidBy === 'Consignee' || b.gstPaidBy === 'Consignor'));
+      const liabilityType = isExport
+        ? 'Export / Zero-Rated (0%)'
+        : isRcm
+          ? 'GTA RCM 5% (u/s 9(3))'
+          : `Forward Charge FCM (${b.gstRate || 12}%)`;
+      const paidBy = b.gstPaidBy || (isRcm ? 'Consignee' : 'Transporter');
+      const key = `${liabilityType}::${paidBy}`;
+      const cur = rcmMap.get(key) || {
+        liabilityType,
+        gstPaidBy: paidBy,
+        docCount: 0,
+        taxableValue: 0,
+        igst: 0,
+        cgst: 0,
+        sgst: 0,
+        totalTax: 0,
+      };
+      cur.docCount += 1;
+      cur.taxableValue = roundPaise(cur.taxableValue + sign * b.taxableValue);
+      cur.igst = roundPaise(cur.igst + sign * b.igstAmt);
+      cur.cgst = roundPaise(cur.cgst + sign * b.cgstAmt);
+      cur.sgst = roundPaise(cur.sgst + sign * b.sgstAmt);
+      cur.totalTax = roundPaise(cur.totalTax + sign * b.totalTax);
+      rcmMap.set(key, cur);
+    });
+    const rcmRows = Array.from(rcmMap.values());
+
+    return {
+      b2bRows,
+      cdnrRows,
+      hsnRows,
+      rcmRows,
+      totals: {
+        bills: filteredBills.length,
+        taxable: summary.grossSalesExclTax,
+        igst: summary.fcmIgst,
+        cgst: summary.fcmCgst,
+        sgst: summary.fcmSgst,
+        grand: summary.grandTotal,
+      },
+    };
+  }, [filteredBills, company.hsn, summary]);
+
   const setMsg = (msg: string) => {
     setExportError('');
     setExportStatus(msg);
@@ -571,6 +697,62 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         Status: b.status,
       }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(gstr1Rows), 'GSTR1_Sales_Register');
+
+      const b2bSheetRows = accountantGstSections.b2bRows.map((r) => ({
+        GSTIN: r[0],
+        'Party Name': r[1],
+        'Invoice No': r[2],
+        Date: r[3],
+        'Invoice Value': r[4],
+        POS: r[5],
+        RCM: r[6],
+        Rate: r[7],
+        'Taxable Value': r[8],
+        IGST: r[9],
+        CGST: r[10],
+        SGST: r[11],
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(b2bSheetRows), 'GSTR1_B2B');
+
+      const cdnrSheetRows = accountantGstSections.cdnrRows.map((r) => ({
+        'Note Type': r[0],
+        'Party GSTIN': r[1],
+        'Party Name': r[2],
+        'Note No': r[3],
+        Date: r[4],
+        'Original Bill': r[5],
+        'Taxable Value': r[6],
+        IGST: r[7],
+        CGST: r[8],
+        SGST: r[9],
+        Reason: r[10],
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(cdnrSheetRows), 'CDNR_Credit_Debit_Notes');
+
+      const hsnSheetRows = accountantGstSections.hsnRows.map((h) => ({
+        'HSN / SAC': h.hsn,
+        Description: h.description,
+        UQC: h.uqc,
+        'Bill Count': h.billCount,
+        'Total Value (Rs)': h.totalValue,
+        'Taxable Value (Rs)': h.taxableValue,
+        'IGST (Rs)': h.igst,
+        'CGST (Rs)': h.cgst,
+        'SGST (Rs)': h.sgst,
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hsnSheetRows), 'HSN_9965_9967_Summary');
+
+      const rcmSheetRows = accountantGstSections.rcmRows.map((rcm) => ({
+        'Liability Type': rcm.liabilityType,
+        'GST Paid By': rcm.gstPaidBy,
+        'Doc Count': rcm.docCount,
+        'Taxable Value (Rs)': rcm.taxableValue,
+        'IGST (Rs)': rcm.igst,
+        'CGST (Rs)': rcm.cgst,
+        'SGST (Rs)': rcm.sgst,
+        'Total Tax (Rs)': rcm.totalTax,
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rcmSheetRows), 'GTA_RCM_Summary');
     }
 
     if (!auditorPackMode || packColumns.includeGstr3bSummary) {
@@ -664,7 +846,77 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
 
     XLSX.writeFile(wb, fileName);
     playVerifiedBeep();
-    setMsg(`Exported Excel workbook ${fileName} (${filteredBills.length} bills).`);
+    setMsg(`Exported Excel workbook ${fileName} (${filteredBills.length} bills + B2B, CDNR, HSN, RCM sheets).`);
+  };
+
+  const handleExportGstCsv = () => {
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const lines: string[] = [];
+    lines.push(['SECTION', 'GSTIN/HSN', 'PARTY/DESC', 'DOC_NO', 'DATE', 'TAXABLE', 'IGST', 'CGST', 'SGST', 'TOTAL', 'RCM_PAID_BY'].map(esc).join(','));
+    filteredBills.forEach((b) => {
+      lines.push(
+        [
+          b.docKind,
+          b.partyGstin || b.sac,
+          b.partyName,
+          b.docNo,
+          formatDateDDMMYYYY(b.docDate),
+          b.taxableValue,
+          b.igstAmt,
+          b.cgstAmt,
+          b.sgstAmt,
+          b.grandTotal,
+          b.reverseCharge ? `RCM (${b.gstPaidBy})` : `FCM (${b.gstPaidBy})`,
+        ]
+          .map(esc)
+          .join(',')
+      );
+    });
+    accountantGstSections.hsnRows.forEach((h) => {
+      lines.push(['HSN_SUMMARY', h.hsn, h.description, `${h.billCount} Bills`, '-', h.taxableValue, h.igst, h.cgst, h.sgst, h.totalValue, h.uqc].map(esc).join(','));
+    });
+    accountantGstSections.rcmRows.forEach((r) => {
+      lines.push(['GTA_RCM_SUMMARY', r.liabilityType, r.gstPaidBy, `${r.docCount} Docs`, '-', r.taxableValue, r.igst, r.cgst, r.sgst, r.totalTax, r.gstPaidBy].map(esc).join(','));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Accountant_GST_${selectedMonth}_${todayISO()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    playVerifiedBeep();
+    setMsg(`Exported Accountant GST CSV (${filteredBills.length} bills + HSN & GTA RCM Summary).`);
+  };
+
+  const handlePrintAccountantGstPdf = async (mode: 'preview' | 'download' | 'print' = 'preview') => {
+    try {
+      setBusyAction('accountant-gst-pdf');
+      const periodLabel = selectedMonth === 'ALL' ? `FY_${activeFy}` : selectedMonth;
+      const pdf = await generateAccountantGstReportPDF({
+        periodLabel,
+        activeFy,
+        b2bRows: accountantGstSections.b2bRows,
+        cdnrRows: accountantGstSections.cdnrRows,
+        hsnRows: accountantGstSections.hsnRows,
+        rcmRows: accountantGstSections.rcmRows,
+        totals: accountantGstSections.totals,
+        company,
+        fileName: `Accountant_Monthly_GST_${periodLabel}_${todayISO()}.pdf`,
+        orientation: gstOrientation,
+      });
+      playVerifiedBeep();
+      if (mode === 'download') downloadPdfDirect(pdf);
+      else if (mode === 'print') printPdfDirect(pdf);
+      else onPreviewPdf(pdf, 'Reports_Ledgers');
+      setMsg(`Generated Accountant Monthly GST Report PDF (${pdf.sizeKB} KB) with B2B, CDNR, HSN 9965/9967 & GTA RCM sections.`);
+    } catch (err) {
+      setErr(err instanceof Error ? err.message : 'Failed to build Accountant GST PDF');
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const buildGstReturnsPdf = async (): Promise<GeneratedPdfResult> => {
@@ -672,7 +924,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       title: 'D-R-C   G-S-T   R-E-T-U-R-N-S   (GSTR-1  /  GSTR-3B  /  ITC)',
       subtitle: `FY: ${activeFy} · Period: ${selectedMonth} · Scope: ${selectedBusiness === 'ALL' ? 'ALL 4 BUSINESSES (FTL+LOGISTICS+PTL+COURIER)' : selectedBusiness} · GSTIN: ${company.gstin}`,
       fileName: 'DRC_GST_RETURNS.pdf',
-      orientation: 'l',
+      orientation: gstOrientation,
       summaryLines: [
         { label: 'FCM Taxable', value: `Rs. ${formatINR(summary.fcmTaxable)}` },
         { label: 'FCM Output GST', value: `Rs. ${formatINR(summary.fcmTotalTax)}` },
@@ -717,7 +969,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       ],
       totalAmountForWords: summary.grandTotal,
     };
-    return generateFoxproStatementPDF(spec, company, 'l');
+    return generateFoxproStatementPDF(spec, company, gstOrientation);
   };
 
   const buildItReturnAuditPdf = async (): Promise<GeneratedPdfResult> => {
@@ -765,7 +1017,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       title: 'D-R-C   I-T   R-E-T-U-R-N   &   A-U-D-I-T   P-A-C-K',
       subtitle: `FY: ${activeFy} · Proprietor PAN: ${company.pan} · GSTIN: ${company.gstin} · Udyam: ${company.msme}`,
       fileName: 'DRC_IT_RETURN_AUDIT.pdf',
-      orientation: 'l',
+      orientation: gstOrientation,
       summaryLines: [
         { label: 'Gross Turnover (Excl GST)', value: `Rs. ${formatINR(summary.grossSalesExclTax)}` },
         { label: 'Total Operating Expenses', value: `Rs. ${formatINR(summary.totalExpenseForItr)}` },
@@ -793,7 +1045,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       ],
       totalAmountForWords: Math.max(0, summary.estimatedNetProfit),
     };
-    return generateFoxproStatementPDF(spec, company, 'l');
+    return generateFoxproStatementPDF(spec, company, gstOrientation);
   };
 
   const handlePrintGstHubPdf = async () => {
@@ -1176,6 +1428,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
             />
           </div>
 
+          <OrientationToggle value={gstOrientation} onChange={setGstOrientation} compact />
           <button
             type="button"
             onClick={handleExportGstrJson}
@@ -1186,11 +1439,28 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
           </button>
           <button
             type="button"
+            onClick={handleExportGstCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            GST CSV
+          </button>
+          <button
+            type="button"
             onClick={() => handleExportGstrExcel(false)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            GSTR Excel
+            GSTR Excel (5 Sheets)
+          </button>
+          <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => void handlePrintAccountantGstPdf('preview')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            Accountant GST PDF
           </button>
           <button
             type="button"
@@ -1463,6 +1733,67 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
                 </tr>
               </tbody>
             </table>
+          </div>
+
+          {/* Explicit HSN 9965 / 9967 Summary & GTA RCM Summary Tables for Accountant Verification */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto space-y-2">
+              <div className="text-xs font-extrabold text-slate-900">
+                HSN / SAC 9965 &amp; 9967 Summary ({accountantGstSections.hsnRows.length} Codes)
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-slate-100 text-slate-700">
+                  <tr>
+                    <th className="p-2 text-left">SAC</th>
+                    <th className="p-2 text-left">Description</th>
+                    <th className="p-2 text-right">Bills</th>
+                    <th className="p-2 text-right">Taxable (₹)</th>
+                    <th className="p-2 text-right">Total GST (₹)</th>
+                    <th className="p-2 text-right">Total Value (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono-num">
+                  {accountantGstSections.hsnRows.map((h) => (
+                    <tr key={h.hsn}>
+                      <td className="p-2 font-bold text-blue-800">{h.hsn}</td>
+                      <td className="p-2 font-sans text-slate-700">{h.description}</td>
+                      <td className="p-2 text-right">{h.billCount}</td>
+                      <td className="p-2 text-right">{formatINR(h.taxableValue)}</td>
+                      <td className="p-2 text-right">{formatINR(h.igst + h.cgst + h.sgst)}</td>
+                      <td className="p-2 text-right font-bold">{formatINR(h.totalValue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-white rounded-xl border border-slate-200 p-4 overflow-x-auto space-y-2">
+              <div className="text-xs font-extrabold text-slate-900">
+                GTA RCM vs Forward Charge Liability Summary
+              </div>
+              <table className="w-full text-xs">
+                <thead className="bg-slate-100 text-slate-700">
+                  <tr>
+                    <th className="p-2 text-left">Liability Type</th>
+                    <th className="p-2 text-left">GST Paid By</th>
+                    <th className="p-2 text-right">Docs</th>
+                    <th className="p-2 text-right">Taxable (₹)</th>
+                    <th className="p-2 text-right">GST (₹)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 font-mono-num">
+                  {accountantGstSections.rcmRows.map((r) => (
+                    <tr key={`${r.liabilityType}_${r.gstPaidBy}`}>
+                      <td className="p-2 font-sans font-bold text-slate-900">{r.liabilityType}</td>
+                      <td className="p-2 font-sans text-slate-700">{r.gstPaidBy}</td>
+                      <td className="p-2 text-right">{r.docCount}</td>
+                      <td className="p-2 text-right">{formatINR(r.taxableValue)}</td>
+                      <td className="p-2 text-right font-bold">{formatINR(r.totalTax)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
