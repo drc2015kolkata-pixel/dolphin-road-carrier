@@ -131,6 +131,7 @@ export interface Party {
   currentBalance: number;
   balanceType: 'Dr' | 'Cr';
   financialYear?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -168,6 +169,7 @@ export interface Vehicle {
   roadTaxExpiry?: string;
   pucExpiry?: string;
   financialYear?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -191,6 +193,7 @@ export interface Driver {
   bankAccountNo?: string;
   bankIfsc?: string;
   financialYear?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -436,6 +439,7 @@ export interface ConsignmentNote {
   invoiceId?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -525,6 +529,7 @@ export interface Invoice {
   branchOfficeId?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -584,6 +589,7 @@ export interface Quotation {
   grandTotal?: number;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -699,6 +705,7 @@ export interface LorryHire {
   remarks?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -725,6 +732,7 @@ export interface TransactionRecord {
   linkedInvoiceNos?: string[];
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;

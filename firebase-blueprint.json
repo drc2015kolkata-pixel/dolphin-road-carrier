@@ -74,6 +74,7 @@
         "openingBalance": { "type": "number" },
         "currentBalance": { "type": "number" },
         "balanceType": { "type": "string", "enum": ["Dr", "Cr"] },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -100,6 +101,7 @@
         "permitExpiry": { "type": "string", "maxLength": 20 },
         "roadTaxExpiry": { "type": "string", "maxLength": 20 },
         "pucExpiry": { "type": "string", "maxLength": 20 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -125,6 +127,7 @@
         "roleMode": { "type": "string", "enum": ["S", "M"] },
         "tdsRatePct": { "type": "number" },
         "additionalDrivers": { "type": "array", "maxLength": 20 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -262,6 +265,7 @@
         "invoiceId": { "type": "string", "maxLength": 128 },
         "branchCode": { "type": "string", "maxLength": 32 },
         "createdByStaff": { "type": "string", "maxLength": 64 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -335,6 +339,7 @@
         "branchOfficeId": { "type": "string", "maxLength": 80 },
         "branchCode": { "type": "string", "maxLength": 32 },
         "createdByStaff": { "type": "string", "maxLength": 64 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -388,6 +393,7 @@
         "grandTotal": { "type": "number" },
         "branchCode": { "type": "string", "maxLength": 32 },
         "createdByStaff": { "type": "string", "maxLength": 64 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -492,6 +498,7 @@
         "remarks": { "type": "string", "maxLength": 1000 },
         "branchCode": { "type": "string", "maxLength": 32 },
         "createdByStaff": { "type": "string", "maxLength": 64 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -522,6 +529,7 @@
         "linkedInvoiceNo": { "type": "string", "maxLength": 40 },
         "branchCode": { "type": "string", "maxLength": 32 },
         "createdByStaff": { "type": "string", "maxLength": 64 },
+        "extra_data": { "type": "object" },
         "ownerUid": { "type": "string", "minLength": 6, "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }

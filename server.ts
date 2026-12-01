@@ -1511,6 +1511,53 @@ function isMasterAdminAuthorized(req: Request, bodyAdminPassword?: unknown): boo
   return false;
 }
 
+app.post('/api/erp/wipe', async (req, res) => {
+  const { adminPassword } = (req.body || {}) as { adminPassword?: string };
+  if (!isMasterAdminAuthorized(req, adminPassword)) {
+    res.status(401).json({
+      erpAuth: true,
+      error: 'Invalid Master Admin password. Clean-slate reset denied.',
+    });
+    return;
+  }
+
+  const wipeCols: CollectionKey[] = [
+    'parties',
+    'vehicles',
+    'drivers',
+    'consignments',
+    'invoices',
+    'quotations',
+    'lorry_hires',
+    'staff_commissions',
+    'bank_receipts',
+    'transactions',
+    'declarations',
+    'trip_expenses',
+    'counters',
+    'activity_logs',
+    'logistics_parties',
+    'logistics_vehicles',
+    'logistics_drivers',
+    'logistics_dockets',
+    'logistics_manifests',
+    'logistics_invoices',
+    'logistics_ledgers',
+  ];
+
+  let clearedDocs = 0;
+  await runAtomicMutation(async () => {
+    for (const col of wipeCols) {
+      clearedDocs += erpDb[col].length;
+      erpDb[col] = [];
+    }
+    await queueDiskPersist();
+    broadcastEvent({ type: 'full', state: getPublicErpState() });
+  });
+
+  res.json({ ok: true, clearedDocs, wipedCollections: wipeCols.length });
+});
+
 function maskKeyHint(key: string): string {
   const clean = key.trim();
   if (!clean) return '';

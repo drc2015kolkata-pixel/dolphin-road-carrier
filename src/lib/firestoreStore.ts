@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -18,11 +19,13 @@ import {
   OperationType,
 } from './firebase';
 import {
+  deleteIdbObject,
   loadAllCollectionsFromIdb,
   saveAllCollectionsToIdb,
   saveCollectionToIdb,
 } from './indexedDbStore';
 import {
+  clearOfflineSyncQueue,
   enqueueOfflineOp,
   flushOfflineSyncQueue,
   markCloudSyncedNow,
@@ -30,6 +33,7 @@ import {
 import {
   appendImmutableJournalEntry,
   enqueueAppsScriptSync,
+  wipeIndestructibleJournalAndQueue,
 } from './indestructibleStorage';
 import { SheetAccessLevel, SheetPermissionKey, StaffAccount } from '../types/erp';
 
@@ -1439,4 +1443,163 @@ export async function restoreLogisticsBackupBundle(payload: Record<string, unkno
   }
   emitErpDataSavedEvent('restore', 'restore-logistics-bundle');
 }
+
+export function getCollectionSnapshot<T = Record<string, unknown>>(collectionName: string): T[] {
+  loadOfflineCache();
+  return [...((collectionState.get(collectionName) as T[] | undefined) || [])];
+}
+
+export const WIPEABLE_ERP_COLLECTIONS = [
+  'parties',
+  'vehicles',
+  'drivers',
+  'consignments',
+  'invoices',
+  'quotations',
+  'lorry_hires',
+  'staff_commissions',
+  'bank_receipts',
+  'transactions',
+  'declarations',
+  'trip_expenses',
+  'counters',
+  'activity_logs',
+  'logistics_parties',
+  'logistics_vehicles',
+  'logistics_drivers',
+  'logistics_dockets',
+  'logistics_manifests',
+  'logistics_invoices',
+  'logistics_ledgers',
+] as const;
+
+/**
+ * Password-protected Clean Slate Reset:
+ * Wipes all historical/dummy transactional & master tables across Express backend,
+ * IndexedDB, localStorage, sync queues, and Firestore mirror while preserving
+ * Master Admin credentials, Staff accounts, and Company configuration.
+ */
+export async function clearAllErpDataCleanSlate(params: {
+  session: CustomAuthSession | null;
+  adminPassword: string;
+}): Promise<{ wipedDocs: number; wipedCollections: number }> {
+  const { session, adminPassword } = params;
+  const pwd = String(adminPassword || '').trim();
+  if (!session || !session.isMasterAdmin) {
+    throw new Error('Only Master Admin can perform a Clean Slate data reset.');
+  }
+  if (!pwd) {
+    throw new Error('Please enter your Master Admin password to proceed.');
+  }
+
+  let serverVerified = false;
+  let totalCleared = 0;
+
+  // 1) Try backend /api/erp/wipe when Express server is running
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (session.adminToken) {
+      headers.Authorization = `Bearer ${session.adminToken}`;
+    }
+    const res = await fetch('/api/erp/wipe', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ adminPassword: pwd }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        erpAuth?: boolean;
+        clearedDocs?: number;
+        error?: string;
+      };
+      if (json.erpAuth === true || res.status === 401 || res.status === 403) {
+        throw new Error(json.error || 'Incorrect Master Admin password.');
+      }
+      if (res.ok && json.ok) {
+        serverVerified = true;
+        totalCleared += Number(json.clearedDocs || 0);
+      }
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      !/Failed to fetch|NetworkError|Load failed|fetch|JSON|Unexpected token|aborted/i.test(err.message)
+    ) {
+      throw err;
+    }
+  }
+
+  if (!serverVerified && !verifySessionPasswordInstant(session, null, pwd)) {
+    throw new Error('Incorrect Master Admin password.');
+  }
+
+  // 2) Clear all wipeable in-memory, localStorage cache, and IndexedDB collections
+  for (const col of WIPEABLE_ERP_COLLECTIONS) {
+    const existing = collectionState.get(col) || [];
+    if (!serverVerified) {
+      totalCleared += existing.length;
+    }
+    notifyCollection(col, []);
+  }
+
+  // 3) Clear Raw DBF archive & Indestructible journal/queues + Offline sync queue
+  await deleteIdbObject('drc_raw_dbf_archive_v1').catch(() => {});
+  await wipeIndestructibleJournalAndQueue().catch(() => {});
+  clearOfflineSyncQueue();
+
+  // 4) Clear counters, drafts, migration flags & DBF verification caches in localStorage
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k.startsWith('drc_local_counter_') ||
+        k === 'drc_bilty_unsaved_tabs_v1' ||
+        k === 'drc_last_dbf_verify_v1' ||
+        k.startsWith('drc_legacy_migration_') ||
+        k.startsWith('drc_part1_dbf_autosort_')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage quota / security restriction
+  }
+
+  // 5) Optional Firestore mirror cleanup if verified Google account is signed in
+  if (auth.currentUser?.emailVerified) {
+    const uid = auth.currentUser.uid;
+    const isMasterEmail = auth.currentUser.email === MASTER_ADMIN_EMAIL;
+    for (const col of WIPEABLE_ERP_COLLECTIONS) {
+      try {
+        const colRef = collection(db, col);
+        const q = isMasterEmail ? query(colRef) : query(colRef, where('ownerUid', '==', uid));
+        const snap = await getDocs(q);
+        if (!snap.empty) {
+          const docs = snap.docs;
+          for (let i = 0; i < docs.length; i += 300) {
+            const batch = writeBatch(db);
+            for (const d of docs.slice(i, i + 300)) {
+              batch.delete(d.ref);
+            }
+            await batch.commit();
+          }
+        }
+      } catch {
+        // Keep clean slate resilient even if offline or restricted on a collection
+      }
+    }
+  }
+
+  emitErpDataSavedEvent('wipe', 'clean-slate-reset');
+  return {
+    wipedDocs: totalCleared,
+    wipedCollections: WIPEABLE_ERP_COLLECTIONS.length,
+  };
+}
+
 

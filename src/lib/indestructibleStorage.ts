@@ -337,6 +337,69 @@ export async function repairAndInspectAppsScriptQueue(): Promise<{
   return { repairedCount, pendingCount };
 }
 
+export async function readIndestructibleJournalEntries(): Promise<IndestructibleJournalEntry[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await openJournalDb();
+    return await new Promise<IndestructibleJournalEntry[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_JOURNAL, 'readonly');
+      const req = tx.objectStore(STORE_JOURNAL).getAll();
+      req.onsuccess = () => resolve((req.result as IndestructibleJournalEntry[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function readAppsScriptQueueItems(): Promise<AppsScriptQueueItem[]> {
+  if (typeof indexedDB === 'undefined') return [];
+  try {
+    const db = await openJournalDb();
+    return await new Promise<AppsScriptQueueItem[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_APPS_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_APPS_QUEUE).getAll();
+      req.onsuccess = () => resolve((req.result as AppsScriptQueueItem[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function clearAppsScriptQueueItems(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openJournalDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_APPS_QUEUE, 'readwrite');
+      tx.objectStore(STORE_APPS_QUEUE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    dispatchSyncEvent();
+  } catch {
+    // Non-blocking
+  }
+}
+
+export async function wipeIndestructibleJournalAndQueue(): Promise<void> {
+  if (typeof indexedDB === 'undefined') return;
+  try {
+    const db = await openJournalDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction([STORE_JOURNAL, STORE_APPS_QUEUE], 'readwrite');
+      tx.objectStore(STORE_JOURNAL).clear();
+      tx.objectStore(STORE_APPS_QUEUE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    dispatchSyncEvent();
+  } catch {
+    // Non-blocking
+  }
+}
+
 export async function getIndestructibleSyncStats(): Promise<IndestructibleSyncStats> {
   const lastSyncedAtIso =
     typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_SYNC_STORAGE_KEY) : null;

@@ -47,6 +47,7 @@ import {
   Users,
   UserX,
   WifiOff,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -225,6 +226,7 @@ import {
   extractHighestBillAndCnFromRawDbf,
   loadRawDbfArchiveFromIdb,
 } from './lib/foxproDbfImport';
+import { runLegacyDataRepairAndMigration } from './lib/legacyDataMigration';
 
 import { A4PreviewModal } from './components/A4PreviewModal';
 const MasterModule = lazy(() =>
@@ -526,10 +528,13 @@ export default function App() {
   const [f2HighlightIdx, setF2HighlightIdx] = useState(0);
   const f2SearchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Offline Sync Queue Status
+  // Offline Sync Queue Status & Legacy Data Repair
   const [offlineSyncStatus, setOfflineSyncStatus] = useState<OfflineSyncSnapshot>(() =>
     getOfflineSyncStatus()
   );
+  const [repairingLegacyData, setRepairingLegacyData] = useState(false);
+  const [legacyRepairBanner, setLegacyRepairBanner] = useState<string | null>(null);
+  const legacyAutoMigrateRef = useRef(false);
 
   // Deep-link sub-tabs for Master Alerts, Billing & Reports
   const [masterInitialTab, setMasterInitialTab] = useState<MasterTabId>('parties');
@@ -1110,6 +1115,65 @@ export default function App() {
     invoices,
     lorryHires,
   ]);
+
+  const handleRepairAndSyncLegacyData = useCallback(async () => {
+    if (repairingLegacyData) return;
+    setRepairingLegacyData(true);
+    try {
+      const res = await runLegacyDataRepairAndMigration({
+        ownerUid: workspaceUid,
+        branchCode: activeOperationalBranch,
+        staffCode: activeStaffCode,
+        activeFy,
+      });
+      playVerifiedBeep();
+      setLegacyRepairBanner(res.summaryText);
+    } catch (err) {
+      playAlertBeep();
+      setLegacyRepairBanner(
+        `Legacy repair warning: ${err instanceof Error ? err.message : 'Unable to complete repair.'}`
+      );
+    } finally {
+      setRepairingLegacyData(false);
+    }
+  }, [repairingLegacyData, workspaceUid, activeOperationalBranch, activeStaffCode, activeFy]);
+
+  // Automatic one-time Data Migration & Field Mapper on load (rescues legacy keys & stuck offline sync queue)
+  useEffect(() => {
+    if (!erpSession || legacyAutoMigrateRef.current) return;
+    const flagKey = `drc_legacy_migration_v2_${workspaceUid}`;
+    try {
+      if (localStorage.getItem(flagKey)) return;
+    } catch {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      if (legacyAutoMigrateRef.current) return;
+      legacyAutoMigrateRef.current = true;
+      void runLegacyDataRepairAndMigration({
+        ownerUid: workspaceUid,
+        branchCode: activeOperationalBranch,
+        staffCode: activeStaffCode,
+        activeFy,
+      })
+        .then((res) => {
+          try {
+            localStorage.setItem(flagKey, String(Date.now()));
+          } catch {
+            // ignore storage quota
+          }
+          if (res.rescuedQueueCount > 0 || res.countersUpdated > 0 || res.balancesUpdated > 0) {
+            setLegacyRepairBanner(res.summaryText);
+          }
+        })
+        .catch(() => {
+          legacyAutoMigrateRef.current = false;
+        });
+    }, 1800);
+
+    return () => window.clearTimeout(timer);
+  }, [erpSession, workspaceUid, activeOperationalBranch, activeStaffCode, activeFy]);
 
   useEffect(() => {
     setBholeImgFailed(false);
@@ -4054,10 +4118,38 @@ export default function App() {
                 Synced
               </span>
             )}
+
+            <button
+              type="button"
+              disabled={repairingLegacyData}
+              onClick={() => void handleRepairAndSyncLegacyData()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0D47A1] hover:bg-[#0A3882] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+              title="Scan all legacy keys & pending sync queue, re-index FY counters, and recalculate party ledgers"
+            >
+              <Wrench className={`w-3 h-3 text-amber-300 ${repairingLegacyData ? 'animate-spin' : ''}`} />
+              <span>{repairingLegacyData ? 'Repairing...' : 'Repair & Sync Legacy Data Now'}</span>
+            </button>
           </div>
         </div>
         )}
       </header>
+      )}
+
+      {legacyRepairBanner && (
+        <div className="bg-gradient-to-r from-emerald-800 to-teal-700 text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold shadow no-print">
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
+            <span className="truncate">{legacyRepairBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLegacyRepairBanner(null)}
+            className="p-1 rounded hover:bg-white/15 cursor-pointer"
+            aria-label="Dismiss legacy data repair message"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
       )}
 
       {/* E-Way Bill 8h -> 1h Countdown Alarm Banner (Stops automatically when Unloading Date / POD Delivered is saved) */}

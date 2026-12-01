@@ -41,6 +41,25 @@ function readQueue(): OfflineQueuedOp[] {
   }
 }
 
+export function readOfflineSyncQueue(): OfflineQueuedOp[] {
+  return readQueue();
+}
+
+export function clearOfflineSyncQueue(): void {
+  writeQueue([]);
+  lastError = null;
+  writeLastSyncedAt(Date.now());
+  emitStatus();
+}
+
+export function removeOfflineOpsByIds(ids: string[]): void {
+  const removeSet = new Set(ids);
+  if (removeSet.size === 0) return;
+  const remaining = readQueue().filter((item) => !removeSet.has(item.id));
+  writeQueue(remaining);
+  emitStatus();
+}
+
 function writeQueue(queue: OfflineQueuedOp[]): void {
   try {
     if (queue.length === 0) {
@@ -191,8 +210,16 @@ export async function flushOfflineSyncQueue(): Promise<{
         });
       }
 
+      const contentType = res.headers.get('content-type') || '';
+      const isStaticHostNonApi =
+        (res.status === 404 || res.status === 405) && !contentType.includes('application/json');
       if (!res.ok && res.status >= 500) {
         throw new Error(`Server unavailable (${res.status})`);
+      }
+      if (isStaticHostNonApi) {
+        // Static deployment (no Express /api/erp server): record is already in IndexedDB & Firestore mirror
+        flushed += 1;
+        continue;
       }
       flushed += 1;
     } catch (err) {

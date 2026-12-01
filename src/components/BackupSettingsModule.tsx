@@ -127,6 +127,7 @@ import {
 import {
   bulkRemoveDocuments,
   bulkUpsertDocuments,
+  clearAllErpDataCleanSlate,
   CustomAuthSession,
   forceTwoWaySyncAndMerge,
   loadSavedErpSession,
@@ -137,6 +138,7 @@ import {
   updateMasterAdminCredentials,
   upsertDocument,
 } from '../lib/firestoreStore';
+import { runLegacyDataRepairAndMigration } from '../lib/legacyDataMigration';
 import {
   authorizeCurrentDeviceWithPinAndOtp,
   AuthorizedHardwareDevice,
@@ -459,6 +461,14 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const [aiFallbackBusy, setAiFallbackBusy] = useState(false);
   const [aiFallbackMsg, setAiFallbackMsg] = useState<string | null>(null);
   const [aiFallbackErr, setAiFallbackErr] = useState<string | null>(null);
+
+  // Phase 1 Clean Slate Reset & Legacy Data Repair State
+  const [repairingLegacy, setRepairingLegacy] = useState(false);
+  const [cleanSlatePwd, setCleanSlatePwd] = useState('');
+  const [cleanSlateConfirmText, setCleanSlateConfirmText] = useState('');
+  const [cleanSlateBusy, setCleanSlateBusy] = useState(false);
+  const [cleanSlateMsg, setCleanSlateMsg] = useState<string | null>(null);
+  const [cleanSlateErr, setCleanSlateErr] = useState<string | null>(null);
 
   const fyChoices = useMemo(() => {
     const set = new Set<string>([...PRECREATED_FYS, ...(compState.availableFys || []), activeFy]);
@@ -979,18 +989,36 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
           autoCollectResult.bankReceipts as unknown as Array<Record<string, unknown>>
         );
       }
-      if (autoCollectResult.destinations.length > 0) {
+      if (
+        autoCollectResult.destinations.length > 0 ||
+        autoCollectResult.materials.length > 0 ||
+        autoCollectResult.detectedFys.length > 0
+      ) {
         const mergedPlaces = Array.from(
           new Set([
             ...(compState.dropdownMaster?.deliveryPlaces || []),
             ...autoCollectResult.destinations,
           ])
         );
+        const mergedGoods = Array.from(
+          new Set([
+            ...(compState.dropdownMaster?.goodsTypes || []),
+            ...autoCollectResult.materials,
+          ])
+        );
+        const mergedFys = Array.from(
+          new Set([
+            ...(compState.availableFys || []),
+            ...autoCollectResult.detectedFys,
+          ].map((f) => normalizeFyLabel(f)))
+        ).sort();
         const nextComp: CompanySettings = {
           ...compState,
+          availableFys: mergedFys,
           dropdownMaster: {
             ...(compState.dropdownMaster || {}),
             deliveryPlaces: mergedPlaces,
+            goodsTypes: mergedGoods,
           },
         };
         setCompState(nextComp);
@@ -1001,14 +1029,75 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         driverCleanup.removedDriverIds.length > 0
           ? ` Cleaned ${driverCleanup.removedDriverIds.length} duplicate/misclassified driver(s).`
           : '';
+      const fyTagMsg =
+        autoCollectResult.detectedFys.length > 0
+          ? ` Financial Years tagged: ${autoCollectResult.detectedFys.join(', ')}.`
+          : '';
       setDriveStatus(
-        `One-Click Auto-Collect Complete: ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows — ${autoCollectResult.verificationSummary.missedRows} Missed (${totalImported} Firestore records synced).${drvCleanedMsg}`
+        `Total VFP Folder Import Complete: ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows — ${autoCollectResult.verificationSummary.missedRows} Missed (${totalImported} records synced, ${autoCollectResult.destinations.length} stations, ${autoCollectResult.materials.length} items).${fyTagMsg}${drvCleanedMsg}`
       );
       setAutoCollectResult(null);
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Auto-Collect import failed.');
+      setDriveError(err instanceof Error ? err.message : 'Total VFP Folder import failed.');
     } finally {
       setAutoCollectImporting(false);
+    }
+  };
+
+  const handleRunLegacyRepair = async () => {
+    setRepairingLegacy(true);
+    setDriveError(null);
+    setDriveStatus(null);
+    try {
+      const res = await runLegacyDataRepairAndMigration({
+        ownerUid,
+        branchCode: 'KOL-HQ',
+        staffCode: adminUserId || 'ADMIN',
+        activeFy,
+      });
+      playVerifiedBeep();
+      setDriveStatus(`✅ ${res.summaryText}`);
+    } catch (err) {
+      playAlertBeep();
+      setDriveError(err instanceof Error ? err.message : 'Legacy data repair failed.');
+    } finally {
+      setRepairingLegacy(false);
+    }
+  };
+
+  const handleExecuteCleanSlateReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCleanSlateErr(null);
+    setCleanSlateMsg(null);
+    if (!isMasterAdmin || activeStaffSession) {
+      setCleanSlateErr('Only Master Admin can perform a Clean Slate reset.');
+      return;
+    }
+    if (cleanSlateConfirmText.trim().toUpperCase() !== 'CLEAR ALL') {
+      playAlertBeep();
+      setCleanSlateErr('Please type CLEAR ALL in the confirmation box before wiping.');
+      return;
+    }
+    setCleanSlateBusy(true);
+    try {
+      const session = loadSavedErpSession();
+      const res = await clearAllErpDataCleanSlate({
+        session,
+        adminPassword: cleanSlatePwd,
+      });
+      playVerifiedBeep();
+      setCleanSlatePwd('');
+      setCleanSlateConfirmText('');
+      setDbfVerification(null);
+      setAutoCollectResult(null);
+      setCleanSlateMsg(
+        `Clean Slate Reset complete: cleared ${res.wipedDocs} record(s) across ${res.wipedCollections} ERP tables. Ready for clean VFP folder upload.`
+      );
+    } catch (err) {
+      playAlertBeep();
+      setCleanSlateErr(err instanceof Error ? err.message : 'Clean Slate reset failed.');
+    } finally {
+      setCleanSlateBusy(false);
     }
   };
 
@@ -2099,6 +2188,28 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
 
   return (
     <div className="space-y-4">
+      <input
+        ref={autoCollectFolderRef}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        className="hidden"
+        onChange={(e) => {
+          void handleAutoCollectSelected(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={autoCollectFilesRef}
+        type="file"
+        multiple
+        accept=".dbf,.xlsx,.xls,.csv"
+        className="hidden"
+        onChange={(e) => {
+          void handleAutoCollectSelected(e.target.files);
+          e.target.value = '';
+        }}
+      />
       {driveStatus && (
         <div className="px-4 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -2291,43 +2402,21 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
               </div>
             )}
           </div>
-          {/* One-Click Auto-Collect FoxPro (.DBF) & Bank PNB Excel Importer (Excluding Scrap) */}
+          {/* One-Click Total VFP Folder (.DBF) & Bank PNB Excel Importer (Phase 1) */}
           <div className="bg-white rounded-xl border border-blue-200 shadow-sm overflow-hidden">
             <div className="bg-gradient-to-r from-[#0F3D7A] to-[#1D4ED8] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <FolderArchive className="w-5 h-5 text-amber-300 shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold">
-                    One-Click Auto-Collect FoxPro (.DBF) &amp; Bank PNB Excel Importer
+                    One-Click Total VFP Folder (.DBF) &amp; Bank PNB Excel Importer
                   </h3>
                   <p className="text-[11px] text-blue-100">
-                    Maps HEAD, marparty, group, ledger (Sundry Debtors), brkrmast, desmast, courvhl, drvrmast, courtran, Tax Inv, challant &amp; PNB Bank Excel (UPI/UTR/Cheque + 194C TDS) — strictly excludes scrap*.dbf
+                    Reads nested folders (0001, 0002, 0003) by Financial Year — maps PARTY, OWNER, BROKER, VEHICLE/LORRY, DRIVER, STATION, ITEM, CN, Challan &amp; Tax Inv with extra_data preservation
                   </p>
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                <input
-                  ref={autoCollectFolderRef}
-                  type="file"
-                  multiple
-                  {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
-                  className="hidden"
-                  onChange={(e) => {
-                    void handleAutoCollectSelected(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
-                <input
-                  ref={autoCollectFilesRef}
-                  type="file"
-                  multiple
-                  accept=".dbf,.xlsx,.xls,.csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    void handleAutoCollectSelected(e.target.files);
-                    e.target.value = '';
-                  }}
-                />
                 <button
                   type="button"
                   disabled={autoCollecting || autoCollectImporting}
@@ -2335,7 +2424,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <FolderArchive className="w-4 h-4" />
-                  {autoCollecting ? 'Scanning...' : 'Auto-Collect Old Data (Select data Folder / Bank PNB Excel)'}
+                  {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder (0001, 0002, 0003)'}
                 </button>
                 <button
                   type="button"
@@ -2382,6 +2471,15 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={repairingLegacy}
+                  onClick={() => void handleRunLegacyRepair()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60 shadow-xs"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-amber-300" />
+                  {repairingLegacy ? 'Repairing Legacy Data...' : 'Repair & Sync Legacy Data Now'}
+                </button>
                 <button
                   type="button"
                   disabled={cleaningParties}
@@ -2447,7 +2545,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
               <div className="p-4 space-y-3 bg-blue-50/40 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-slate-900">
-                    Scan Preview ({autoCollectResult.processedFiles.length} data file(s) parsed for {activeFy})
+                    Scan Preview ({autoCollectResult.processedFiles.length} data file(s) parsed · Detected FYs:{' '}
+                    {autoCollectResult.detectedFys.join(', ') || activeFy})
                   </span>
                   {autoCollectResult.ignoredScrapFiles.length > 0 && (
                     <span className="px-2.5 py-1 rounded bg-red-100 text-red-800 font-bold text-[11px]">
@@ -2456,7 +2555,20 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+                {autoCollectResult.folderSummary.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {autoCollectResult.folderSummary.map((fs) => (
+                      <span
+                        key={`${fs.folder}_${fs.fy}`}
+                        className="px-2.5 py-1 rounded bg-blue-100 border border-blue-300 text-blue-950 font-mono-num text-[11px] font-bold"
+                      >
+                        Folder {fs.folder} → {fs.fy} ({fs.fileCount} files, {fs.activeRows} rows)
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 sm:grid-cols-6 lg:grid-cols-11 gap-2">
                   {[
                     {
                       label: 'Billing Parties',
@@ -2467,7 +2579,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       label: 'Lorry Owners',
                       val: autoCollectResult.parties.filter((p) => p.partyType === 'TruckOwner').length,
                     },
-                    { label: 'Destinations', val: autoCollectResult.destinations.length },
+                    { label: 'Stations', val: autoCollectResult.destinations.length },
+                    { label: 'Materials (ITEM)', val: autoCollectResult.materials.length },
                     { label: 'Vehicles', val: autoCollectResult.vehicles.length },
                     { label: 'Drivers', val: autoCollectResult.drivers.length },
                     { label: 'CN / Bilty', val: autoCollectResult.consignments.length },
@@ -3754,6 +3867,151 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     {aiFallbackErr}
                   </p>
                 )}
+              </div>
+            </div>
+          )}
+
+          {/* Phase 1 Quick Setup: Clean Slate Reset, Total VFP Folder Upload & Legacy Repair (Master Admin Only) */}
+          {isMasterAdmin && !activeStaffSession && (
+            <div className="bg-white rounded-xl border-2 border-red-200 shadow-sm overflow-hidden">
+              <div className="bg-gradient-to-r from-[#7F1D1D] via-[#991B1B] to-[#0F3D7A] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  <ShieldAlert className="w-4 h-4 text-amber-300" />
+                  <span>Phase 1 Quick Setup · Clean Slate Reset, Total VFP Folder Upload &amp; Legacy Data Repair</span>
+                </div>
+                <span className="text-[11px] text-amber-200 font-semibold">
+                  Password-Protected Master Admin Tools
+                </span>
+              </div>
+              <div className="p-4 space-y-4 text-xs">
+                {/* 1) One-Click Total VFP Folder Upload + Legacy Repair Shortcut */}
+                <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="font-extrabold text-blue-950">
+                      Total VFP Folder Upload (0001, 0002, 0003) &amp; Legacy Record Repair
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Imports PARTY, OWNER, BROKER, VEHICLE/LORRY, DRIVER, STATION, ITEM, CN, Challan &amp; Tax Inv by Financial Year and preserves extra FoxPro columns in <code className="font-mono-num">extra_data</code>.
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={autoCollecting || autoCollectImporting}
+                      onClick={() => autoCollectFolderRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <FolderArchive className="w-4 h-4" />
+                      {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={repairingLegacy}
+                      onClick={() => void handleRunLegacyRepair()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Wrench className="w-3.5 h-3.5 text-amber-300" />
+                      {repairingLegacy ? 'Repairing Legacy Data...' : 'Repair & Sync Legacy Data Now'}
+                    </button>
+                  </div>
+                </div>
+
+                {autoCollectResult && (
+                  <div className="p-3 rounded-lg bg-blue-50 border border-blue-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-blue-950">
+                        VFP Folder Preview ({autoCollectResult.processedFiles.length} file(s) · FYs: {autoCollectResult.detectedFys.join(', ')})
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={autoCollectImporting}
+                          onClick={handleConfirmAutoCollectImport}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold cursor-pointer disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          {autoCollectImporting ? 'Importing...' : 'Confirm & Import All Old Data'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={autoCollectImporting}
+                          onClick={() => setAutoCollectResult(null)}
+                          className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-700 font-mono-num">
+                      Parties: {autoCollectResult.parties.length} · Vehicles: {autoCollectResult.vehicles.length} · Drivers: {autoCollectResult.drivers.length} · Stations: {autoCollectResult.destinations.length} · Materials: {autoCollectResult.materials.length} · CN: {autoCollectResult.consignments.length} · Bills: {autoCollectResult.invoices.length}
+                    </div>
+                  </div>
+                )}
+
+                {/* 2) Password-Protected Clean Slate Reset */}
+                <form
+                  onSubmit={handleExecuteCleanSlateReset}
+                  className="p-3.5 rounded-lg bg-red-50/70 border border-red-200 space-y-3"
+                >
+                  <div>
+                    <div className="font-extrabold text-red-950 flex items-center gap-1.5">
+                      <Trash2 className="w-4 h-4 text-red-600" />
+                      <span>Clear All Old / Test Data (Clean Slate Reset)</span>
+                    </div>
+                    <p className="text-[11px] text-red-900 mt-0.5">
+                      Safely wipes all historical or dummy transactions and masters across FoxPro tables, IndexedDB, sync queues, and Firestore mirror before a fresh VFP folder upload. Admin credentials, Staff accounts, and Company settings are preserved.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div>
+                      <label className="block text-[11px] font-bold text-red-950 mb-1">
+                        Master Admin Password
+                      </label>
+                      <input
+                        type="password"
+                        required
+                        autoComplete="current-password"
+                        value={cleanSlatePwd}
+                        onChange={(e) => setCleanSlatePwd(e.target.value)}
+                        placeholder="Enter Master Admin password"
+                        className="w-full px-2.5 py-1.5 rounded border border-red-300 bg-white font-mono-num"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-red-950 mb-1">
+                        Type CLEAR ALL to confirm
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={cleanSlateConfirmText}
+                        onChange={(e) => setCleanSlateConfirmText(e.target.value)}
+                        placeholder="CLEAR ALL"
+                        className="w-full px-2.5 py-1.5 rounded border border-red-300 bg-white font-mono-num uppercase"
+                      />
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={cleanSlateBusy}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold cursor-pointer disabled:opacity-60 h-[34px]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{cleanSlateBusy ? 'Clearing All Data...' : 'Clear All Old/Test Data'}</span>
+                      </button>
+                    </div>
+                  </div>
+                  {cleanSlateMsg && (
+                    <p className="text-[11px] font-bold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1.5">
+                      {cleanSlateMsg}
+                    </p>
+                  )}
+                  {cleanSlateErr && (
+                    <p className="text-[11px] font-bold text-red-900 bg-red-100 border border-red-300 rounded px-2.5 py-1.5">
+                      {cleanSlateErr}
+                    </p>
+                  )}
+                </form>
               </div>
             </div>
           )}
