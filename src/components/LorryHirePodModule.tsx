@@ -120,7 +120,9 @@ import {
 import {
   dedupeAndSortConsignments,
   dedupeAndSortLorryHires,
+  normalizeDocNoKey,
 } from '../lib/dedupeAndSort';
+import { getChallanLinkedCnList } from '../lib/foxproRelationalEngine';
 import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
 import { OrientationToggle } from './OrientationToggle';
 import { PrintOrientation } from '../lib/printOrientation';
@@ -142,6 +144,10 @@ interface LorryHirePodModuleProps {
   staffCommissions?: StaffCommissionEntry[];
   company?: CompanySettings;
   driveAccessToken: string | null;
+  pendingCnForChallan?: ConsignmentNote | null;
+  onClearPendingCnForChallan?: () => void;
+  pendingPodHireId?: string | null;
+  onClearPendingPodHireId?: () => void;
   onConnectDrive: () => Promise<void>;
   onPreviewPdf?: (pdf: GeneratedPdfResult, folder: DriveFolderName) => void;
   onShowConfirm: (opts: {
@@ -171,11 +177,13 @@ export function computeLorryNetPayable(params: {
   hireAmount: number;
   advancePaid: number;
   extraAdvanceAmt?: number;
+  commissionAmount?: number;
   loadingCharge: number;
   unloadingCharge: number;
   parkingCharge: number;
   kataCharge: number;
   detentionCharge?: number;
+  haltingCharge?: number;
   shortageCharge: number;
   damageCharge: number;
   tdsAmount?: number;
@@ -185,11 +193,17 @@ export function computeLorryNetPayable(params: {
   balancePayable: number;
 } {
   const grossWithDetention =
-    Math.round((Number(params.hireAmount || 0) + Number(params.detentionCharge || 0)) * 100) / 100;
+    Math.round(
+      (Number(params.hireAmount || 0) +
+        Number(params.detentionCharge || 0) +
+        Number(params.haltingCharge || 0)) *
+        100
+    ) / 100;
   const totalDeductions =
     Math.round(
       (Number(params.advancePaid || 0) +
         Number(params.extraAdvanceAmt || 0) +
+        Number(params.commissionAmount || 0) +
         Number(params.loadingCharge || 0) +
         Number(params.unloadingCharge || 0) +
         Number(params.parkingCharge || 0) +
@@ -223,6 +237,10 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   staffCommissions = [],
   company,
   driveAccessToken,
+  pendingCnForChallan,
+  onClearPendingCnForChallan,
+  pendingPodHireId,
+  onClearPendingPodHireId,
   onConnectDrive,
   onPreviewPdf,
   onShowConfirm,
@@ -308,6 +326,8 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [editingHireId, setEditingHireId] = useState<string | null>(null);
   const [division, setDivision] = useState<'FTL' | 'LOGISTICS'>('FTL');
   const [cnNo, setCnNo] = useState('');
+  const [linkedCnNos, setLinkedCnNos] = useState<string[]>([]);
+  const [addLinkedCnQuery, setAddLinkedCnQuery] = useState('');
   const [cnDate, setCnDate] = useState(todayISO());
   const [truckNo, setTruckNo] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState('');
@@ -382,9 +402,10 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [hasMultiAdvance, setHasMultiAdvance] = useState(false);
   const [advances, setAdvances] = useState<LorryAdvanceRow[]>([DEFAULT_ADVANCE_ROW()]);
   const [extraAdvanceAmt, setExtraAdvanceAmt] = useState('0');
+  const [commissionAmount, setCommissionAmount] = useState('0');
   const [balancePaidAmt, setBalancePaidAmt] = useState('0');
 
-  // Step-by-step Deductions, Detention (2-day free), TDS 194C & Receipt Challan
+  // Step-by-step Deductions, Detention (2-day free), Halting, TDS 194C & Receipt Challan
   const [loadingCharge, setLoadingCharge] = useState('0');
   const [unloadingCharge, setUnloadingCharge] = useState('0');
   const [parkingCharge, setParkingCharge] = useState('0');
@@ -392,6 +413,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [detentionDays, setDetentionDays] = useState('0');
   const [detentionRatePerDay, setDetentionRatePerDay] = useState('1500');
   const [detentionCharge, setDetentionCharge] = useState('0');
+  const [haltingCharge, setHaltingCharge] = useState('0');
   const [shortageCharge, setShortageCharge] = useState('0');
   const [damageCharge, setDamageCharge] = useState('0');
   const [tdsRatePct, setTdsRatePct] = useState('0');
@@ -403,6 +425,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [saving, setSaving] = useState(false);
 
   const [search, setSearch] = useState('');
+  const [registerFilter, setRegisterFilter] = useState<'all' | 'pending_pod' | 'pod_due' | 'settled'>('all');
   const debouncedSearch = useDebouncedValue(search, 200);
 
   // Active POD modal state (includes Pkgs, Truck No Override, USB Scanner Auto-Watch & Shortage Reconciliation)
@@ -474,11 +497,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const primaryHireNum = Number(hireAmount) || 0;
   const hireNum = Math.round((primaryHireNum + multiVehicleExtraHire) * 100) / 100;
   const extraAdvNum = Number(extraAdvanceAmt) || 0;
+  const commNum = Number(commissionAmount) || 0;
   const loadNum = Number(loadingCharge) || 0;
   const unloadNum = Number(unloadingCharge) || 0;
   const parkNum = Number(parkingCharge) || 0;
   const kataNum = Number(kataCharge) || 0;
   const detChgNum = Number(detentionCharge) || 0;
+  const haltChgNum = Number(haltingCharge) || 0;
   const shortChgNum = Number(shortageCharge) || 0;
   const dmgChgNum = Number(damageCharge) || 0;
   const tdsAmtNum = Number(tdsAmount) || 0;
@@ -487,11 +512,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     hireAmount: hireNum,
     advancePaid: totalAdvances,
     extraAdvanceAmt: extraAdvNum,
+    commissionAmount: commNum,
     loadingCharge: loadNum,
     unloadingCharge: unloadNum,
     parkingCharge: parkNum,
     kataCharge: kataNum,
     detentionCharge: detChgNum,
+    haltingCharge: haltChgNum,
     shortageCharge: shortChgNum,
     damageCharge: dmgChgNum,
     tdsAmount: tdsAmtNum,
@@ -502,7 +529,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     const startAfterTripDed =
       Math.round(
         (grossWithDetention -
-          (extraAdvNum + loadNum + unloadNum + parkNum + kataNum + shortChgNum + dmgChgNum + tdsAmtNum)) *
+          (extraAdvNum + commNum + loadNum + unloadNum + parkNum + kataNum + shortChgNum + dmgChgNum + tdsAmtNum)) *
           100
       ) / 100;
     let cursor = startAfterTripDed;
@@ -513,6 +540,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   }, [
     grossWithDetention,
     extraAdvNum,
+    commNum,
     loadNum,
     unloadNum,
     parkNum,
@@ -525,10 +553,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
 
   const indexedHires = useMemo(() => {
     const sorted = dedupeAndSortLorryHires(lorryHires, 'asc');
-    return sorted.map((h) => ({
-      item: h,
-      haystack: `${h.cnNo || ''} ${h.truckNo || ''} ${h.ownerName || ''} ${h.brokerName || ''} ${h.toCity || ''} ${h.branchCode || ''}`.toLowerCase(),
-    }));
+    return sorted.map((h) => {
+      const linked = getChallanLinkedCnList(h).join(' ');
+      return {
+        item: h,
+        haystack: `${linked} ${h.receiptChallanNo || ''} ${h.truckNo || ''} ${h.ownerName || ''} ${h.brokerName || ''} ${h.toCity || ''} ${h.branchCode || ''}`.toLowerCase(),
+      };
+    });
   }, [lorryHires]);
 
   const sortedUniqueConsignments = useMemo(
@@ -536,11 +567,32 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     [consignments]
   );
 
+  const registerCounts = useMemo(() => {
+    let pendingPod = 0;
+    let podDue = 0;
+    let settled = 0;
+    for (const { item: h } of indexedHires) {
+      const podDone = Boolean(h.podReceived && h.podReceiveDate);
+      if (!podDone) pendingPod += 1;
+      else if (h.balancePaid || Number(h.balancePayable || 0) <= 0) settled += 1;
+      else podDue += 1;
+    }
+    return { all: indexedHires.length, pendingPod, podDue, settled };
+  }, [indexedHires]);
+
   const filteredHires = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return indexedHires.map((x) => x.item);
-    return indexedHires.filter((x) => x.haystack.includes(q)).map((x) => x.item);
-  }, [indexedHires, debouncedSearch]);
+    return indexedHires
+      .filter(({ item: h, haystack }) => {
+        if (q && !haystack.includes(q)) return false;
+        const podDone = Boolean(h.podReceived && h.podReceiveDate);
+        if (registerFilter === 'pending_pod') return !podDone;
+        if (registerFilter === 'pod_due') return podDone && !h.balancePaid && Number(h.balancePayable || 0) > 0;
+        if (registerFilter === 'settled') return podDone && (Boolean(h.balancePaid) || Number(h.balancePayable || 0) <= 0);
+        return true;
+      })
+      .map((x) => x.item);
+  }, [indexedHires, debouncedSearch, registerFilter]);
 
   const applyHireSmartAutoFill = (tNo: string, oName: string, destCity: string) => {
     const cleanTruck = tNo.trim().toUpperCase();
@@ -628,10 +680,28 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     }
   };
 
+  const handleAddLinkedCn = (extraCnNo: string) => {
+    const clean = extraCnNo.trim();
+    if (!clean) return;
+    if (!cnNo.trim()) {
+      handleSelectCn(clean);
+      setAddLinkedCnQuery('');
+      return;
+    }
+    const cleanKey = normalizeDocNoKey(clean);
+    const already = [cnNo, ...linkedCnNos].some((c) => normalizeDocNoKey(c) === cleanKey);
+    if (!already && linkedCnNos.length < 49) {
+      setLinkedCnNos((prev) => [...prev, clean]);
+    }
+    setAddLinkedCnQuery('');
+  };
+
   const resetForm = () => {
     setEditingHireId(null);
     setDivision('FTL');
     setCnNo('');
+    setLinkedCnNos([]);
+    setAddLinkedCnQuery('');
     setCnDate(todayISO());
     setTruckNo('');
     setSelectedVehicleId('');
@@ -690,6 +760,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setHasMultiAdvance(false);
     setAdvances([DEFAULT_ADVANCE_ROW()]);
     setExtraAdvanceAmt('0');
+    setCommissionAmount('0');
     setBalancePaidAmt('0');
     setLoadingCharge('0');
     setUnloadingCharge('0');
@@ -698,6 +769,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setDetentionDays('0');
     setDetentionRatePerDay('1500');
     setDetentionCharge('0');
+    setHaltingCharge('0');
     setShortageCharge('0');
     setDamageCharge('0');
     setTdsRatePct('0');
@@ -711,6 +783,14 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setEditingHireId(h.id);
     setDivision(h.division === 'LOGISTICS' ? 'LOGISTICS' : 'FTL');
     setCnNo(h.cnNo || '');
+    const primaryKey = normalizeDocNoKey(h.cnNo);
+    setLinkedCnNos(
+      (h.linkedCnNos || []).filter((c) => {
+        const k = normalizeDocNoKey(c);
+        return Boolean(k && k !== primaryKey);
+      })
+    );
+    setAddLinkedCnQuery('');
     setCnDate(h.cnDate || todayISO());
     setTruckNo(h.truckNo || '');
     const savedMultiVehRows =
@@ -787,6 +867,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setHasMultiAdvance(Boolean(h.hasMultiAdvance || savedAdv.length > 1));
     setAdvances(savedAdv);
     setExtraAdvanceAmt(String(h.extraAdvanceAmt ?? 0));
+    setCommissionAmount(String(h.commissionAmount ?? 0));
     setBalancePaidAmt(String(h.balancePaidAmt ?? 0));
     setLoadingCharge(String(h.loadingCharge ?? 0));
     setUnloadingCharge(String(h.unloadingCharge ?? 0));
@@ -794,6 +875,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setKataCharge(String(h.kataCharge ?? 0));
     setDetentionDays(String(h.detentionDays ?? 0));
     setDetentionCharge(String(h.detentionCharge ?? 0));
+    setHaltingCharge(String(h.haltingCharge ?? 0));
     setShortageCharge(String(h.shortageCharge ?? 0));
     setDamageCharge(String(h.damageCharge ?? 0));
     setTdsRatePct(String(h.tdsRatePct ?? 0));
@@ -802,6 +884,38 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     setReceiptChallanDate(h.receiptChallanDate || '');
     setRemarks(h.remarks || '');
   };
+
+  useEffect(() => {
+    if (!pendingCnForChallan) return;
+    handleSelectCn(pendingCnForChallan.cnNo);
+    onClearPendingCnForChallan?.();
+  }, [pendingCnForChallan]);
+
+  useEffect(() => {
+    if (!pendingPodHireId) return;
+    const hit = lorryHires.find((h) => h.id === pendingPodHireId);
+    if (hit) {
+      setActivePodTarget(hit);
+      setPodTruckNo(hit.truckNo || '');
+      setPodDate(hit.podReceiveDate || todayISO());
+      setPodBookedPkgs(hit.bookedPkgs != null ? String(hit.bookedPkgs) : '');
+      setPodDeliveredPkgs(
+        hit.deliveredPkgs != null
+          ? String(hit.deliveredPkgs)
+          : hit.bookedPkgs != null
+            ? String(hit.bookedPkgs)
+            : ''
+      );
+      setPodShortageCharge(String(hit.shortageCharge ?? 0));
+      setPodDamageCharge(String(hit.damageCharge ?? 0));
+      setPodRemarks(hit.podRemarks || '');
+      setPodShortageAlert(false);
+      setPodImageUrl(hit.podImageDataUrl || '');
+      setPodFileName(hit.podFileName || '');
+      setPodScanStatus(null);
+      onClearPendingPodHireId?.();
+    }
+  }, [pendingPodHireId, lorryHires]);
 
   const handleDetentionDaysChange = (daysVal: string, rateVal = detentionRatePerDay) => {
     setDetentionDays(daysVal);
@@ -849,11 +963,17 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
 
       const existing = editingHireId ? lorryHires.find((x) => x.id === editingHireId) : undefined;
 
+      const normalizedAllLinkedCns = getChallanLinkedCnList({
+        cnNo: cnNo.trim().slice(0, 40),
+        linkedCnNos: linkedCnNos.map((c) => c.trim().slice(0, 40)),
+      }).slice(0, 50);
+
       await upsertDocument(
         'lorry_hires',
         id,
         {
           cnNo: cnNo.trim().slice(0, 40),
+          linkedCnNos: normalizedAllLinkedCns,
           cnDate,
           financialYear: normalizeFyLabel(activeFy),
           division,
@@ -917,6 +1037,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           hireAmount: hireNum,
           advancePaid: totalAdvances,
           extraAdvanceAmt: extraAdvNum,
+          commissionAmount: commNum,
           balancePaidAmt: Number(balancePaidAmt) || 0,
           loadingCharge: loadNum,
           unloadingCharge: unloadNum,
@@ -924,6 +1045,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           kataCharge: kataNum,
           detentionDays: Number(detentionDays) || 0,
           detentionCharge: detChgNum,
+          haltingCharge: haltChgNum,
           shortageCharge: shortChgNum,
           damageCharge: dmgChgNum,
           tdsRatePct: Number(tdsRatePct) || 0,
@@ -1067,11 +1189,13 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         hireAmount: Number(activePodTarget.hireAmount || 0),
         advancePaid: Number(activePodTarget.advancePaid || 0),
         extraAdvanceAmt: Number(activePodTarget.extraAdvanceAmt || 0),
+        commissionAmount: Number(activePodTarget.commissionAmount || 0),
         loadingCharge: Number(activePodTarget.loadingCharge || 0),
         unloadingCharge: Number(activePodTarget.unloadingCharge || 0),
         parkingCharge: Number(activePodTarget.parkingCharge || 0),
         kataCharge: Number(activePodTarget.kataCharge || 0),
         detentionCharge: Number(activePodTarget.detentionCharge || 0),
+        haltingCharge: Number(activePodTarget.haltingCharge || 0),
         shortageCharge: sChg,
         damageCharge: dChg,
         tdsAmount: Number(activePodTarget.tdsAmount || 0),
@@ -1230,6 +1354,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     return {
       id: editingHireId || 'preview_hire',
       cnNo: cnNo.trim() || 'PREVIEW',
+      linkedCnNos: getChallanLinkedCnList({ cnNo: cnNo.trim(), linkedCnNos }),
       cnDate: cnDate || todayISO(),
       financialYear: normalizeFyLabel(activeFy),
       division,
@@ -1253,6 +1378,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       hireAmount: hireNum,
       advancePaid: totalAdvances,
       extraAdvanceAmt: extraAdvNum,
+      commissionAmount: commNum,
       balancePaidAmt: Number(balancePaidAmt) || 0,
       loadingCharge: loadNum,
       unloadingCharge: unloadNum,
@@ -1260,6 +1386,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       kataCharge: kataNum,
       detentionDays: Number(detentionDays) || 0,
       detentionCharge: detChgNum,
+      haltingCharge: haltChgNum,
       shortageCharge: shortChgNum,
       damageCharge: dmgChgNum,
       tdsRatePct: Number(tdsRatePct) || 0,
@@ -1285,17 +1412,34 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
 
   const buildHireVoucherPdf = async (h: LorryHire): Promise<GeneratedPdfResult> => {
     const advRows = Array.isArray(h.advances) ? h.advances : [];
+    const allLinkedCns = getChallanLinkedCnList(h);
     const totalDed =
       Number(h.advancePaid || 0) +
+      Number(h.extraAdvanceAmt || 0) +
+      Number(h.commissionAmount || 0) +
       Number(h.loadingCharge || 0) +
       Number(h.unloadingCharge || 0) +
       Number(h.parkingCharge || 0) +
       Number(h.kataCharge || 0) +
       Number(h.shortageCharge || 0) +
-      Number(h.damageCharge || 0);
+      Number(h.damageCharge || 0) +
+      Number(h.tdsAmount || 0);
 
     const voucherRows: Array<{ line1: string[]; line2?: string[] }> = [
-      { line1: ['1', 'Gross Lorry Hire Agreed', `${h.fromCity || '-'} -> ${h.toCity || '-'}`, formatINR(h.hireAmount)] },
+      {
+        line1: [
+          '1',
+          'Gross Lorry Hire Agreed',
+          `${h.fromCity || '-'} -> ${h.toCity || '-'}${allLinkedCns.length > 1 ? ` (Linked CNs: ${allLinkedCns.join(', ')})` : ''}`,
+          formatINR(h.hireAmount),
+        ],
+      },
+      ...(Number(h.detentionCharge || 0) > 0
+        ? [{ line1: ['+', '(+) Detention Charge', `Days: ${h.detentionDays || 0}`, `+${formatINR(h.detentionCharge || 0)}`] }]
+        : []),
+      ...(Number(h.haltingCharge || 0) > 0
+        ? [{ line1: ['+', '(+) Halting Charge', 'Route / Waiting Halting', `+${formatINR(h.haltingCharge || 0)}`] }]
+        : []),
       ...advRows.map((a, idx) => ({
         line1: [
           `${idx + 2}`,
@@ -1306,6 +1450,9 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       })),
       ...(advRows.length === 0 && (h.advancePaid || 0) > 0
         ? [{ line1: ['2', '(-) Advance Paid', '-', `-${formatINR(h.advancePaid)}`] }]
+        : []),
+      ...(Number(h.commissionAmount || 0) > 0
+        ? [{ line1: ['-', '(-) Commission / Broker Fee', h.brokerName || 'Commission Deduction', `-${formatINR(h.commissionAmount || 0)}`] }]
         : []),
       { line1: ['-', '(-) Loading Charge', 'Trip Deduction', `-${formatINR(h.loadingCharge || 0)}`] },
       { line1: ['-', '(-) Unloading Charge', 'Trip Deduction', `-${formatINR(h.unloadingCharge || 0)}`] },
@@ -1320,20 +1467,23 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         ],
       },
       { line1: ['-', '(-) Damage Charge', 'POD Damage Claim', `-${formatINR(h.damageCharge || 0)}`] },
+      ...(Number(h.tdsAmount || 0) > 0
+        ? [{ line1: ['-', `(-) TDS 194C (${h.tdsRatePct || 0}%)`, 'Tax Deducted at Source', `-${formatINR(h.tdsAmount || 0)}`] }]
+        : []),
     ];
 
     const totalAdv = Number(h.advancePaid || 0) + Number(h.extraAdvanceAmt || 0);
     return generateFoxproStatementPDF(
       {
         title: 'L-O-R-R-Y   H-I-R-E   S-E-T-T-L-E-M-E-N-T   V-O-U-C-H-E-R',
-        subtitle: `CN: ${h.cnNo} (${formatDateDDMMYYYY(h.cnDate)}) | Truck: ${h.truckNo} | Branch: ${h.branchCode || activeBranchCode}`,
+        subtitle: `CN: ${allLinkedCns.join(', ') || h.cnNo} (${formatDateDDMMYYYY(h.cnDate)}) | Truck: ${h.truckNo} | Branch: ${h.branchCode || activeBranchCode}`,
         fileName: `LorryHire_${h.cnNo.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`,
         orientation: voucherOrientation,
         summaryLines: [
           { label: 'Lorry Owner', value: h.ownerName || '-' },
           { label: 'Broker', value: h.brokerName || '-' },
           { label: 'Route', value: `${h.fromCity || '-'} -> ${h.toCity || '-'}` },
-          { label: 'Gross Hire (+Detn)', value: `Rs. ${formatINR(Number(h.hireAmount || 0) + Number(h.detentionCharge || 0))}` },
+          { label: 'Gross Hire (+Detn/Halt)', value: `Rs. ${formatINR(Number(h.hireAmount || 0) + Number(h.detentionCharge || 0) + Number(h.haltingCharge || 0))}` },
           { label: 'Advances Paid', value: `Rs. ${formatINR(totalAdv)} (${amountToIndianWords(totalAdv)})` },
           { label: 'Booked / Short Pkgs', value: `${h.bookedPkgs ?? 0} / ${h.shortageDamagePkgs ?? 0} Short` },
         ],
@@ -1404,23 +1554,41 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     () => [
       {
         key: 'cnNo',
-        header: 'C/N No',
+        header: 'C/N No (Linked Bilties)',
         cellClassName: 'font-mono-num font-bold text-blue-800 whitespace-nowrap',
-        render: (h) => (
-          <div>
-            <span>{h.cnNo}</span>
-            {h.division === 'LOGISTICS' && (
-              <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px]">
-                LOGISTICS
-              </span>
-            )}
-            {h.branchCode && (
-              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
-                {h.branchCode}
-              </span>
-            )}
-          </div>
-        ),
+        render: (h) => {
+          const linked = getChallanLinkedCnList(h);
+          const extraLinked = linked.slice(1);
+          return (
+            <div className="space-y-0.5">
+              <div>
+                <span>{h.cnNo}</span>
+                {h.division === 'LOGISTICS' && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px]">
+                    LOGISTICS
+                  </span>
+                )}
+                {h.branchCode && (
+                  <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px]">
+                    {h.branchCode}
+                  </span>
+                )}
+              </div>
+              {extraLinked.length > 0 && (
+                <div className="flex flex-wrap gap-1">
+                  {extraLinked.map((extraCn) => (
+                    <span
+                      key={extraCn}
+                      className="px-1.5 py-0.2 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-bold"
+                    >
+                      +{extraCn}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        },
       },
       {
         key: 'truck',
@@ -1458,29 +1626,44 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       },
       {
         key: 'hireAmount',
-        header: 'Gross Hire (₹)',
+        header: 'Gross (+Detn/Halt)',
         align: 'right',
         cellClassName: 'font-mono-num',
-        render: (h) => formatINR(h.hireAmount),
+        render: (h) => {
+          const extra = Number(h.detentionCharge || 0) + Number(h.haltingCharge || 0);
+          return (
+            <div>
+              <div>{formatINR(Number(h.hireAmount || 0) + extra)}</div>
+              {extra > 0 && (
+                <div className="text-[10px] text-emerald-700">
+                  +{formatINR(extra)} Det/Halt
+                </div>
+              )}
+            </div>
+          );
+        },
       },
       {
         key: 'deductions',
-        header: 'Adv + Ded. (₹)',
+        header: 'Adv + Comm + Ded. (₹)',
         align: 'right',
         cellClassName: 'font-mono-num text-slate-700',
         render: (h) => {
+          const comm = Number(h.commissionAmount || 0);
           const tripDed =
+            comm +
             Number(h.loadingCharge || 0) +
             Number(h.unloadingCharge || 0) +
             Number(h.parkingCharge || 0) +
             Number(h.kataCharge || 0) +
             Number(h.shortageCharge || 0) +
-            Number(h.damageCharge || 0);
+            Number(h.damageCharge || 0) +
+            Number(h.tdsAmount || 0);
           return (
             <div>
-              <div>{formatINR(Number(h.advancePaid || 0) + tripDed)}</div>
+              <div>{formatINR(Number(h.advancePaid || 0) + Number(h.extraAdvanceAmt || 0) + tripDed)}</div>
               <div className="text-[10px] text-slate-500">
-                Adv:{formatINR(h.advancePaid)} | Ded:{formatINR(tripDed)}
+                Adv:{formatINR(h.advancePaid)}{comm > 0 ? ` | Comm:${formatINR(comm)}` : ''} | Ded:{formatINR(tripDed - comm)}
               </div>
             </div>
           );
@@ -1658,12 +1841,17 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     ? computeLorryNetPayable({
         hireAmount: Number(activePodTarget.hireAmount || 0),
         advancePaid: Number(activePodTarget.advancePaid || 0),
+        extraAdvanceAmt: Number(activePodTarget.extraAdvanceAmt || 0),
+        commissionAmount: Number(activePodTarget.commissionAmount || 0),
         loadingCharge: Number(activePodTarget.loadingCharge || 0),
         unloadingCharge: Number(activePodTarget.unloadingCharge || 0),
         parkingCharge: Number(activePodTarget.parkingCharge || 0),
         kataCharge: Number(activePodTarget.kataCharge || 0),
+        detentionCharge: Number(activePodTarget.detentionCharge || 0),
+        haltingCharge: Number(activePodTarget.haltingCharge || 0),
         shortageCharge: Number(podShortageCharge) || 0,
         damageCharge: Number(podDamageCharge) || 0,
+        tdsAmount: Number(activePodTarget.tdsAmount || 0),
       }).balancePayable
     : 0;
 
@@ -1796,7 +1984,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           {/* Trip & Pkgs Reconciliation */}
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">C/N Number *</label>
+              <label className="block font-semibold text-slate-700 mb-1">Primary C/N Number *</label>
               <input
                 type="text"
                 required
@@ -1811,6 +1999,58 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   <option key={c.id} value={c.cnNo} />
                 ))}
               </datalist>
+              <div className="mt-1.5 p-2 rounded border border-blue-200 bg-blue-50/60 space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-bold text-blue-900">
+                    Link Multiple Bilties ({1 + linkedCnNos.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    list="hire-cn-list"
+                    value={addLinkedCnQuery}
+                    onChange={(e) => setAddLinkedCnQuery(e.target.value.toUpperCase())}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddLinkedCn(addLinkedCnQuery);
+                      }
+                    }}
+                    placeholder="+ Add extra Bilty/CN..."
+                    className="flex-1 min-w-0 px-2 py-1 rounded border border-blue-200 bg-white font-mono-num text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleAddLinkedCn(addLinkedCnQuery)}
+                    className="px-2 py-1 rounded bg-blue-700 hover:bg-blue-800 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                  >
+                    + Link
+                  </button>
+                </div>
+                {linkedCnNos.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {linkedCnNos.map((extraCn) => (
+                      <span
+                        key={extraCn}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-blue-300 text-blue-900 font-mono-num text-[10px] font-bold"
+                      >
+                        {extraCn}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLinkedCnNos((prev) => prev.filter((x) => x !== extraCn))
+                          }
+                          className="text-red-600 hover:text-red-800 font-bold cursor-pointer"
+                          title={`Unlink ${extraCn}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             <div>
               <label className="block font-semibold text-slate-700 mb-1">Truck No *</label>
@@ -2513,6 +2753,19 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
             </div>
 
             <div>
+              <label className="block font-bold text-emerald-800 mb-1">(+) Halting Chg (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={haltingCharge}
+                onChange={(e) => setHaltingCharge(e.target.value)}
+                placeholder="0.00"
+                className="w-full px-2 py-1.5 rounded border border-emerald-300 bg-emerald-50 font-mono-num font-bold text-emerald-900"
+              />
+            </div>
+
+            <div>
               <label className="block font-semibold text-slate-700 mb-1">TDS 194C (%)</label>
               <SearchableSelect
                 ariaLabel="TDS 194C Percentage"
@@ -2577,7 +2830,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                 className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
               />
             </div>
-            <div>
+            <div className="sm:col-span-2 lg:col-span-5">
               <label className="block font-semibold text-slate-700 mb-1">Remarks</label>
               <input
                 type="text"
@@ -3035,6 +3288,18 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                 />
               </div>
               <div>
+                <label className="block font-semibold text-slate-700 mb-1">(-) Commission (₹)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min={0}
+                  value={commissionAmount}
+                  onChange={(e) => setCommissionAmount(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-2.5 py-1.5 rounded border border-amber-300 bg-amber-50/40 font-mono-num font-bold text-amber-900"
+                />
+              </div>
+              <div>
                 <label className="block font-semibold text-red-700 mb-1">(-) Shortage Charge (₹)</label>
                 <input
                   type="number"
@@ -3109,10 +3374,22 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
                   <span>+ ₹ {formatINR(detChgNum)}</span>
                 </div>
               )}
+              {haltChgNum > 0 && (
+                <div className="flex justify-between text-emerald-700">
+                  <span>(+) Halting Charge:</span>
+                  <span>+ ₹ {formatINR(haltChgNum)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>(-) Advances ({activeAdvanceRows.length}) + Extra:</span>
                 <span>- ₹ {formatINR(totalAdvances + extraAdvNum)}</span>
               </div>
+              {commNum > 0 && (
+                <div className="flex justify-between text-amber-800 font-semibold">
+                  <span>(-) Commission:</span>
+                  <span>- ₹ {formatINR(commNum)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-slate-600">
                 <span>(-) Loading + Unloading:</span>
                 <span>- ₹ {formatINR(loadNum + unloadNum)}</span>
@@ -3317,7 +3594,32 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       {/* Paginated Lorry Hire Register Table */}
       <div ref={savedRegisterRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-bold">Lorry Hire Register ({filteredHires.length})</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">Lorry Hire Register ({filteredHires.length})</span>
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              {(
+                [
+                  { id: 'all', label: `All (${registerCounts.all})` },
+                  { id: 'pending_pod', label: `Pending POD (${registerCounts.pendingPod})` },
+                  { id: 'pod_due', label: `POD Recd / Bal Due (${registerCounts.podDue})` },
+                  { id: 'settled', label: `Settled (${registerCounts.settled})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRegisterFilter(tab.id)}
+                  className={`px-2 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                    registerFilter === tab.id
+                      ? 'bg-white text-[#0D47A1]'
+                      : 'bg-white/15 text-blue-50 hover:bg-white/25'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
           <div className="flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-blue-100" />
             <input

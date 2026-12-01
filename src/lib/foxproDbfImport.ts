@@ -591,9 +591,10 @@ function isItemMasterDbf(leaf: string): boolean {
 
 function isConsignmentDbf(leaf: string): boolean {
   return (
-    /^(courtran|cnmast|bilty|lrmast).*\.dbf$/i.test(leaf) ||
+    /^(courtran|cnmast|cnbook|bilty|lrmast).*\.dbf$/i.test(leaf) ||
     leaf.includes('courtran') ||
     leaf.includes('cnmast') ||
+    leaf.includes('cnbook') ||
     leaf.includes('bilty')
   );
 }
@@ -635,7 +636,7 @@ function classifyDbfTableKind(leaf: string): string {
   if (isDesmastDbf(leaf)) return 'STATION / DESMAST Destinations';
   if (isItemMasterDbf(leaf)) return 'ITEM Materials Master';
   if (isOpeningBalanceDbf(leaf)) return 'OPBAL Opening Balances';
-  if (isConsignmentDbf(leaf)) return 'CNMAST / COURTRAN Consignments';
+  if (isConsignmentDbf(leaf)) return 'CNBOOK / CNMAST / COURTRAN Consignments';
   if (isChallanDbf(leaf)) return 'CHALLAN Lorry Hires';
   if (isInvoiceDbf(leaf)) return 'BILMAST / MARBILL / INVOICE Bills';
   if (isLedgerDbf(leaf)) return 'LEDGER Accounts & Sundry Debtors';
@@ -2183,16 +2184,29 @@ export async function autoCollectOldDataFiles(params: {
     } else if (isChallanDbf(leaf)) {
       table.rows.forEach((row, idx) => {
         const consumed = new Set<string>();
-        const cnNo = pickStrTracked(row, ['cnno', 'lrno', 'challanno', 'chlnno', 'docno'], consumed) || `CHLN-${idx + 1}`;
+        const rawCnField = pickStrTracked(row, ['cnno', 'lrno', 'challanno', 'chlnno', 'docno'], consumed) || `CHLN-${idx + 1}`;
+        const rawMultiCnStr = pickStrTracked(row, ['linkedcnnos', 'cnnos', 'lrnos', 'biltynos', 'cns'], consumed);
+        const splitCns = `${rawCnField}${rawMultiCnStr ? `,${rawMultiCnStr}` : ''}`
+          .split(/[,;|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const cnNo = splitCns[0] || `CHLN-${idx + 1}`;
+        const linkedCnNos = Array.from(new Set(splitCns)).slice(0, 50);
         const truckNo = extractRealTruckNoFromRow(row, consumed) || '-';
         const cnDate = normDate(pickStrTracked(row, ['chlndt', 'cndate', 'date', 'dt'], consumed));
         const hireAmount = roundPaise(pickNumTracked(row, ['hireamt', 'lorryhire', 'hire', 'freight', 'amount'], consumed));
         const advancePaid = roundPaise(pickNumTracked(row, ['advamt', 'advance', 'adv'], consumed));
+        const commissionAmount = roundPaise(pickNumTracked(row, ['commamt', 'commission', 'brokercomm', 'comm'], consumed));
         const loadingCharge = roundPaise(pickNumTracked(row, ['loading', 'ldchg'], consumed));
         const unloadingCharge = roundPaise(pickNumTracked(row, ['unloading', 'ulchg'], consumed));
+        const detentionCharge = roundPaise(pickNumTracked(row, ['detention', 'detamt', 'detentionchg', 'detn'], consumed));
+        const haltingCharge = roundPaise(pickNumTracked(row, ['halting', 'haltamt', 'haltchg', 'halt'], consumed));
         const balancePayable = roundPaise(
           pickNumTracked(row, ['balamt', 'balance'], consumed) ||
-            Math.max(0, hireAmount - advancePaid - loadingCharge - unloadingCharge)
+            Math.max(
+              0,
+              hireAmount + detentionCharge + haltingCharge - advancePaid - commissionAmount - loadingCharge - unloadingCharge
+            )
         );
         const podDt = pickStrTracked(row, ['poddt', 'poddate', 'recdt'], consumed);
         const ownerName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'party'], consumed);
@@ -2204,6 +2218,7 @@ export async function autoCollectOldDataFiles(params: {
         result.lorryHires.push({
           id: makeSafeDocId(`dbf_lh_${idScope}_${idx}`),
           cnNo,
+          ...(linkedCnNos.length > 1 ? { linkedCnNos } : {}),
           cnDate,
           financialYear: resolvedFy,
           truckNo,
@@ -2213,8 +2228,11 @@ export async function autoCollectOldDataFiles(params: {
           toCity,
           hireAmount,
           advancePaid,
+          commissionAmount,
           loadingCharge,
           unloadingCharge,
+          detentionCharge,
+          haltingCharge,
           balancePayable,
           podReceived: Boolean(podDt),
           podReceiveDate: podDt ? normOptionalDate(podDt) : '',

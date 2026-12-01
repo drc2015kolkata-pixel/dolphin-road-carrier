@@ -508,6 +508,8 @@ service cloud.firestore {
     function isValidLorryHirePartA(data) {
       return isValidOptStr(data, 'id', 128) &&
         data.cnNo is string && data.cnNo.size() >= 2 && data.cnNo.size() <= 40 &&
+        isValidOptList(data, 'linkedCnNos', 50) &&
+        (!('linkedCnNos' in data) || data.linkedCnNos.size() == 0 || data.linkedCnNos[0] is string) &&
         isValidOptStr(data, 'cnDate', 20) &&
         isValidOptStr(data, 'financialYear', 16) &&
         isValidOptStr(data, 'division', 20) &&
@@ -569,11 +571,13 @@ service cloud.firestore {
         (data.hireAmount is int || data.hireAmount is float) &&
         (data.advancePaid is int || data.advancePaid is float) &&
         isValidOptNum(data, 'extraAdvanceAmt') &&
+        isValidOptNum(data, 'commissionAmount') &&
         isValidOptNum(data, 'loadingCharge') &&
         isValidOptNum(data, 'unloadingCharge') &&
         isValidOptNum(data, 'parkingCharge') &&
         isValidOptNum(data, 'kataCharge') &&
         isValidOptNum(data, 'detentionCharge') &&
+        isValidOptNum(data, 'haltingCharge') &&
         isValidOptNum(data, 'detentionDays') &&
         isValidOptStr(data, 'detentionFromDate', 20) &&
         isValidOptStr(data, 'detentionToDate', 20) &&
@@ -616,7 +620,7 @@ service cloud.firestore {
     function isValidLorryHire(data) {
       return data.keys().hasAll(['cnNo', 'truckNo', 'hireAmount', 'advancePaid', 'balancePayable', 'podReceived', 'balancePaid', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'cnNo', 'cnDate', 'financialYear', 'division', 'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows',
+          'id', 'cnNo', 'linkedCnNos', 'cnDate', 'financialYear', 'division', 'truckNo', 'hasMultiVehicle', 'extraVehicles', 'multiVehicleRows',
           'ownerName', 'ownerMode', 'additionalOwners', 'ownerTdsPct',
           'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct',
           'driverName', 'driverMode', 'driverTdsPct', 'driverMobile', 'driverDlNo', 'driverDlExpiry', 'driverAadhaarNo', 'hasMultiDriver', 'extraDrivers',
@@ -625,8 +629,8 @@ service cloud.firestore {
           'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
           'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
           'weightMt', 'ratePerUnit', 'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs', 'hasMultiAdvance', 'advances',
-          'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge',
-          'detentionCharge', 'detentionDays', 'detentionFromDate', 'detentionToDate', 'unloadingDate',
+          'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'commissionAmount', 'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge',
+          'detentionCharge', 'haltingCharge', 'detentionDays', 'detentionFromDate', 'detentionToDate', 'unloadingDate',
           'shortageCharge', 'damageCharge', 'tdsRatePct', 'tdsAmount',
           'receiptChallanNo', 'receiptChallanDate', 'balancePayable', 'balancePaidAmt',
           'payInstallments', 'paymentDueAmt', 'advExDate', 'payTdsAmt',
@@ -1310,8 +1314,8 @@ service cloud.firestore {
             'hasMultiKanta', 'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
             'fromCity', 'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry',
             'weightMt', 'ratePerUnit', 'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs',
-            'hasMultiAdvance', 'advances', 'hireAmount', 'advancePaid', 'extraAdvanceAmt',
-            'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge', 'detentionCharge', 'detentionDays',
+            'hasMultiAdvance', 'advances', 'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'commissionAmount',
+            'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge', 'detentionCharge', 'haltingCharge', 'detentionDays',
             'detentionFromDate', 'detentionToDate', 'unloadingDate',
             'shortageCharge', 'damageCharge', 'tdsRatePct', 'tdsAmount', 'receiptChallanNo', 'receiptChallanDate',
             'balancePayable', 'balancePaidAmt', 'payInstallments', 'paymentDueAmt', 'advExDate', 'payTdsAmt',

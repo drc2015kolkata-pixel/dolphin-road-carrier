@@ -706,10 +706,13 @@ export function computeTallyRoleLedger(params: {
           Number(lh.unloadingCharge || 0) +
           Number(lh.parkingCharge || 0) +
           Number(lh.kataCharge || 0) +
-          Number(lh.detentionCharge || 0)
+          Number(lh.detentionCharge || 0) +
+          Number(lh.haltingCharge || 0)
       );
       const deductions = roundPaise(
-        Number(lh.shortageCharge || 0) + Number(lh.damageCharge || 0)
+        Number(lh.shortageCharge || 0) +
+          Number(lh.damageCharge || 0) +
+          Number(lh.commissionAmount || 0)
       );
       const tds = roundPaise(Number(lh.tdsAmount || lh.payTdsAmt || 0));
 
@@ -1805,13 +1808,18 @@ export function computeBrokerTripSheet(params: {
     const advancePaid = roundPaise(Number(lh.advancePaid || 0) + Number(lh.extraAdvanceAmt || 0));
     const detentionExtra = roundPaise(
       Number(lh.detentionCharge || 0) +
+        Number(lh.haltingCharge || 0) +
         Number(lh.loadingCharge || 0) +
         Number(lh.unloadingCharge || 0) +
         Number(lh.parkingCharge || 0) +
         Number(lh.kataCharge || 0)
     );
     const tdsAmount = roundPaise(Number(lh.tdsAmount || 0));
-    const deductions = roundPaise(Number(lh.shortageCharge || 0) + Number(lh.damageCharge || 0));
+    const deductions = roundPaise(
+      Number(lh.shortageCharge || 0) +
+        Number(lh.damageCharge || 0) +
+        Number(lh.commissionAmount || 0)
+    );
     const computedBal = roundPaise(
       Math.max(0, hireAmount + detentionExtra - advancePaid - tdsAmount - deductions)
     );

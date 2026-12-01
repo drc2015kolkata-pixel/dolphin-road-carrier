@@ -612,6 +612,7 @@ export interface LorryAdvanceRow {
 export interface LorryHire {
   id: string;
   cnNo: string;
+  linkedCnNos?: string[];
   cnDate?: string;
   financialYear?: string;
   division?: 'FTL' | 'LOGISTICS' | 'PTL' | 'COURIER' | string;
@@ -670,11 +671,13 @@ export interface LorryHire {
   hireAmount: number;
   advancePaid: number;
   extraAdvanceAmt?: number;
+  commissionAmount?: number;
   loadingCharge?: number;
   unloadingCharge?: number;
   parkingCharge?: number;
   kataCharge?: number;
   detentionCharge?: number;
+  haltingCharge?: number;
   detentionDays?: number;
   detentionFromDate?: string;
   detentionToDate?: string;

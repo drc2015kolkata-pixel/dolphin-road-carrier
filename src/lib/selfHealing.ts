@@ -691,18 +691,21 @@ export async function runAiDeepFormulaAndBugRepair(params: {
     }
   }
 
-  // 2. Repair Lorry Hire balance formula parity (hire + detention - advances - deductions)
+  // 2. Repair Lorry Hire balance formula parity (hire + detention + halting - advances - deductions)
   for (const lh of allData.lorryHires || []) {
     const patch: Record<string, unknown> = {};
     const hire = safePaise(lh.hireAmount);
     const det = safePaise(lh.detentionCharge);
+    const halt = safePaise(lh.haltingCharge);
     const advList = Array.isArray(lh.advances) ? (lh.advances as Array<{ amount?: number }>) : [];
     const totalAdv = advList.length > 0
       ? safePaise(advList.reduce((s, a) => s + safePaise(a.amount), 0))
       : safePaise(lh.advancePaid);
     const tdsAmt = safePaise(lh.tdsAmount);
     const ded = safePaise(
-      safePaise(lh.loadingCharge) +
+      safePaise(lh.extraAdvanceAmt) +
+        safePaise(lh.commissionAmount) +
+        safePaise(lh.loadingCharge) +
         safePaise(lh.unloadingCharge) +
         safePaise(lh.parkingCharge) +
         safePaise(lh.kataCharge) +
@@ -710,7 +713,7 @@ export async function runAiDeepFormulaAndBugRepair(params: {
         safePaise(lh.damageCharge) +
         tdsAmt
     );
-    const expectedBal = safePaise(Math.max(0, hire + det - totalAdv - ded));
+    const expectedBal = safePaise(Math.max(0, hire + det + halt - totalAdv - ded));
     if (isCorruptNum(lh.balancePayable) || Math.abs(safePaise(lh.balancePayable) - expectedBal) > 0.5) {
       patch.balancePayable = expectedBal;
       lh.balancePayable = expectedBal;

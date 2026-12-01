@@ -34,6 +34,7 @@ import {
   ExtraEwayBill,
   ExtraInsuranceItem,
   ExtraTaxInvoice,
+  Invoice,
   KantaSlipRow,
   LorryAdvanceRow,
   LorryHire,
@@ -143,7 +144,8 @@ import {
   MultiVehicleRepeater,
 } from './MultiFieldToggles';
 import { recallCnWithIdbFallback } from '../lib/foxproRecall';
-import { dedupeAndSortConsignments } from '../lib/dedupeAndSort';
+import { dedupeAndSortConsignments, normalizeDocNoKey } from '../lib/dedupeAndSort';
+import { computeSmartPendingAlerts } from '../lib/pendingAlertsEngine';
 import {
   BiltyDraftTabSnapshot,
   BiltyUnsavedTab,
@@ -184,6 +186,7 @@ interface ConsignmentModuleProps {
   readOnly?: boolean;
   consignments: ConsignmentNote[];
   lorryHires?: LorryHire[];
+  invoices?: Invoice[];
   parties: Party[];
   vehicles: Vehicle[];
   drivers: Driver[];
@@ -211,6 +214,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   readOnly = false,
   consignments,
   lorryHires = [],
+  invoices = [],
   parties,
   vehicles,
   drivers,
@@ -487,6 +491,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   } | null>(null);
   const [saving, setSaving] = useState(false);
   const [search, setSearch] = useState('');
+  const [pendingFilter, setPendingFilter] = useState<'all' | 'pendingChallan' | 'pendingPod' | 'pendingBilling'>('all');
   const debouncedSearch = useDebouncedValue(search, 200);
   const lrDraftHydratedRef = useRef(false);
   const FTL_LR_DRAFT_KEY = 'drc_draft_lr_ftl_v1';
@@ -672,15 +677,44 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     const sorted = dedupeAndSortConsignments(consignments, 'asc');
     return sorted.map((c) => ({
       item: c,
-      haystack: `${c.cnNo || ''} ${c.consignorName || ''} ${c.consigneeName || ''} ${c.truckNo || ''} ${c.toCity || ''} ${c.branchCode || ''} ${(c.extraVehicles || []).join(' ')}`.toLowerCase(),
+      haystack: `${c.cnNo || ''} ${c.consignorName || ''} ${c.consigneeName || ''} ${c.truckNo || ''} ${c.toCity || ''} ${c.branchCode || ''} ${c.taxInvNo || ''} ${c.ewayBillNo || ''} ${c.remarks || ''} ${(c.extraVehicles || []).join(' ')}`.toLowerCase(),
     }));
   }, [consignments]);
 
+  const pendingAlerts = useMemo(
+    () =>
+      computeSmartPendingAlerts({
+        consignments,
+        lorryHires,
+        invoices,
+      }),
+    [consignments, lorryHires, invoices]
+  );
+
+  const pendingSets = useMemo(() => {
+    const challanIds = new Set(pendingAlerts.pendingChallan.map((c) => c.id));
+    const podCnKeys = new Set(
+      pendingAlerts.pendingPod.map((p) => normalizeDocNoKey(p.cnNo)).filter(Boolean)
+    );
+    const billingIds = new Set(pendingAlerts.pendingBilling.map((b) => b.id));
+    return { challanIds, podCnKeys, billingIds };
+  }, [pendingAlerts]);
+
   const filteredCNs = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return indexedCNs.map((x) => x.item);
-    return indexedCNs.filter((x) => x.haystack.includes(q)).map((x) => x.item);
-  }, [indexedCNs, debouncedSearch]);
+    return indexedCNs
+      .filter(({ item, haystack }) => {
+        if (q && !haystack.includes(q)) return false;
+        if (pendingFilter === 'pendingChallan') return pendingSets.challanIds.has(item.id);
+        if (pendingFilter === 'pendingPod') {
+          const k = normalizeDocNoKey(item.cnNo);
+          return k ? pendingSets.podCnKeys.has(k) : false;
+        }
+        if (pendingFilter === 'pendingBilling') return pendingSets.billingIds.has(item.id);
+        return true;
+      })
+      .map((x) => x.item);
+  }, [indexedCNs, debouncedSearch, pendingFilter, pendingSets]);
 
   const handleOCRFile = useCallback(
     async (file: File | undefined) => {
@@ -2414,14 +2448,22 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       },
       {
         key: 'totalFreight',
-        header: 'Freight (₹)',
+        header: 'Wt / Freight (₹)',
         align: 'right',
         cellClassName: 'font-mono-num font-bold',
-        render: (cn) => formatINR(cn.totalFreight),
+        render: (cn) => (
+          <div>
+            <div>₹ {formatINR(cn.totalFreight)}</div>
+            <div className="text-[10px] font-normal text-slate-500">
+              {Number(cn.nettWeight || 0)}/{Number(cn.chargedWeight || 0)} · {cn.packages || 0} {cn.packageMode || 'PKG'}
+              {Number(cn.loadingCharge || 0) > 0 ? ` · Ham ₹${formatINR(cn.loadingCharge || 0)}` : ''}
+            </div>
+          </div>
+        ),
       },
       {
         key: 'billed',
-        header: 'Status & EWB Tracker',
+        header: 'Pending Stage & EWB',
         cellClassName: 'whitespace-nowrap',
         render: (cn) => {
           const effectiveMainValid = resolveEffectiveEwbValidUpto(
@@ -2438,11 +2480,31 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
             allEwbStates.find((s) => s.status === 'expired') ||
             allEwbStates[0] ||
             getEwayBillExpiryState(effectiveMainValid);
+          const cnKey = normalizeDocNoKey(cn.cnNo);
+          const isPendChallan = pendingSets.challanIds.has(cn.id);
+          const isPendPod = cnKey ? pendingSets.podCnKeys.has(cnKey) : false;
+          const isPendBill = pendingSets.billingIds.has(cn.id);
           return (
             <div className="flex flex-wrap items-center gap-1">
-              <span className={`font-semibold ${cn.billed ? 'text-emerald-700' : 'text-orange-700'}`}>
-                {cn.billed ? 'Billed (Locked)' : 'Unbilled'}
-              </span>
+              {cn.billed ? (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  Billed
+                </span>
+              ) : isPendChallan ? (
+                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">
+                  Pending Challan
+                </span>
+              ) : isPendPod ? (
+                <span className="px-1.5 py-0.5 rounded bg-blue-100 text-blue-900 text-[10px] font-bold">
+                  Pending POD
+                </span>
+              ) : isPendBill ? (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">
+                  POD Recd · Bill Due
+                </span>
+              ) : (
+                <span className="font-semibold text-orange-700 text-[11px]">Unbilled</span>
+              )}
               {(ewbSt.status === 'expired' || ewbSt.status === 'expiringSoon') && (
                 <span
                   className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
@@ -4073,20 +4135,67 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
             </div>
           </div>
 
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Others Charge (₹) (+ Auto Total)</label>
-            <input
-              type="number"
-              step="0.01"
-              value={otherCharge}
-              onChange={(e) => {
-                const oth = e.target.value;
-                setOtherCharge(oth);
-                recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, oth, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-              }}
-              placeholder="0.00"
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-            />
+          <div className="md:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Hamali / Loading (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={loadingCharge}
+                onChange={(e) => {
+                  const lc = e.target.value;
+                  setLoadingCharge(lc);
+                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, lc, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
+                }}
+                placeholder="0.00"
+                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Unloading Chg (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={unloadingCharge}
+                onChange={(e) => {
+                  const ul = e.target.value;
+                  setUnloadingCharge(ul);
+                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, loadingCharge, ul, returnLorryCharge, sttCharge, paidAmount);
+                }}
+                placeholder="0.00"
+                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">St. / Extra Chg (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={sttCharge}
+                onChange={(e) => {
+                  const st = e.target.value;
+                  setSttCharge(st);
+                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, st, paidAmount);
+                }}
+                placeholder="0.00"
+                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Others Charge (₹)</label>
+              <input
+                type="number"
+                step="0.01"
+                value={otherCharge}
+                onChange={(e) => {
+                  const oth = e.target.value;
+                  setOtherCharge(oth);
+                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, oth, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
+                }}
+                placeholder="0.00"
+                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
+              />
+            </div>
           </div>
 
           <div>
@@ -4931,16 +5040,56 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       {/* Saved Consignments Table (Paginated 50 rows/page) */}
       <div ref={savedRegisterRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-bold">
-            Saved Consignment Notes ({filteredCNs.length} · {activeFy})
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-bold">
+              Saved Consignment Notes ({filteredCNs.length} · {activeFy})
+            </span>
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setPendingFilter('all')}
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                  pendingFilter === 'all' ? 'bg-white text-[#0D47A1]' : 'bg-white/15 text-white hover:bg-white/25'
+                }`}
+              >
+                All ({consignments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingFilter('pendingChallan')}
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                  pendingFilter === 'pendingChallan' ? 'bg-amber-400 text-slate-950' : 'bg-amber-500/30 text-amber-100 hover:bg-amber-500/50'
+                }`}
+              >
+                Pending Challan ({pendingAlerts.pendingChallan.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingFilter('pendingPod')}
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                  pendingFilter === 'pendingPod' ? 'bg-cyan-300 text-slate-950' : 'bg-cyan-500/30 text-cyan-100 hover:bg-cyan-500/50'
+                }`}
+              >
+                Pending POD ({pendingAlerts.pendingPod.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingFilter('pendingBilling')}
+                className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                  pendingFilter === 'pendingBilling' ? 'bg-emerald-300 text-slate-950' : 'bg-emerald-500/30 text-emerald-100 hover:bg-emerald-500/50'
+                }`}
+              >
+                Pending Billing ({pendingAlerts.pendingBilling.length})
+              </button>
+            </div>
+          </div>
           <div className="flex items-center gap-2">
             <Search className="w-3.5 h-3.5 text-blue-100" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search CN No, Party, Truck..."
+              placeholder="Search CN No, Party, Truck, EWB..."
               className="px-2.5 py-1 rounded bg-white text-slate-900 text-xs w-52 focus:outline-none"
             />
           </div>

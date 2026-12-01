@@ -229,7 +229,7 @@ const INVOICE_TYPED_KEYS = new Set([
 ]);
 
 const LORRY_HIRE_TYPED_KEYS = new Set([
-  'cnNo', 'cnDate', 'division', 'truckNo', 'ownerName', 'ownerMode', 'additionalOwners',
+  'cnNo', 'linkedCnNos', 'cnDate', 'division', 'truckNo', 'ownerName', 'ownerMode', 'additionalOwners',
   'ownerTdsPct', 'brokerName', 'brokerMode', 'additionalBrokers', 'brokerTdsPct', 'fromCity',
   'fromPinCode', 'fromCountry', 'toCity', 'toPinCode', 'toCountry', 'weightMt', 'ratePerUnit',
   'rateMode', 'bookedPkgs', 'deliveredPkgs', 'shortageDamagePkgs', 'hasMultiVehicle',
@@ -238,9 +238,9 @@ const LORRY_HIRE_TYPED_KEYS = new Set([
   'taxInvNo', 'taxInvDate', 'valueOfGoods', 'extraTaxInvoices', 'hasMultiEwayBill', 'ewayBillNo',
   'ewayBillDate', 'ewayBillValidUpto', 'ewbExtensions', 'extraEwayBills', 'hasMultiKanta',
   'kantaSlipNo', 'kantaLoadedWt', 'kantaUnloadedWt', 'kantaShortageWt', 'kantaSlips',
-  'hasMultiAdvance', 'advances', 'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'loadingCharge',
-  'unloadingCharge', 'parkingCharge', 'kataCharge', 'detentionCharge', 'detentionDays',
-  'detentionFromDate', 'detentionToDate', 'unloadingDate', 'shortageCharge', 'damageCharge',
+  'hasMultiAdvance', 'advances', 'hireAmount', 'advancePaid', 'extraAdvanceAmt', 'commissionAmount',
+  'loadingCharge', 'unloadingCharge', 'parkingCharge', 'kataCharge', 'detentionCharge', 'haltingCharge',
+  'detentionDays', 'detentionFromDate', 'detentionToDate', 'unloadingDate', 'shortageCharge', 'damageCharge',
   'tdsRatePct', 'tdsAmount', 'receiptChallanNo', 'receiptChallanDate', 'balancePayable',
   'balancePaidAmt', 'payInstallments', 'paymentDueAmt', 'advExDate', 'payTdsAmt', 'podReceived',
   'podReceiveDate', 'podImageDataUrl', 'podFileName', 'podScanDataUrl', 'podScanFileName',
@@ -426,11 +426,14 @@ function normalizeLorryHireRecord(
   const truckNo = pickFieldStr(raw, ['truckNo', 'vehicleNo', 'lorryNo'], consumed) || '-';
   const hireAmount = roundPaise(pickFieldNum(raw, ['hireAmount', 'lorryHire', 'hireAmt', 'freight', 'amount'], consumed));
   const advancePaid = roundPaise(pickFieldNum(raw, ['advancePaid', 'advAmt', 'advance'], consumed));
+  const commissionAmount = roundPaise(pickFieldNum(raw, ['commissionAmount', 'commAmt', 'commission', 'brokerComm', 'comm'], consumed));
   const loadingCharge = roundPaise(pickFieldNum(raw, ['loadingCharge', 'loading'], consumed));
   const unloadingCharge = roundPaise(pickFieldNum(raw, ['unloadingCharge', 'unloading'], consumed));
+  const detentionCharge = roundPaise(pickFieldNum(raw, ['detentionCharge', 'detention', 'detAmt'], consumed));
+  const haltingCharge = roundPaise(pickFieldNum(raw, ['haltingCharge', 'halting', 'haltAmt', 'haltChg'], consumed));
   const balancePayable = roundPaise(
     pickFieldNum(raw, ['balancePayable', 'balAmt', 'balance'], consumed) ||
-      Math.max(0, hireAmount - advancePaid - loadingCharge - unloadingCharge)
+      Math.max(0, hireAmount + detentionCharge + haltingCharge - advancePaid - commissionAmount - loadingCharge - unloadingCharge)
   );
   const financialYear = normalizeFyLabel(
     pickFieldStr(raw, ['financialYear', 'fy'], consumed) || resolveFinancialYearFromDate(cnDate)
@@ -451,8 +454,11 @@ function normalizeLorryHireRecord(
     toCity: pickFieldStr(raw, ['toCity', 'to', 'destination'], consumed) || 'DELIVERY',
     hireAmount,
     advancePaid,
+    commissionAmount,
     loadingCharge,
     unloadingCharge,
+    detentionCharge,
+    haltingCharge,
     balancePayable,
     podReceived: Boolean(raw.podReceived ?? raw.podReceiveDate),
     balancePaid: Boolean(raw.balancePaid ?? balancePayable <= 0),
@@ -635,7 +641,7 @@ function mergeByIdPreferNewest<T extends { id: string }>(
 }
 
 const LEGACY_COLLECTION_ALIASES: Array<[string, string[]]> = [
-  ['consignments', ['consignments', 'bilty', 'bilties', 'biltyRecords', 'cnRecords', 'lrRecords', 'drc_consignments', 'BILTY.DBF']],
+  ['consignments', ['consignments', 'bilty', 'bilties', 'biltyRecords', 'cnRecords', 'lrRecords', 'drc_consignments', 'BILTY.DBF', 'CNBOOK.DBF']],
   ['invoices', ['invoices', 'bills', 'taxInvoices', 'billRecords', 'cnDnNotes', 'drc_invoices', 'BILL.DBF', 'CN_DN.DBF']],
   ['lorry_hires', ['lorry_hires', 'lorryHires', 'challans', 'challanRecords', 'drc_lorry_hires', 'CHALLAN.DBF']],
   ['transactions', ['transactions', 'vouchers', 'ledgerVouchers', 'daybook', 'drc_transactions', 'VOUCHER.DBF']],

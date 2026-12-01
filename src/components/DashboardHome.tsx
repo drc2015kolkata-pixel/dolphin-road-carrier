@@ -86,6 +86,8 @@ import { ExpiryAlertBadge } from './ExpiryAlertBadge';
 import { CameraPodQrScannerModal } from './CameraPodQrScannerModal';
 import { OrientationToggle } from './OrientationToggle';
 import { PrintOrientation } from '../lib/printOrientation';
+import { SmartPendingAlertsPanel } from './SmartPendingAlertsPanel';
+import { PendingPodAlertItem } from '../lib/pendingAlertsEngine';
 
 export interface DashboardLastSavedNos {
   cnNo: string;
@@ -123,6 +125,9 @@ interface DashboardHomeProps {
   onOpenPodScanner?: () => void;
   onOpenMasterVehicles?: () => void;
   onOpenMasterDrivers?: () => void;
+  onCreateChallanForCn?: (cn: ConsignmentNote) => void;
+  onOpenPodForItem?: (item: PendingPodAlertItem) => void;
+  onGenerateBillForCn?: (cn: ConsignmentNote) => void;
   onPreviewPdf: (pdf: GeneratedPdfResult, folder: 'Reports_Ledgers') => void;
   onShowConfirm: (opts: {
     title: string;
@@ -156,6 +161,9 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
   onOpenPodScanner,
   onOpenMasterVehicles,
   onOpenMasterDrivers,
+  onCreateChallanForCn,
+  onOpenPodForItem,
+  onGenerateBillForCn,
   onPreviewPdf,
   onShowConfirm,
 }) => {
@@ -904,6 +912,16 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Phase 2 Smart Pending Operations Alerts (Pending Challan / Pending POD / Pending Billing) */}
+      <SmartPendingAlertsPanel
+        consignments={consignments}
+        lorryHires={lorryHires}
+        invoices={invoices}
+        onCreateChallanForCn={onCreateChallanForCn}
+        onOpenPodForItem={onOpenPodForItem}
+        onGenerateBillForCn={onGenerateBillForCn}
+      />
 
       {/* Full-Width New / Rectify Voucher Card (Truck Banner removed for clean full-screen workflow) */}
       {txSectionOpen && (

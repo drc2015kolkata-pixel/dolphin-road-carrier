@@ -134,6 +134,7 @@ import {
   uploadRoleOrganizedPdfToDrive,
 } from './lib/driveBackup';
 import type { LedgerRoleType } from './lib/tallyLedgerEngine';
+import type { PendingPodAlertItem } from './lib/pendingAlertsEngine';
 import {
   GeneratedPdfResult,
   generateInvoicePDF,
@@ -550,8 +551,10 @@ export default function App() {
   const [roleLedgerInitialAccount, setRoleLedgerInitialAccount] = useState<string>('');
   const [roleLedgerFocusNonce, setRoleLedgerFocusNonce] = useState(0);
 
-  // Cross-module LR -> Invoice auto-paste handoff
+  // Cross-module LR -> Invoice, LR -> Challan & POD auto-paste handoffs
   const [pendingCnForInvoice, setPendingCnForInvoice] = useState<ConsignmentNote | null>(null);
+  const [pendingCnForChallan, setPendingCnForChallan] = useState<ConsignmentNote | null>(null);
+  const [pendingPodHireId, setPendingPodHireId] = useState<string | null>(null);
 
   // Live A4 Preview Modal
   const [previewPdf, setPreviewPdf] = useState<{
@@ -4571,6 +4574,22 @@ export default function App() {
                     setMasterFocusNonce((n) => n + 1);
                     openOrSwitchTab('master');
                   }}
+                  onCreateChallanForCn={(cn) => {
+                    setPendingCnForChallan(cn);
+                    openOrSwitchTab('lorryHire');
+                  }}
+                  onOpenPodForItem={(item: PendingPodAlertItem) => {
+                    if (item.lorryHire?.id) {
+                      setPendingPodHireId(item.lorryHire.id);
+                    } else if (item.consignment) {
+                      setPendingCnForChallan(item.consignment);
+                    }
+                    openOrSwitchTab('lorryHire');
+                  }}
+                  onGenerateBillForCn={(cn) => {
+                    setPendingCnForInvoice(cn);
+                    openOrSwitchTab('billing');
+                  }}
                   onPreviewPdf={handlePreviewPdf}
                   onShowConfirm={handleShowConfirm}
                 />
@@ -4647,6 +4666,7 @@ export default function App() {
                 readOnly={getSheetAccess('lr') === 'view'}
                 consignments={visibleConsignments}
                 lorryHires={visibleLorryHires}
+                invoices={visibleInvoices}
                 parties={parties}
                 vehicles={vehicles}
                 drivers={drivers}
@@ -4708,6 +4728,10 @@ export default function App() {
                 staffCommissions={staffCommissions}
                 company={companySettings}
                 driveAccessToken={driveAccessToken}
+                pendingCnForChallan={pendingCnForChallan}
+                onClearPendingCnForChallan={() => setPendingCnForChallan(null)}
+                pendingPodHireId={pendingPodHireId}
+                onClearPendingPodHireId={() => setPendingPodHireId(null)}
                 onConnectDrive={() => handleGoogleDriveConnect(true)}
                 onPreviewPdf={handlePreviewPdf}
                 onShowConfirm={handleShowConfirm}

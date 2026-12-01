@@ -98,6 +98,7 @@ import {
   extractHighestBillAndCnFromRawDbf,
   loadRawDbfArchiveFromIdb,
 } from '../lib/foxproDbfImport';
+import { getChallanLinkedCnList } from '../lib/foxproRelationalEngine';
 import {
   extractDriverAutoFillDetails,
   extractPartyAutoFillDetails,
@@ -2465,8 +2466,10 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     const uniqueHires = dedupeAndSortLorryHires(lorryHires, 'asc');
     const hireByCn = new Map<string, LorryHire>();
     for (const lh of uniqueHires) {
-      const k = normalizePartyMatchKey(lh.cnNo);
-      if (k) hireByCn.set(k, lh);
+      for (const cnStr of getChallanLinkedCnList(lh)) {
+        const k = normalizePartyMatchKey(cnStr);
+        if (k) hireByCn.set(k, lh);
+      }
     }
 
     const staffByCn = new Map<string, StaffCommissionEntry>();

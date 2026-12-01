@@ -248,6 +248,29 @@ export function formatFoxProCreditDebitNo(
 }
 
 /**
+ * Returns a deduplicated list of all Bilty/CN numbers linked to a LorryHire Challan
+ * (supports both primary `cnNo` and multi-Bilty `linkedCnNos`).
+ */
+export function getChallanLinkedCnList(lh: {
+  cnNo?: string;
+  linkedCnNos?: string[];
+}): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const candidates = [lh.cnNo, ...(Array.isArray(lh.linkedCnNos) ? lh.linkedCnNos : [])];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    const key = trimmed.toUpperCase().replace(/\s+/g, '');
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+
+/**
  * Validates that a CHALLAN.DBF (`lorryHires`) or BILL.DBF (`invoices`) record links cleanly to a BILTY.DBF `cnNo`.
  */
 export function hasValidCnForeignKey(cnNo: string, consignments: ConsignmentNote[]): boolean {
