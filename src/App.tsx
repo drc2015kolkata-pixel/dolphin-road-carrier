@@ -108,6 +108,7 @@ import {
   verifySessionPasswordInstant,
 } from './lib/firestoreStore';
 import {
+  ALL_FY_VALUE,
   daysSinceDate,
   daysUntilDate,
   extractTrailingSerialNumber,
@@ -115,6 +116,7 @@ import {
   formatINR,
   getAvailableFinancialYears,
   getDynamicFinancialYear,
+  isAllFinancialYears,
   matchesSelectedFinancialYear,
   normalizeFyLabel,
   PRECREATED_FYS,
@@ -1052,7 +1054,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    document.title = `Dolphin Road Carriers ERP | FINANCIAL YEAR: ${activeFy.replace(/^FY\s+/i, '')}`;
+    const label = isAllFinancialYears(activeFy)
+      ? 'ALL FYs (Combined Multi-Year)'
+      : activeFy.replace(/^FY\s+/i, '');
+    document.title = `Dolphin Road Carriers ERP | FINANCIAL YEAR: ${label}`;
   }, [activeFy]);
 
   const part1AutoSortRunningRef = useRef(false);
@@ -3027,7 +3032,9 @@ export default function App() {
     ? `${activeStaffSession.displayName} (${activeStaffSession.staffCode})`
     : `${erpSession.displayName} (${erpSession.userId})`;
 
-  const activeFyShort = activeFy.replace(/^FY\s+/i, '');
+  const activeFyShort = isAllFinancialYears(activeFy)
+    ? 'ALL FYs (Combined)'
+    : activeFy.replace(/^FY\s+/i, '');
   const bholeBabaSrc = companySettings.bholeBabaPhotoDataUrl || DEFAULT_BHOLE_BABA_IMAGE;
   const khatuShyamSrc = companySettings.khatuShyamPhotoDataUrl || DEFAULT_KHATU_SHYAM_IMAGE;
 
@@ -3459,7 +3466,7 @@ export default function App() {
                   {activeFyShort}
                 </span>
               ) : (
-                <div className="w-24">
+                <div className="w-32">
                   <SearchableSelect
                     ariaLabel="Select Financial Year"
                     value={activeFy}
@@ -3467,13 +3474,19 @@ export default function App() {
                       handleSelectFy(val);
                       setFyLocked(true);
                     }}
-                    options={fyChoices.map((fy) => ({
-                      value: fy,
-                      label: fy.replace(/^FY\s+/i, ''),
-                    }))}
-                    searchPlaceholder="FY..."
+                    options={[
+                      {
+                        value: ALL_FY_VALUE,
+                        label: 'ALL FYs (Combined)',
+                      },
+                      ...fyChoices.map((fy) => ({
+                        value: fy,
+                        label: fy.replace(/^FY\s+/i, ''),
+                      })),
+                    ]}
+                    searchPlaceholder="FY or ALL..."
                     buttonClassName="bg-[#082A66] border-amber-300 px-1.5 py-0.5 text-[11px] font-extrabold font-mono-num text-amber-200"
-                    menuClassName="min-w-[150px]"
+                    menuClassName="min-w-[180px]"
                   />
                 </div>
               )}

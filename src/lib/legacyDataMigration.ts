@@ -223,7 +223,7 @@ const INVOICE_TYPED_KEYS = new Set([
   'interstate', 'gstPaidBy', 'gstRate', 'cgstAmt', 'sgstAmt', 'igstAmt', 'totalTax',
   'freightCharges', 'insuranceCharge', 'collCharge', 'loadingCharge', 'detentionCharges',
   'unloadingCharges', 'surchargeAmt', 'stCharges', 'fumigationCharge', 'extraCharge',
-  'grossBillAmount', 'advanceReceived', 'advanceMode', 'fullPaymentMode', 'grandTotal',
+  'grossBillAmount', 'advanceReceived', 'advanceMode', 'fullPaymentMode', 'tdsRatePct', 'tdsAmount', 'netReceivableAfterTds', 'grandTotal',
   'manualTotalOverride', 'paidAmount', 'status', 'remarks', 'billFootnote', 'additionalNotes',
   'copyCount', 'consignmentRows', 'annexureLorries', 'selectedBankId', 'branchOfficeId',
 ]);

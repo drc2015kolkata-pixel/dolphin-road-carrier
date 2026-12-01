@@ -723,8 +723,9 @@ export async function runAiDeepFormulaAndBugRepair(params: {
       lh.advancePaid = totalAdv;
     }
     if (!lh.financialYear) {
-      patch.financialYear = activeFy;
-      lh.financialYear = activeFy;
+      const repairFy = activeFy === 'ALL_FY' ? getDynamicFinancialYear(String(lh.cnDate || '')) : activeFy;
+      patch.financialYear = repairFy;
+      lh.financialYear = repairFy;
     }
     if (Object.keys(patch).length > 0 && typeof lh.id === 'string') {
       repairedCount += 1;
@@ -755,8 +756,9 @@ export async function runAiDeepFormulaAndBugRepair(params: {
       inv.grandTotal = baseSum;
     }
     if (!inv.financialYear) {
-      patch.financialYear = activeFy;
-      inv.financialYear = activeFy;
+      const repairFy = activeFy === 'ALL_FY' ? getDynamicFinancialYear(String(inv.invoiceDate || '')) : activeFy;
+      patch.financialYear = repairFy;
+      inv.financialYear = repairFy;
     }
     if (Object.keys(patch).length > 0 && typeof inv.id === 'string') {
       repairedCount += 1;
@@ -773,8 +775,9 @@ export async function runAiDeepFormulaAndBugRepair(params: {
       tx.amount = rounded;
     }
     if (!tx.financialYear) {
-      patch.financialYear = activeFy;
-      tx.financialYear = activeFy;
+      const repairFy = activeFy === 'ALL_FY' ? getDynamicFinancialYear(String(tx.txDate || '')) : activeFy;
+      patch.financialYear = repairFy;
+      tx.financialYear = repairFy;
     }
     if (Object.keys(patch).length > 0 && typeof tx.id === 'string') {
       repairedCount += 1;

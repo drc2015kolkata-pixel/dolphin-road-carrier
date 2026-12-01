@@ -12,9 +12,11 @@ import {
   Vehicle,
 } from '../types/erp';
 import {
+  ALL_FY_VALUE,
   formatDateDDMMYYYY,
   formatINR,
   getDynamicFinancialYear,
+  isAllFinancialYears,
   normalizeFyLabel,
   roundPaise,
   todayISO,
@@ -135,9 +137,34 @@ function resolveOpeningBalance(
   partyObj?: Party | null,
   defaultSide: 'Dr' | 'Cr' = 'Dr'
 ): { amount: number; side: 'Dr' | 'Cr' } {
+  const targetLower = normKey(accountName);
+
+  if (isAllFinancialYears(fy)) {
+    if (partyObj && Number(partyObj.openingBalance || 0) > 0) {
+      return {
+        amount: roundPaise(Math.abs(Number(partyObj.openingBalance) || 0)),
+        side: partyObj.balanceType === 'Cr' ? 'Cr' : 'Dr',
+      };
+    }
+    const allFyKeys = Object.keys(company.fyOpeningBalances || {}).sort((a, b) => a.localeCompare(b));
+    for (const fyKey of allFyKeys) {
+      const fyOpenings = company.fyOpeningBalances?.[fyKey] || {};
+      const match =
+        (entityId ? fyOpenings[entityId] : undefined) ||
+        fyOpenings[accountName] ||
+        Object.entries(fyOpenings).find(([k]) => normKey(k) === targetLower)?.[1];
+      if (match && Number(match.amount || 0) > 0) {
+        return {
+          amount: roundPaise(Math.max(0, Number(match.amount) || 0)),
+          side: match.balanceType === 'Cr' ? 'Cr' : 'Dr',
+        };
+      }
+    }
+    return { amount: 0, side: defaultSide };
+  }
+
   const normFy = normalizeFyLabel(fy);
   const fyOpenings = company.fyOpeningBalances?.[normFy] || {};
-  const targetLower = normKey(accountName);
 
   const exactByKey =
     (entityId ? fyOpenings[entityId] : undefined) ||
@@ -162,6 +189,9 @@ function resolveOpeningBalance(
 }
 
 export function getFyDateBounds(fy: string): { from: string; to: string } {
+  if (isAllFinancialYears(fy) || fy === ALL_FY_VALUE) {
+    return { from: '2000-04-01', to: '2099-03-31' };
+  }
   const clean = normalizeFyLabel(fy);
   const m = clean.match(/(\d{4})-(\d{2})/);
   if (m) {
@@ -261,8 +291,10 @@ interface LedgerDatasetIndex {
   invByParty: Map<string, Invoice[]>;
   brByParty: Map<string, BankReceiptRecord[]>;
   brMatchedInvSet: Set<string>;
+  brTdsInvSet: Set<string>;
   txByParty: Map<string, TransactionRecord[]>;
   txLinkedInvSet: Set<string>;
+  txTdsInvSet: Set<string>;
   lhByCnNo: Map<string, LorryHire[]>;
   lhByBroker: Map<string, LorryHire[]>;
   lhByOwner: Map<string, LorryHire[]>;
@@ -356,18 +388,30 @@ function getLedgerDatasetIndex(params: {
 
   const brByParty = new Map<string, BankReceiptRecord[]>();
   const brMatchedInvSet = new Set<string>();
+  const brTdsInvSet = new Set<string>();
   for (const br of params.bankReceipts) {
     pushBucket(brByParty, normKey(br.partyName), br);
     if (br.appliedToInvoice && br.matchedInvoiceNo) {
       brMatchedInvSet.add(br.matchedInvoiceNo);
+      if (Number(br.tdsAmount || 0) > 0) {
+        brTdsInvSet.add(br.matchedInvoiceNo);
+      }
     }
   }
 
   const txByParty = new Map<string, TransactionRecord[]>();
   const txLinkedInvSet = new Set<string>();
+  const txTdsInvSet = new Set<string>();
   for (const tx of params.transactions) {
     pushBucket(txByParty, normKey(tx.partyName), tx);
-    if (tx.linkedInvoiceNo) txLinkedInvSet.add(tx.linkedInvoiceNo);
+    if (tx.linkedInvoiceNo) {
+      tx.linkedInvoiceNo.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => {
+        txLinkedInvSet.add(invNo);
+        if (Number(tx.tdsAmount || 0) > 0) {
+          txTdsInvSet.add(invNo);
+        }
+      });
+    }
   }
 
   const lhByCnNo = new Map<string, LorryHire[]>();
@@ -431,8 +475,10 @@ function getLedgerDatasetIndex(params: {
     invByParty,
     brByParty,
     brMatchedInvSet,
+    brTdsInvSet,
     txByParty,
     txLinkedInvSet,
+    txTdsInvSet,
     lhByCnNo,
     lhByBroker,
     lhByOwner,
@@ -585,6 +631,7 @@ export function computeTallyRoleLedger(params: {
 
       const advAmt = roundPaise(Number(inv.advanceReceived || 0));
       const paidAmt = roundPaise(Number(inv.paidAmount || 0));
+      const invTdsAmt = roundPaise(Number(inv.tdsAmount || 0));
       if (paidAmt > 0 && !idx.txLinkedInvSet.has(inv.invoiceNo)) {
         const coveredByBr = idx.brMatchedInvSet.has(inv.invoiceNo);
         if (!coveredByBr) {
@@ -601,6 +648,24 @@ export function computeTallyRoleLedger(params: {
           });
           totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + paidAmt);
         }
+      }
+      if (
+        invTdsAmt > 0 &&
+        !idx.brTdsInvSet.has(inv.invoiceNo) &&
+        !idx.txTdsInvSet.has(inv.invoiceNo)
+      ) {
+        rawItems.push({
+          id: `inv_tds_${inv.id}`,
+          date: inv.invoiceDate || todayISO(),
+          particulars: `TDS u/s 194C Deducted (${inv.tdsRatePct || 0}%) · ${inv.invoiceNo}`,
+          narration: `Being TDS u/s 194C of Rs.${formatINR(invTdsAmt)} tracked on Bill ${inv.invoiceNo} for ${accountName}.`,
+          voucherType: 'Journal',
+          voucherNo: `TDS-${inv.invoiceNo}`,
+          debit: 0,
+          credit: invTdsAmt,
+          tds: invTdsAmt,
+        });
+        totalTds = roundPaise(totalTds + invTdsAmt);
       }
     });
 

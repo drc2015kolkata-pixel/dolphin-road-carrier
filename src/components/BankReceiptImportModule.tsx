@@ -25,7 +25,14 @@ import {
   removeDocument,
   upsertDocument,
 } from '../lib/firestoreStore';
-import { formatDateDDMMYYYY, formatINR, makeSafeDocId, todayISO } from '../lib/formatters';
+import {
+  formatDateDDMMYYYY,
+  formatINR,
+  makeSafeDocId,
+  matchesSelectedFinancialYear,
+  resolveSaveFinancialYear,
+  todayISO,
+} from '../lib/formatters';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import { validateSafeUploadFile } from '../lib/gstinValidator';
 import {
@@ -96,8 +103,8 @@ export function extractCreditReceiptsFromRows(params: {
   ownerUid: string;
 }): BankReceiptRecord[] {
   const results: BankReceiptRecord[] = [];
-  const fyInvoices = params.invoices.filter(
-    (inv) => !inv.financialYear || inv.financialYear === params.activeFy
+  const fyInvoices = params.invoices.filter((inv) =>
+    matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, params.activeFy)
   );
 
   params.rows.forEach((row, idx) => {
@@ -171,7 +178,7 @@ export function extractCreditReceiptsFromRows(params: {
         .toLowerCase()
         .split(/\s+/)
         .filter((w) => w.length >= 4);
-      const pending = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0));
+      const pending = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
 
       if (invNoClean && combinedText.includes(invNoClean)) {
         matchedInv = inv;
@@ -228,7 +235,7 @@ export function extractCreditReceiptsFromRows(params: {
 
     results.push({
       id: `brec_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-      financialYear: params.activeFy,
+      financialYear: resolveSaveFinancialYear(params.activeFy, receiptDate),
       receiptDate,
       bankAccountName: params.bankAccountName,
       partyName: resolvedPartyName,
@@ -344,8 +351,8 @@ export function parseBankCreditAlertText(
     partyHint = fromMatch[1].replace(/[.,\s]+$/, '').trim();
   }
 
-  const fyInvoices = invoices.filter(
-    (inv) => !inv.financialYear || inv.financialYear === activeFy
+  const fyInvoices = invoices.filter((inv) =>
+    matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy)
   );
   const searchPool = [
     ...fyInvoices.filter((inv) => inv.status !== 'Paid'),
@@ -447,13 +454,16 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
   const fyReceipts = useMemo(
     () =>
       bankReceipts
-        .filter((r) => r.financialYear === activeFy)
+        .filter((r) => matchesSelectedFinancialYear(r.financialYear, r.receiptDate, activeFy))
         .sort((a, b) => (b.receiptDate || '').localeCompare(a.receiptDate || '')),
     [bankReceipts, activeFy]
   );
 
   const fyInvoices = useMemo(
-    () => invoices.filter((i) => !i.financialYear || i.financialYear === activeFy),
+    () =>
+      invoices.filter((i) =>
+        matchesSelectedFinancialYear(i.financialYear, i.invoiceDate, activeFy)
+      ),
     [invoices, activeFy]
   );
 
@@ -597,11 +607,12 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
           if (remainingGross <= 0) break;
           const total = Number(inv.grandTotal || 0);
           const already = Number(inv.paidAmount || 0);
-          const due = Math.max(0, Math.round((total - already) * 100) / 100);
+          const invTds = Number(inv.tdsAmount || 0);
+          const due = Math.max(0, Math.round((total - already - invTds) * 100) / 100);
           const applyHere = Math.min(due > 0 ? due : remainingGross, remainingGross);
           const nextPaid = Math.min(total, Math.round((already + applyHere) * 100) / 100);
-          nextStatus = nextPaid >= total - 1 ? 'Paid' : 'Partial';
-          lastTotalRemaining += Math.max(0, Math.round((total - nextPaid) * 100) / 100);
+          nextStatus = nextPaid + invTds >= total - 1 ? 'Paid' : 'Partial';
+          lastTotalRemaining += Math.max(0, Math.round((total - nextPaid - invTds) * 100) / 100);
           await upsertDocument(
             'invoices',
             inv.id,

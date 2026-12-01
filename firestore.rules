@@ -406,6 +406,9 @@ service cloud.firestore {
         isValidOptNum(data, 'advanceReceived') &&
         isValidOptStr(data, 'advanceMode', 60) &&
         isValidOptStr(data, 'fullPaymentMode', 60) &&
+        isValidOptNum(data, 'tdsRatePct') &&
+        isValidOptNum(data, 'tdsAmount') &&
+        isValidOptNum(data, 'netReceivableAfterTds') &&
         (data.grandTotal is int || data.grandTotal is float) &&
         isValidOptBool(data, 'manualTotalOverride') &&
         isValidOptStr(data, 'creditDebitReason', 300) &&
@@ -437,6 +440,7 @@ service cloud.firestore {
           'billingCountry', 'sac', 'reverseCharge', 'interstate', 'gstPaidBy', 'gstRate', 'cgstAmt', 'sgstAmt', 'igstAmt', 'totalTax',
           'freightCharges', 'insuranceCharge', 'collCharge', 'loadingCharge', 'detentionCharges', 'unloadingCharges', 'surchargeAmt',
           'stCharges', 'fumigationCharge', 'extraCharge', 'grossBillAmount', 'advanceReceived', 'advanceMode', 'fullPaymentMode',
+          'tdsRatePct', 'tdsAmount', 'netReceivableAfterTds',
           'grandTotal', 'manualTotalOverride', 'creditDebitReason',
           'paidAmount', 'status', 'remarks', 'billFootnote', 'additionalNotes', 'copyCount', 'consignmentRows', 'annexureLorries',
           'selectedBankId', 'branchOfficeId', 'branchCode', 'createdByStaff', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
@@ -1254,6 +1258,7 @@ service cloud.firestore {
             'billingCountry', 'sac', 'reverseCharge', 'interstate', 'gstPaidBy', 'gstRate', 'cgstAmt', 'sgstAmt', 'igstAmt', 'totalTax',
             'freightCharges', 'insuranceCharge', 'collCharge', 'loadingCharge', 'detentionCharges', 'unloadingCharges', 'surchargeAmt',
             'stCharges', 'fumigationCharge', 'extraCharge', 'grossBillAmount', 'advanceReceived', 'advanceMode', 'fullPaymentMode',
+            'tdsRatePct', 'tdsAmount', 'netReceivableAfterTds',
             'grandTotal', 'manualTotalOverride', 'creditDebitReason',
             'paidAmount', 'status', 'remarks', 'billFootnote', 'additionalNotes', 'copyCount', 'consignmentRows', 'annexureLorries',
             'selectedBankId', 'branchOfficeId', 'branchCode', 'extra_data', 'updatedAt'

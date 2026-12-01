@@ -60,9 +60,16 @@ export function todayISO(): string {
 }
 
 export const PRECREATED_FYS = ['FY 2025-26', 'FY 2026-27', 'FY 2027-28'] as const;
+export const ALL_FY_VALUE = 'ALL_FY';
+
+export function isAllFinancialYears(fy?: string | null): boolean {
+  const s = String(fy || '').trim().toUpperCase();
+  return s === ALL_FY_VALUE || s === 'ALL' || s === 'ALL FYS' || s === 'COMBINED' || s === 'FY ALL_FY';
+}
 
 export function normalizeFyLabel(raw?: string): string {
   if (!raw) return 'FY 2026-27';
+  if (isAllFinancialYears(raw)) return ALL_FY_VALUE;
   const s = String(raw).trim().toUpperCase();
   const fullMatch = s.match(/(\d{4})\s*[-–\/]\s*(\d{2,4})/);
   if (fullMatch) {
@@ -91,7 +98,19 @@ export function resolveFinancialYearFromDate(dateStr?: string): string {
   return getDynamicFinancialYear(dateStr);
 }
 
+/**
+ * Resolves a concrete Financial Year string when persisting a record to Firestore/IDB.
+ * Never returns 'ALL_FY' — derives the exact FY from dateStr or the current calendar FY.
+ */
+export function resolveSaveFinancialYear(activeFy: string | undefined, dateStr?: string): string {
+  if (isAllFinancialYears(activeFy) || !activeFy) {
+    return getDynamicFinancialYear(dateStr);
+  }
+  return normalizeFyLabel(activeFy);
+}
+
 export function getFyShortCode(fy: string): string {
+  if (isAllFinancialYears(fy)) return 'ALL FYs';
   const norm = normalizeFyLabel(fy);
   const m = norm.match(/(\d{4})-(\d{2})/);
   if (m) return `${m[1].slice(-2)}-${m[2]}`;
@@ -103,6 +122,7 @@ export function matchesSelectedFinancialYear(
   dateStr: string | undefined,
   activeFy: string
 ): boolean {
+  if (isAllFinancialYears(activeFy)) return true;
   const target = normalizeFyLabel(activeFy);
   if (explicitFy && explicitFy.trim()) {
     return normalizeFyLabel(explicitFy) === target;
@@ -126,7 +146,7 @@ export function getAvailableFinancialYears(extraFys: Array<string | undefined | 
     `FY ${currentStart + 1}-${String((currentStart + 2) % 100).padStart(2, '0')}`,
   ]);
   for (const raw of extraFys) {
-    if (raw && String(raw).trim()) {
+    if (raw && String(raw).trim() && !isAllFinancialYears(String(raw))) {
       set.add(normalizeFyLabel(String(raw)));
     }
   }
@@ -141,6 +161,7 @@ export function matchesMasterFinancialYear(
   explicitFy: string | undefined | null,
   activeFy: string
 ): boolean {
+  if (isAllFinancialYears(activeFy)) return true;
   if (!explicitFy || !String(explicitFy).trim()) return true;
   return normalizeFyLabel(String(explicitFy)) === normalizeFyLabel(activeFy);
 }

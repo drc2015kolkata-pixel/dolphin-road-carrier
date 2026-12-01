@@ -53,9 +53,11 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   getFyShortCode,
+  isAllFinancialYears,
   makeSafeDocId,
   normalizeFyLabel,
   resolveFinancialYearFromDate,
+  resolveSaveFinancialYear,
   todayISO,
 } from '../lib/formatters';
 import {
@@ -276,7 +278,10 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   }, []);
 
   const nextSequentialCnNo = useMemo(() => {
-    const activeFyNorm = normalizeFyLabel(activeFy);
+    const activeFyNorm = isAllFinancialYears(activeFy)
+      ? resolveSaveFinancialYear(activeFy)
+      : normalizeFyLabel(activeFy);
+    const serialFyShort = getFyShortCode(activeFyNorm);
     const prefix = (company.serialConfig?.ftlCnPrefix || branchPrefix || 'KOL').trim().toUpperCase();
     const startNo = Number(company.serialConfig?.ftlCnStart || 147);
     let maxNum = 0;
@@ -292,8 +297,8 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       maxNum = dbfSerialStats.maxCnNum;
     }
     const nextNum = Math.max(startNo, maxNum > 0 ? maxNum + 1 : startNo);
-    return `${prefix}-${nextNum}/${fyShort}`;
-  }, [consignments, activeFy, company.serialConfig, branchPrefix, fyShort, dbfSerialStats]);
+    return `${prefix}-${nextNum}/${serialFyShort}`;
+  }, [consignments, activeFy, company.serialConfig, branchPrefix, dbfSerialStats]);
 
   const [autoAtomicCn, setAutoAtomicCn] = useState(true);
   const [cnNo, setCnNo] = useState(() => nextSequentialCnNo);
@@ -746,7 +751,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
         if (result.cnDate) {
           setCnDate(result.cnDate);
           const detectedFy = resolveFinancialYearFromDate(result.cnDate);
-          if (normalizeFyLabel(detectedFy) !== normalizeFyLabel(activeFy)) {
+          if (!isAllFinancialYears(activeFy) && normalizeFyLabel(detectedFy) !== normalizeFyLabel(activeFy)) {
             setOcrFyMismatch({ detectedFy, detectedDate: result.cnDate });
           }
         }
@@ -1649,7 +1654,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   const buildPayload = (resolvedCnNo?: string): Omit<ConsignmentNote, 'id' | 'createdAt' | 'updatedAt'> => ({
     cnNo: (resolvedCnNo || cnNo).trim().slice(0, 40),
     cnDate,
-    financialYear: normalizeFyLabel(activeFy),
+    financialYear: resolveSaveFinancialYear(activeFy, cnDate),
     division,
     billedAtBranch: billedAtBranch.trim().slice(0, 80),
     deliveryOffice: deliveryOffice.trim().slice(0, 200),

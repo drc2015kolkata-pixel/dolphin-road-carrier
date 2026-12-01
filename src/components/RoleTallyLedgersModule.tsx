@@ -49,7 +49,7 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   makeSafeDocId,
-  normalizeFyLabel,
+  resolveSaveFinancialYear,
   roundPaise,
   todayISO,
 } from '../lib/formatters';
@@ -432,7 +432,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
     setSaving(true);
     setStatusMsg('');
     try {
-      const fyKey = normalizeFyLabel(activeFy);
+      const fyKey = resolveSaveFinancialYear(activeFy);
       const existingMap = { ...(company.fyOpeningBalances || {}) };
       const existingFy = { ...(existingMap[fyKey] || {}) };
       const storeKey = selectedEntityId || selectedName.trim();
@@ -651,7 +651,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
     setSaving(true);
     setStatusMsg('');
     try {
-      const fyNorm = normalizeFyLabel(activeFy);
+      const fyNorm = resolveSaveFinancialYear(activeFy, directEntryDate || todayISO());
       if (directEntryKind === 'Opening') {
         const existingMap = { ...(company.fyOpeningBalances || {}) };
         const existingFy = { ...(existingMap[fyNorm] || {}) };

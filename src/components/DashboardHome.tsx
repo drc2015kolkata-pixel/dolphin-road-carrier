@@ -45,8 +45,10 @@ import {
 import {
   formatDateDDMMYYYY,
   formatINR,
+  isAllFinancialYears,
   makeSafeDocId,
   normalizeFyLabel,
+  resolveSaveFinancialYear,
   todayISO,
 } from '../lib/formatters';
 import {
@@ -180,6 +182,8 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
   const [utrNo, setUtrNo] = useState('');
   const [chequeNo, setChequeNo] = useState('');
   const [referenceNo, setReferenceNo] = useState('');
+  const [tdsAmount, setTdsAmount] = useState('');
+  const [linkedCnNo, setLinkedCnNo] = useState('');
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<string[]>([]);
   const [editingTxId, setEditingTxId] = useState<string | null>(null);
   const [editingTxCode, setEditingTxCode] = useState<string>('');
@@ -191,6 +195,9 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
   const [voucherOrientation, setVoucherOrientation] = useState<PrintOrientation>('l');
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [voucherCategoryFilter, setVoucherCategoryFilter] = useState<
+    'ALL' | 'PARTY_RECEIPT' | 'LORRY_PAY' | 'OFFICE_EXP'
+  >('ALL');
   const debouncedSearch = useDebouncedValue(searchQuery, 200);
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [quickActionsOpen, setQuickActionsOpen] = useState(true);
@@ -210,7 +217,8 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     const cleanParty = partyName.trim().toLowerCase();
     return invoices
       .filter((inv) => {
-        const due = Math.round((Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) * 100) / 100;
+        if (inv.status === 'Paid') return false;
+        const due = Math.round((Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)) * 100) / 100;
         if (due <= 0.5) return false;
         if (!cleanParty) return true;
         return String(inv.partyName || '').trim().toLowerCase() === cleanParty;
@@ -232,7 +240,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     const nextBills = partyUnpaidInvoices.filter((i) => nextIds.includes(i.id));
     if (nextBills.length > 0) {
       const dueSum = nextBills.reduce(
-        (s, i) => s + Math.max(0, Number(i.grandTotal || 0) - Number(i.paidAmount || 0)),
+        (s, i) => s + Math.max(0, Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)),
         0
       );
       setAmount(String(Math.round(dueSum * 100) / 100));
@@ -288,10 +296,13 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         utrNo,
         chequeNo,
         referenceNo,
+        tdsAmount: Number(tdsAmount || 0) || undefined,
         linkedInvoiceNo:
           selectedInvoicesList.length > 0
             ? selectedInvoicesList.map((i) => i.invoiceNo).join(', ')
-            : undefined,
+            : linkedCnNo.trim()
+              ? `CN ${linkedCnNo.trim()}`
+              : undefined,
       }),
     [
       txType,
@@ -304,12 +315,18 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       utrNo,
       chequeNo,
       referenceNo,
+      tdsAmount,
+      linkedCnNo,
       selectedInvoicesList,
     ]
   );
 
   const { totalIncome, totalExpense, cashBalance, bankBalance } = useMemo(() => {
-    const fyOpenings = company.fyOpeningBalances?.[normalizeFyLabel(activeFy)] || {};
+    const fyKeys = isAllFinancialYears(activeFy)
+      ? Object.keys(company.fyOpeningBalances || {}).sort((a, b) => a.localeCompare(b))
+      : [normalizeFyLabel(activeFy)];
+    const firstKey = fyKeys[0];
+    const fyOpenings = (firstKey ? company.fyOpeningBalances?.[firstKey] : undefined) || {};
     let cash = Number(fyOpenings['__CASH__']?.amount || 0);
     if (fyOpenings['__CASH__']?.balanceType === 'Cr') cash = -cash;
     let bank = Number(fyOpenings['__BANK__']?.amount || 0);
@@ -333,22 +350,62 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     return { totalIncome: inc, totalExpense: exp, cashBalance: cash, bankBalance: bank };
   }, [transactions, company.fyOpeningBalances, activeFy]);
 
+  const cnVoucherOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const opts: Array<{ value: string; label: string }> = [{ value: '', label: 'None / General Voucher' }];
+    lorryHires.forEach((lh) => {
+      const cn = String(lh.cnNo || '').trim();
+      if (!cn || seen.has(cn.toUpperCase())) return;
+      seen.add(cn.toUpperCase());
+      opts.push({
+        value: cn,
+        label: `${cn} · ${lh.truckNo || '-'} (${lh.ownerName || lh.brokerName || 'Fleet'})`,
+      });
+    });
+    consignments.forEach((cnRec) => {
+      const cn = String(cnRec.cnNo || '').trim();
+      if (!cn || seen.has(cn.toUpperCase())) return;
+      seen.add(cn.toUpperCase());
+      opts.push({
+        value: cn,
+        label: `${cn} · ${cnRec.truckNo || '-'} (${cnRec.consignorName || 'Party'})`,
+      });
+    });
+    return opts;
+  }, [lorryHires, consignments]);
+
+  const classifyVoucherBucket = (t: TransactionRecord): 'PARTY_RECEIPT' | 'LORRY_PAY' | 'OFFICE_EXP' => {
+    if (t.txType === 'Income') return 'PARTY_RECEIPT';
+    const head = `${t.ledgerAccount || ''} ${t.narration || ''}`.toLowerCase();
+    if (
+      /lorry|hire|challan|truck|broker|owner|halting|detention|advance/.test(head) ||
+      Boolean(t.linkedCnNo)
+    ) {
+      return 'LORRY_PAY';
+    }
+    return 'OFFICE_EXP';
+  };
+
   // Pre-indexed search index + descending date sort
   const indexedTransactions = useMemo(() => {
     const sorted = [...transactions].sort((a, b) => (b.txDate || '').localeCompare(a.txDate || ''));
     return sorted.map((t) => ({
       item: t,
-      searchHaystack: `${t.txCode || ''} ${t.partyName || ''} ${t.narration || ''} ${t.paymentMode || ''} ${t.txType || ''} ${t.branchCode || ''}`.toLowerCase(),
+      bucket: classifyVoucherBucket(t),
+      searchHaystack: `${t.txCode || ''} ${t.partyName || ''} ${t.ledgerAccount || ''} ${t.linkedCnNo || ''} ${t.linkedInvoiceNo || ''} ${t.narration || ''} ${t.paymentMode || ''} ${t.txType || ''} ${t.branchCode || ''}`.toLowerCase(),
     }));
   }, [transactions]);
 
   const filteredTransactions = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
-    if (!q) return indexedTransactions.map((x) => x.item);
     return indexedTransactions
-      .filter((x) => x.searchHaystack.includes(q))
+      .filter((x) => {
+        if (voucherCategoryFilter !== 'ALL' && x.bucket !== voucherCategoryFilter) return false;
+        if (q && !x.searchHaystack.includes(q)) return false;
+        return true;
+      })
       .map((x) => x.item);
-  }, [indexedTransactions, debouncedSearch]);
+  }, [indexedTransactions, debouncedSearch, voucherCategoryFilter]);
 
   const handleSaveTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -374,6 +431,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
               ).formattedNo;
 
       const primaryRef = (upiRefId || utrNo || chequeNo || referenceNo).trim();
+      const tdsNum = Math.max(0, Math.round((Number(tdsAmount) || 0) * 100) / 100);
       const linkedNos = selectedInvoicesList.map((i) => i.invoiceNo);
       const finalNarration = (
         narrationManual && narration.trim() ? narration.trim() : autoGeneratedNarration
@@ -386,18 +444,19 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         {
           txCode,
           txDate,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, txDate),
           txType,
           ledgerAccount: ledgerAccount.slice(0, 100),
           partyName: partyName.trim().slice(0, 180),
           amount: numAmt,
+          tdsAmount: tdsNum,
           narration: finalNarration,
           paymentMode: paymentMode.slice(0, 60),
           referenceNo: primaryRef.slice(0, 80),
           upiRefId: upiRefId.trim().slice(0, 80),
           utrNo: utrNo.trim().slice(0, 80),
           chequeNo: chequeNo.trim().slice(0, 40),
-          linkedCnNo: '',
+          linkedCnNo: linkedCnNo.trim().slice(0, 40),
           linkedInvoiceNo: linkedNos.join(', '),
           linkedInvoiceNos: linkedNos,
           branchCode: activeBranchCode,
@@ -407,17 +466,19 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         !editingTxId
       );
 
-      // Multi-bill settlement: allocate voucher amount across all checked Tax Invoices
+      // Multi-bill settlement: allocate cash + TDS across checked Tax Invoices
       if (txType === 'Income' && selectedInvoicesList.length > 0 && !editingTxId) {
         let remainingToApply = Math.round(numAmt * 100) / 100;
         for (const inv of selectedInvoicesList) {
           if (remainingToApply <= 0) break;
           const total = Number(inv.grandTotal || 0);
           const alreadyPaid = Number(inv.paidAmount || 0);
-          const due = Math.max(0, Math.round((total - alreadyPaid) * 100) / 100);
+          const invTds = Number(inv.tdsAmount || 0);
+          const due = Math.max(0, Math.round((total - alreadyPaid - invTds) * 100) / 100);
           const applyHere = Math.min(due > 0 ? due : remainingToApply, remainingToApply);
           const nextPaid = Math.min(total, Math.round((alreadyPaid + applyHere) * 100) / 100);
-          const nextStatus: Invoice['status'] = nextPaid >= total - 1 ? 'Paid' : 'Partial';
+          const nextStatus: Invoice['status'] =
+            nextPaid + invTds + tdsNum >= total - 1 ? 'Paid' : 'Partial';
           await upsertDocument(
             'invoices',
             inv.id,
@@ -435,7 +496,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         action: editingTxId ? `Rectified ${txType}` : `Recorded ${txType}`,
         module: 'Accounts',
         docRefCode: txCode,
-        summary: `${txType} ₹${formatINR(numAmt)} · ${partyName.trim()} (${paymentMode}${primaryRef ? ` · ${primaryRef}` : ''})${linkedNos.length ? ` · Bills: ${linkedNos.join(', ')}` : ''}`,
+        summary: `${txType} ₹${formatINR(numAmt)}${tdsNum > 0 ? ` (TDS ₹${formatINR(tdsNum)})` : ''} · ${partyName.trim()} (${paymentMode}${primaryRef ? ` · ${primaryRef}` : ''})${linkedNos.length ? ` · Bills: ${linkedNos.join(', ')}` : ''}${linkedCnNo.trim() ? ` · CN: ${linkedCnNo.trim()}` : ''}`,
         staffCode: activeStaffCode,
         staffName: activeStaffName,
         branchCode: activeBranchCode,
@@ -443,11 +504,13 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       });
 
       setVoucherMsg(
-        `${editingTxId ? 'Rectified' : 'Saved'} Voucher ${txCode} (₹${formatINR(numAmt)})${linkedNos.length ? ` · Settled Bills: ${linkedNos.join(', ')}` : ''}.`
+        `${editingTxId ? 'Rectified' : 'Saved'} Voucher ${txCode} (₹${formatINR(numAmt)}${tdsNum > 0 ? ` + TDS ₹${formatINR(tdsNum)}` : ''})${linkedNos.length ? ` · Settled Bills: ${linkedNos.join(', ')}` : ''}${linkedCnNo.trim() ? ` · CN ${linkedCnNo.trim()}` : ''}.`
       );
       setPartyName('');
       setSelectedPartyId('');
       setAmount('');
+      setTdsAmount('');
+      setLinkedCnNo('');
       setNarration('');
       setNarrationManual(false);
       setUpiRefId('');
@@ -469,6 +532,8 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setPartyName('');
     setSelectedPartyId('');
     setAmount('');
+    setTdsAmount('');
+    setLinkedCnNo('');
     setTxDate(todayISO());
     setNarration('');
     setNarrationManual(false);
@@ -513,6 +578,8 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setUtrNo(target.utrNo || '');
     setChequeNo(target.chequeNo || '');
     setReferenceNo(target.referenceNo || '');
+    setTdsAmount(target.tdsAmount ? String(target.tdsAmount) : '');
+    setLinkedCnNo(target.linkedCnNo || '');
 
     const targetBillNos = new Set<string>(
       [
@@ -605,7 +672,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       },
       {
         key: 'partyName',
-        header: 'Party Name',
+        header: 'Party / Account',
         cellClassName: 'font-medium',
         render: (tx) => (
           <div>
@@ -615,6 +682,11 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 [{tx.branchCode}]
               </span>
             )}
+            <div className="text-[10px] opacity-75">
+              {tx.ledgerAccount}
+              {tx.linkedCnNo ? ` · CN ${tx.linkedCnNo}` : ''}
+              {tx.linkedInvoiceNo ? ` · Bill ${tx.linkedInvoiceNo}` : ''}
+            </div>
           </div>
         ),
       },
@@ -623,7 +695,16 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         header: 'Amount (₹)',
         align: 'right',
         cellClassName: 'font-mono-num font-semibold whitespace-nowrap',
-        render: (tx) => formatINR(tx.amount),
+        render: (tx) => (
+          <div>
+            <div>{formatINR(tx.amount)}</div>
+            {Number(tx.tdsAmount || 0) > 0 && (
+              <div className="text-[10px] text-indigo-700 font-semibold">
+                TDS {formatINR(tx.tdsAmount)}
+              </div>
+            )}
+          </div>
+        ),
       },
       {
         key: 'paymentMode',
@@ -933,7 +1014,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
           className="lg:col-span-12 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col"
         >
           <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
               <ArrowLeftRight className="w-4 h-4" />
               <span>
                 {editingTxId
@@ -944,16 +1025,60 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 Voucher No: {activeVoucherNoDisplay}
               </span>
             </div>
-            {transactions.length === 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                disabled={seeding}
-                onClick={handleSeedDemo}
-                className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs font-semibold text-white transition-colors cursor-pointer"
+                onClick={() => {
+                  setTxType('Income');
+                  setLedgerAccount('Customer A/c');
+                }}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                  txType === 'Income'
+                    ? 'bg-emerald-400 text-slate-950'
+                    : 'bg-white/15 hover:bg-white/25 text-white'
+                }`}
               >
-                {seeding ? 'Loading Sample Data...' : 'Load Sample DRC Data'}
+                Party Payment Receipt
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => {
+                  setTxType('Expense');
+                  setLedgerAccount('Lorry Hire Payable A/c');
+                }}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                  txType === 'Expense' && /lorry|hire|broker|owner/i.test(ledgerAccount)
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-white/15 hover:bg-white/25 text-white'
+                }`}
+              >
+                Lorry Advance / Balance
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTxType('Expense');
+                  setLedgerAccount('Office & Admin A/c');
+                }}
+                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                  txType === 'Expense' && !/lorry|hire|broker|owner/i.test(ledgerAccount)
+                    ? 'bg-rose-300 text-slate-950'
+                    : 'bg-white/15 hover:bg-white/25 text-white'
+                }`}
+              >
+                Office / Trip Expense
+              </button>
+              {transactions.length === 0 && (
+                <button
+                  type="button"
+                  disabled={seeding}
+                  onClick={handleSeedDemo}
+                  className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs font-semibold text-white transition-colors cursor-pointer"
+                >
+                  {seeding ? 'Loading Sample Data...' : 'Load Sample DRC Data'}
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-x-5 gap-y-3 text-xs">
@@ -1135,6 +1260,42 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
+
+            <div className="flex items-center gap-2">
+              <label className="w-28 text-slate-700 font-medium shrink-0">TDS Deducted (₹) :</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={tdsAmount}
+                onChange={(e) => setTdsAmount(e.target.value)}
+                placeholder="0.00 (194C TDS)"
+                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 md:col-span-2">
+              <label className="w-24 text-slate-700 font-medium shrink-0">Link CN / Truck :</label>
+              <SearchableSelect
+                ariaLabel="Link Voucher to CN or Truck"
+                value={linkedCnNo}
+                onChange={(nextCn) => {
+                  setLinkedCnNo(nextCn);
+                  if (nextCn && !partyName.trim()) {
+                    const lhMatch = lorryHires.find((h) => h.cnNo === nextCn);
+                    const cnMatch = consignments.find((c) => c.cnNo === nextCn);
+                    const autoParty =
+                      txType === 'Expense'
+                        ? lhMatch?.brokerName || lhMatch?.ownerName || cnMatch?.brokerName || cnMatch?.ownerName
+                        : cnMatch?.billingPartyName || cnMatch?.consignorName;
+                    if (autoParty) setPartyName(autoParty);
+                  }
+                }}
+                options={cnVoucherOptions}
+                searchPlaceholder="Optional CN / Truck link..."
+                className="flex-1 min-w-0"
+              />
+            </div>
           </div>
 
           {/* Multi-Bill Voucher Checkboxes (Unpaid / Partial Tax Invoices) */}
@@ -1157,7 +1318,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
               <div className="max-h-28 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {partyUnpaidInvoices.slice(0, 20).map((inv) => {
                   const checked = selectedInvoiceIds.includes(inv.id);
-                  const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0));
+                  const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
                   return (
                     <label
                       key={inv.id}
@@ -1311,9 +1472,32 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
           } bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden`}
         >
           <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold">
+            <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
               <Search className="w-4 h-4" />
               <span>Transaction Records ({filteredTransactions.length})</span>
+              <div className="flex flex-wrap items-center gap-1 ml-1">
+                {(
+                  [
+                    { id: 'ALL', label: 'All Vouchers' },
+                    { id: 'PARTY_RECEIPT', label: 'Party Receipts' },
+                    { id: 'LORRY_PAY', label: 'Lorry Adv/Bal' },
+                    { id: 'OFFICE_EXP', label: 'Office/Trip Exp' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setVoucherCategoryFilter(cat.id)}
+                    className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer transition-colors ${
+                      voucherCategoryFilter === cat.id
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="flex items-center gap-2">
               <label className="text-xs text-blue-100 font-medium">Search:</label>
@@ -1326,7 +1510,10 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
               />
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
+                onClick={() => {
+                  setSearchQuery('');
+                  setVoucherCategoryFilter('ALL');
+                }}
                 className="px-3 py-1 rounded bg-white text-slate-800 hover:bg-blue-50 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
               >
                 Show All

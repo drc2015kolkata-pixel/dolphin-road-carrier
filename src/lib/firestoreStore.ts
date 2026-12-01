@@ -36,6 +36,34 @@ import {
   wipeIndestructibleJournalAndQueue,
 } from './indestructibleStorage';
 import { SheetAccessLevel, SheetPermissionKey, StaffAccount } from '../types/erp';
+import {
+  getDynamicFinancialYear,
+  isAllFinancialYears,
+  normalizeFyLabel,
+  resolveSaveFinancialYear,
+} from './formatters';
+
+function normalizePersistedFyInPayload(obj: Record<string, unknown>): Record<string, unknown> {
+  if (!obj || typeof obj !== 'object') return obj;
+  if ('financialYear' in obj && isAllFinancialYears(String(obj.financialYear || ''))) {
+    const dateHint = String(
+      obj.cnDate ||
+        obj.invoiceDate ||
+        obj.txDate ||
+        obj.quotationDate ||
+        obj.receiptDate ||
+        obj.docketDate ||
+        obj.declarationDate ||
+        obj.entryDate ||
+        ''
+    );
+    return {
+      ...obj,
+      financialYear: resolveSaveFinancialYear(undefined, dateHint),
+    };
+  }
+  return obj;
+}
 
 export type CounterSerialType = 'cn' | 'invoice' | 'quotation' | 'tx';
 
@@ -843,9 +871,10 @@ export function emitErpDataSavedEvent(collectionName: string, action: string): v
 export async function upsertDocument(
   collectionName: string,
   id: string,
-  payload: Record<string, unknown>,
+  rawPayload: Record<string, unknown>,
   isNew: boolean
 ) {
+  const payload = normalizePersistedFyInPayload(rawPayload);
   const safeId = id.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 128);
   const now = Date.now();
 
@@ -987,8 +1016,9 @@ export async function upsertDocument(
 
 export async function bulkUpsertDocuments(
   collectionName: string,
-  items: Array<Record<string, unknown>>
+  rawItems: Array<Record<string, unknown>>
 ): Promise<number> {
+  const items = rawItems.map((r) => normalizePersistedFyInPayload(r));
   const now = Date.now();
   const currentList = ([...(collectionState.get(collectionName) || [])] as Array<
     Record<string, unknown> & { id: string }
@@ -1253,13 +1283,17 @@ export async function bulkRemoveDocuments(
 /**
  * Atomic server-side serial counter for collision-free numbering across 50+ concurrent operators.
  */
-export async function reserveNextSerialNumber(params: {
+export async function reserveNextSerialNumber(rawParams: {
   type: CounterSerialType;
   fy: string;
   branchCode: string;
   staffCode: string;
   ownerUid: string;
 }): Promise<{ formattedNo: string; seq: number }> {
+  const effectiveFy = isAllFinancialYears(rawParams.fy)
+    ? getDynamicFinancialYear()
+    : normalizeFyLabel(rawParams.fy);
+  const params = { ...rawParams, fy: effectiveFy };
   try {
     const res = await fetch('/api/erp/counter/next', {
       method: 'POST',

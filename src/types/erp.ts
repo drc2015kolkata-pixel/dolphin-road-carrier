@@ -515,6 +515,9 @@ export interface Invoice {
   advanceReceived?: number;
   advanceMode?: string;
   fullPaymentMode?: string;
+  tdsRatePct?: number;
+  tdsAmount?: number;
+  netReceivableAfterTds?: number;
   grandTotal: number;
   manualTotalOverride?: boolean;
   paidAmount: number;

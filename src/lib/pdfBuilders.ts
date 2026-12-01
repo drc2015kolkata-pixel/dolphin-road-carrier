@@ -1078,15 +1078,17 @@ function appendInvoicePagesToDoc(
     doc.setFontSize(8.8);
     doc.text('GRAND TOTAL :', descColStart + 4, gtLineY + 6.5);
     doc.text(formatINR(invoice.grandTotal || 0), M + cw - 3, gtLineY + 6.5, { align: 'right' });
-    if (Number(invoice.advanceReceived || 0) > 0) {
+    const invTdsAmt = Number(invoice.tdsAmount || 0);
+    const invAdvAmt = Number(invoice.advanceReceived || 0);
+    if (invTdsAmt > 0 || invAdvAmt > 0) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.8);
-      const netDue = Math.max(0, (invoice.grandTotal || 0) - Number(invoice.advanceReceived || 0));
-      doc.text(
-        `Adv Recd (${invoice.advanceMode || 'NEFT'}): Rs.${formatINR(invoice.advanceReceived)} | Net Due: Rs.${formatINR(netDue)}`,
-        descColStart + 4,
-        gtLineY + 11.5
-      );
+      doc.setFontSize(6.6);
+      const netDue = Math.max(0, (invoice.grandTotal || 0) - invTdsAmt - invAdvAmt);
+      const parts: string[] = [];
+      if (invTdsAmt > 0) parts.push(`Less TDS (${invoice.tdsRatePct || 0}%): Rs.${formatINR(invTdsAmt)}`);
+      if (invAdvAmt > 0) parts.push(`Adv (${invoice.advanceMode || 'NEFT'}): Rs.${formatINR(invAdvAmt)}`);
+      parts.push(`Net Receivable: Rs.${formatINR(netDue)}`);
+      doc.text(parts.join(' | '), descColStart + 4, gtLineY + 11.3);
     }
 
     const wordsBarY = boxTop + summaryGridH;

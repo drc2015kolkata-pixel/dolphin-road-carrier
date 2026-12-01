@@ -9,7 +9,7 @@ import {
   TransactionRecord,
   Vehicle,
 } from '../types/erp';
-import { extractTrailingSerialNumber, makeSafeDocId, normalizeFyLabel, resolveFinancialYearFromDate, roundPaise, todayISO } from './formatters';
+import { extractTrailingSerialNumber, makeSafeDocId, normalizeFyLabel, resolveFinancialYearFromDate, resolveSaveFinancialYear, roundPaise, todayISO } from './formatters';
 import { sheetToObjectsSmartHeader } from './excelImport';
 import { buildAutomaticNarration, extractPaymentMetadata } from './paymentNarration';
 import { extractCreditReceiptsFromRows } from '../components/BankReceiptImportModule';
@@ -605,7 +605,7 @@ function isChallanDbf(leaf: string): boolean {
 
 function isInvoiceDbf(leaf: string): boolean {
   return (
-    /^(bilmast|billmast|marbill|inv|invoice|taxinv).*\.dbf$/i.test(leaf) ||
+    /^(bilmast|billmast|bill|marbill|inv|invoice|taxinv).*\.dbf$/i.test(leaf) ||
     leaf.includes('marbill') ||
     /^inv.*\.dbf$|^tax.*\.dbf$/i.test(leaf)
   );
@@ -2275,14 +2275,28 @@ export async function autoCollectOldDataFiles(params: {
             freightCharges + detentionCharges + unloadingCharges + stCharges + totalTax
         );
         const paidAmount = roundPaise(pickNumTracked(row, ['paidamt', 'recdamt', 'paid', 'received'], consumed));
+        const tdsAmount = roundPaise(pickNumTracked(row, ['tds', 'tdsamt', 'tdsded', 'tds_amt'], consumed));
+        const rawTdsPct = pickNumTracked(row, ['tdsrate', 'tdspct', 'tdsper'], consumed);
+        const taxableBase = Math.max(1, freightCharges + detentionCharges + unloadingCharges + stCharges);
+        const tdsRatePct =
+          rawTdsPct > 0
+            ? Math.round(rawTdsPct * 100) / 100
+            : tdsAmount > 0
+              ? Math.round((tdsAmount / taxableBase) * 1000) / 10
+              : 0;
+        const netReceivableAfterTds = roundPaise(Math.max(0, grandTotal - tdsAmount));
         const gstRate =
           pickNumTracked(row, ['gstrate', 'gstpct'], consumed) ||
           (totalTax > 0 && freightCharges > 0 ? Math.round((totalTax / freightCharges) * 100) : 5);
         const status: Invoice['status'] =
-          paidAmount >= grandTotal && grandTotal > 0 ? 'Paid' : paidAmount > 0 ? 'Partial' : 'Unpaid';
+          paidAmount + tdsAmount >= grandTotal - 1 && grandTotal > 0
+            ? 'Paid'
+            : paidAmount > 0 || tdsAmount > 0
+              ? 'Partial'
+              : 'Unpaid';
 
         const linkedCnNo = pickStrTracked(row, ['cnno', 'lrno', 'biltyno'], consumed);
-        const resolvedFy = resolveFinancialYearFromDate(invoiceDate) || folderFy || normalizeFyLabel(params.activeFy);
+        const resolvedFy = resolveFinancialYearFromDate(invoiceDate) || folderFy || resolveSaveFinancialYear(params.activeFy, invoiceDate);
         const matchingCn =
           result.consignments.find(
             (c) =>
@@ -2349,6 +2363,9 @@ export async function autoCollectOldDataFiles(params: {
           detentionCharges,
           unloadingCharges,
           stCharges,
+          tdsRatePct,
+          tdsAmount,
+          netReceivableAfterTds,
           grandTotal,
           paidAmount,
           status,
@@ -2433,7 +2450,8 @@ export async function autoCollectOldDataFiles(params: {
           const refNo = pickStrTracked(row, ['refno', 'utr', 'cheque', 'chqno', 'billno', 'cnno'], consumed);
           const tdsAmount = roundPaise(pickNumTracked(row, ['tds', 'tdsamt'], consumed));
           const linkedCnNo = pickStrTracked(row, ['cnno', 'lrno'], consumed);
-          const resolvedFy = resolveFinancialYearFromDate(txDate) || folderFy || normalizeFyLabel(params.activeFy);
+          const linkedInvoiceNo = pickStrTracked(row, ['billno', 'invno', 'taxinvno'], consumed);
+          const resolvedFy = resolveFinancialYearFromDate(txDate) || folderFy || resolveSaveFinancialYear(params.activeFy, txDate);
 
           const meta = extractPaymentMetadata({
             description: rawNarr || modeRaw,
@@ -2458,7 +2476,7 @@ export async function autoCollectOldDataFiles(params: {
             chequeNo: meta.chequeNo || '',
             tdsAmount,
             linkedCnNo,
-            linkedInvoiceNo: '',
+            linkedInvoiceNo,
             extra_data: extractExtraDataFromDbfRow(row, consumed, {
               vfp_folder: folderPath,
               vfp_fy: resolvedFy,
