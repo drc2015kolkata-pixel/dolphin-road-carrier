@@ -136,7 +136,7 @@ import {
   uploadPdfToDivisionVaultFolder,
   uploadRoleOrganizedPdfToDrive,
 } from './lib/driveBackup';
-import type { LedgerRoleType } from './lib/tallyLedgerEngine';
+import { computeTallyRoleLedger, type LedgerRoleType } from './lib/tallyLedgerEngine';
 import type { PendingPodAlertItem } from './lib/pendingAlertsEngine';
 import {
   GeneratedPdfResult,
@@ -213,15 +213,16 @@ import {
   unlockScreenShieldTemporarily,
 } from './lib/securityShield';
 import {
-  getStaffReadOnlyVoiceHint,
-  getStoredVoicePilotLang,
-  isVoicePilotUnlocked,
+  getStoredVoiceEnabled,
+  getStoredVoiceLanguageChoice,
   lockVoicePilot,
   parseVoiceCommandIntent,
+  setStoredVoiceEnabled,
   setStoredVoicePilotLang,
   speakCalmVoice,
-  startVoiceListening,
-  unlockVoicePilotWithPin,
+  speakVoiceAction,
+  startContinuousVoiceListening,
+  VoiceLanguageChoice,
   VoicePilotLang,
 } from './lib/voicePilot';
 import { autoSortAllDbfDataToExactRoles } from './lib/dbfRoleAutoSort';
@@ -450,9 +451,12 @@ export default function App() {
   const [appClosedOverlay, setAppClosedOverlay] = useState(false);
   const [rotateMode, setRotateMode] = useState<'auto' | 'landscape' | 'portrait'>('auto');
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [voiceLang, setVoiceLang] = useState<VoicePilotLang>(() => getStoredVoicePilotLang());
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => getStoredVoiceEnabled());
+  const [voiceLangChoice, setVoiceLangChoice] = useState<VoiceLanguageChoice>(() =>
+    getStoredVoiceLanguageChoice()
+  );
+  const voiceLang: VoicePilotLang = voiceEnabled ? voiceLangChoice : 'off';
   const [voiceListening, setVoiceListening] = useState(false);
-  const [voicePinUnlocked, setVoicePinUnlocked] = useState(() => isVoicePilotUnlocked());
   const [voiceFeedbackMsg, setVoiceFeedbackMsg] = useState<string | null>(null);
   const voiceStopRef = useRef<(() => void) | null>(null);
   const [alarmPopupDismissed, setAlarmPopupDismissed] = useState(false);
@@ -479,7 +483,7 @@ export default function App() {
   const [adminPinOtpInput, setAdminPinOtpInput] = useState('');
   const [adminPinOtpChallenge, setAdminPinOtpChallenge] = useState<TwoFactorOtpChallenge | null>(null);
   const [adminPinError, setAdminPinError] = useState<string | null>(null);
-  const [pendingPinTargetTab, setPendingPinTargetTab] = useState<SheetTabId | 'voicePilot' | null>(null);
+  const [pendingPinTargetTab, setPendingPinTargetTab] = useState<SheetTabId | null>(null);
   const [deviceTrust, setDeviceTrust] = useState<DeviceTrustCheckResult | null>(null);
   const [newDeviceBannerDismissed, setNewDeviceBannerDismissed] = useState(false);
   const [autoBackupInfo, setAutoBackupInfo] = useState<{
@@ -1840,31 +1844,44 @@ export default function App() {
     }
   }, []);
 
-  const handleCycleVoiceLang = useCallback(() => {
-    const order: VoicePilotLang[] = ['bn', 'en', 'off'];
-    const next = order[(order.indexOf(voiceLang) + 1) % order.length];
-    setVoiceLang(next);
-    setStoredVoicePilotLang(next);
-    if (next === 'off') {
-      if (voiceStopRef.current) {
-        voiceStopRef.current();
-        voiceStopRef.current = null;
+  const handleToggleVoiceEnabled = useCallback(() => {
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      setStoredVoiceEnabled(next);
+      if (!next) {
+        if (voiceStopRef.current) {
+          voiceStopRef.current();
+          voiceStopRef.current = null;
+        }
+        setVoiceListening(false);
+        setVoiceFeedbackMsg('Dolphin Voice AI: OFF');
+      } else {
+        const msg =
+          voiceLangChoice === 'bn'
+            ? 'ডলফিন ভয়েস AI চালু হয়েছে।'
+            : 'Dolphin Voice AI is ON.';
+        setVoiceFeedbackMsg(msg);
+        speakCalmVoice(msg, voiceLangChoice, true);
       }
-      setVoiceListening(false);
-      setVoiceFeedbackMsg('DOLPHIN AI: OFF');
-    } else if (!isEffectiveMasterAdmin) {
-      const hint = getStaffReadOnlyVoiceHint(next, activeTab, businessMode);
-      setVoiceFeedbackMsg(hint);
-      speakCalmVoice(hint, next);
-    } else {
+      return next;
+    });
+  }, [voiceLangChoice]);
+
+  const handleToggleVoiceLangChoice = useCallback(() => {
+    setVoiceLangChoice((prev) => {
+      const next: VoiceLanguageChoice = prev === 'en' ? 'bn' : 'en';
+      setStoredVoicePilotLang(next);
       const msg =
         next === 'bn'
-          ? 'বাংলা ডলফিন AI সক্রিয় হয়েছে (শুধুমাত্র ড্রাফট পূরণ)।'
-          : 'English DOLPHIN AI ready (Draft-only assistant).';
+          ? 'ভাষা বাংলা নির্বাচন করা হয়েছে।'
+          : 'Voice language switched to English.';
       setVoiceFeedbackMsg(msg);
-      speakCalmVoice(msg, next);
-    }
-  }, [voiceLang, isEffectiveMasterAdmin, activeTab, businessMode]);
+      if (voiceEnabled) {
+        speakCalmVoice(msg, next, true);
+      }
+      return next;
+    });
+  }, [voiceEnabled]);
 
   const getSheetAccess = useCallback(
     (sheetKey: SheetPermissionKey) => {
@@ -2249,7 +2266,6 @@ export default function App() {
     });
     lockBackupVault();
     lockVoicePilot();
-    setVoicePinUnlocked(false);
     resetDriveSyncSessionCache();
     try {
       runDailyLocalJunkCleanup();
@@ -3066,95 +3082,183 @@ export default function App() {
       ? TAB_LABELS[activeTab] || activeTab
       : `${activeBusinessMeta.shortLabel} · ${logiActiveTab.toUpperCase()}`;
 
-  const handleVoiceSpeakClick = () => {
-    const effectiveLang: VoicePilotLang = voiceLang === 'off' ? 'en' : voiceLang;
-    if (voiceLang === 'off') {
-      setVoiceLang('en');
-      setStoredVoicePilotLang('en');
-    }
+  const handleProcessVoiceTranscriptRef = useRef<(transcript: string) => void>(() => {});
+  handleProcessVoiceTranscriptRef.current = (transcript: string) => {
+    if (!voiceEnabled) return;
+    const knownPartyNames = Array.from(
+      new Set([
+        ...parties.map((p) => p.name),
+        ...invoices.map((i) => i.partyName),
+        ...consignments.map((c) => c.billingPartyName || c.consignorName),
+      ].filter(Boolean))
+    );
+    const intent = parseVoiceCommandIntent(transcript, knownPartyNames);
 
-    // Staff receives read-only spoken voice hints ONLY (zero draft mutation, zero admin unlock)
-    if (!isEffectiveMasterAdmin) {
-      const hint = getStaffReadOnlyVoiceHint(effectiveLang, activeTab, businessMode);
-      setVoiceFeedbackMsg(hint);
-      speakCalmVoice(hint, effectiveLang);
+    // 1. Party Ledger & Pending Outstanding Voice Lookup
+    if (intent.ledgerLookupQuery) {
+      const partyName = intent.ledgerLookupQuery;
+      setRoleLedgerInitialRole('party');
+      setRoleLedgerInitialAccount(partyName);
+      setRoleLedgerFocusNonce((n) => n + 1);
+      openOrSwitchTab('roleLedgers');
+
+      const statement = computeTallyRoleLedger({
+        role: 'party',
+        accountName: partyName,
+        fy: 'ALL FY',
+        company: companySettings,
+        parties,
+        consignments,
+        invoices,
+        lorryHires,
+        transactions,
+        bankReceipts,
+        staffCommissions,
+        vehicles,
+        drivers,
+      });
+
+      const amtFormatted = formatINR(statement.closingBalance);
+      const replyEn = `Shown on your window. Total outstanding is ${amtFormatted} rupees.`;
+      const replyBn = `আপনার উইন্ডোতে দেখানো হয়েছে, দেখে নিন। মোট আউটস্ট্যান্ডিং ${amtFormatted} টাকা।`;
+      const spoken = voiceLangChoice === 'bn' ? replyBn : replyEn;
+      setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken} (${partyName})`);
+      playVerifiedBeep();
+      speakCalmVoice(spoken, voiceLangChoice, true);
       return;
     }
 
-    // Master Admin must unlock Admin PIN for DOLPHIN AI command execution
-    if (!voicePinUnlocked) {
-      setPendingPinTargetTab('voicePilot');
-      setAdminPinInput('');
-      setAdminPinOtpInput('');
-      setAdminPinOtpChallenge(null);
-      setAdminPinError(null);
-      setAdminPinModalOpen(true);
+    const reply = voiceLangChoice === 'bn' ? intent.spokenReplyBn : intent.spokenReplyEn;
+    setVoiceFeedbackMsg(`"${intent.transcript}" -> ${reply}`);
+    if (intent.blockedAction) {
+      playAlertBeep();
+      speakCalmVoice(reply, voiceLangChoice, true);
       return;
     }
+    if (intent.targetBusinessMode && intent.targetBusinessMode !== businessMode) {
+      setBusinessMode(intent.targetBusinessMode);
+      if (intent.targetBusinessMode !== 'FTL') {
+        setLogiActiveTab('docket');
+      }
+    }
+    if (intent.targetTab) {
+      if (intent.targetTab === 'master' && intent.targetSubTab) {
+        setMasterInitialTab(intent.targetSubTab as MasterTabId);
+        setMasterFocusNonce((n) => n + 1);
+      } else if (intent.targetTab === 'billing') {
+        if (intent.targetSubTab) {
+          setBillingInitialSubTab(
+            intent.targetSubTab as 'invoice' | 'quotation' | '194c'
+          );
+        }
+        if (intent.targetDocKind) {
+          setBillingInitialDocKind(intent.targetDocKind);
+        }
+        setBillingFocusNonce((n) => n + 1);
+      } else if (intent.targetTab === 'dashboard' && intent.openVouchersSection) {
+        setDashboardFocusTx(true);
+      }
+      openOrSwitchTab(intent.targetTab);
+    }
+    if (Object.keys(intent.draftFields).length > 0 && isEffectiveMasterAdmin) {
+      window.setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('drc:voice-draft-fill', { detail: intent.draftFields })
+        );
+      }, 120);
+    }
+    playVerifiedBeep();
+    speakCalmVoice(reply, voiceLangChoice, true);
+  };
 
-    if (voiceListening && voiceStopRef.current) {
-      voiceStopRef.current();
-      voiceStopRef.current = null;
+  // Auto-Start Dolphin Voice AI on App Load when Voice is ON (Default ON)
+  useEffect(() => {
+    if (!erpSession || !voiceEnabled) {
+      if (voiceStopRef.current) {
+        voiceStopRef.current();
+        voiceStopRef.current = null;
+      }
       setVoiceListening(false);
       return;
     }
 
-    setVoiceListening(true);
-    setVoiceFeedbackMsg(
-      effectiveLang === 'bn'
-        ? 'শুনছি... স্ক্রিন বা ড্রাফট নির্দেশ বলুন...'
-        : 'Listening... Speak screen or draft command...'
-    );
-    const stopFn = startVoiceListening({
-      lang: effectiveLang,
-      onResult: (transcript) => {
-        const intent = parseVoiceCommandIntent(transcript);
-        const reply = effectiveLang === 'bn' ? intent.spokenReplyBn : intent.spokenReplyEn;
-        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${reply}`);
-        if (intent.blockedAction) {
-          playAlertBeep();
-          speakCalmVoice(reply, effectiveLang);
-          return;
-        }
-        if (intent.targetBusinessMode && intent.targetBusinessMode !== businessMode) {
-          setBusinessMode(intent.targetBusinessMode);
-          if (intent.targetBusinessMode !== 'FTL') {
-            setLogiActiveTab('docket');
+    let stopListening: (() => void) | null = null;
+    let gestureRetryAttached = false;
+
+    const startNow = () => {
+      if (stopListening) {
+        stopListening();
+        stopListening = null;
+      }
+      stopListening = startContinuousVoiceListening({
+        lang: voiceLangChoice,
+        onResult: (transcript) => handleProcessVoiceTranscriptRef.current(transcript),
+        onListeningChange: setVoiceListening,
+        onPermissionBlocked: (reason) => {
+          setVoiceFeedbackMsg(reason);
+          if (!gestureRetryAttached) {
+            gestureRetryAttached = true;
+            const retryOnGesture = () => {
+              window.removeEventListener('pointerdown', retryOnGesture, true);
+              window.removeEventListener('keydown', retryOnGesture, true);
+              gestureRetryAttached = false;
+              startNow();
+            };
+            window.addEventListener('pointerdown', retryOnGesture, true);
+            window.addEventListener('keydown', retryOnGesture, true);
           }
-        }
-        if (intent.targetTab) {
-          if (intent.targetTab === 'master' && intent.targetSubTab) {
-            setMasterInitialTab(intent.targetSubTab as MasterTabId);
-            setMasterFocusNonce((n) => n + 1);
-          } else if (intent.targetTab === 'billing' && intent.targetSubTab) {
-            setBillingInitialSubTab(
-              intent.targetSubTab as 'invoice' | 'quotation' | '194c'
-            );
-            setBillingFocusNonce((n) => n + 1);
-          }
-          openOrSwitchTab(intent.targetTab);
-        }
-        if (Object.keys(intent.draftFields).length > 0) {
-          window.setTimeout(() => {
-            window.dispatchEvent(
-              new CustomEvent('drc:voice-draft-fill', { detail: intent.draftFields })
-            );
-          }, 120);
-        }
-        playVerifiedBeep();
-        speakCalmVoice(reply, effectiveLang);
-      },
-      onError: (msg) => {
-        setVoiceFeedbackMsg(msg);
-        setVoiceListening(false);
-      },
-      onEnd: () => {
-        setVoiceListening(false);
-        voiceStopRef.current = null;
-      },
-    });
-    voiceStopRef.current = stopFn;
-  };
+        },
+      });
+      voiceStopRef.current = stopListening;
+    };
+
+    startNow();
+
+    return () => {
+      if (stopListening) stopListening();
+      voiceStopRef.current = null;
+      setVoiceListening(false);
+    };
+  }, [erpSession, voiceEnabled, voiceLangChoice]);
+
+  // Spoken Confirmation on Save / Yes / No clicks across all forms when Voice AI is ON
+  useEffect(() => {
+    if (!erpSession || !voiceEnabled) return;
+
+    const onGlobalClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const btn = target.closest('button') as HTMLButtonElement | null;
+      if (!btn || btn.disabled) return;
+      const text = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+      if (!text) return;
+
+      // Skip ConfirmModal (already handled cleanly via ConfirmModal handlers)
+      if (btn.closest('[role="dialog"]')) return;
+
+      if (
+        /(\bsave\b|\bupdate\b|\bpost\b|\bcommit\b|সেভ)/i.test(text) &&
+        !/(export|print|preview|download|pdf|excel|csv|cancel|delete|remove|close|reset|filter|search|whatsapp|email)/i.test(text)
+      ) {
+        speakVoiceAction('save', voiceLangChoice, true);
+      } else if (/^yes$/i.test(text) || /^হ্যাঁ$/.test(text)) {
+        speakVoiceAction('yes', voiceLangChoice, true);
+      } else if (/^no$/i.test(text) || /^না$/.test(text)) {
+        speakVoiceAction('no', voiceLangChoice, true);
+      }
+    };
+
+    const onSaveShortcutEvent = () => {
+      speakVoiceAction('save', voiceLangChoice, true);
+    };
+
+    document.addEventListener('click', onGlobalClick, true);
+    window.addEventListener('drc:form-save', onSaveShortcutEvent);
+    return () => {
+      document.removeEventListener('click', onGlobalClick, true);
+      window.removeEventListener('drc:form-save', onSaveShortcutEvent);
+    };
+  }, [erpSession, voiceEnabled, voiceLangChoice]);
 
   return (
     <ErrorBoundary>
@@ -3225,6 +3329,31 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleVoiceEnabled}
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
+                voiceEnabled
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'bg-white/15 text-blue-100 hover:bg-white/25'
+              }`}
+              title="Toggle Dolphin Voice AI ON / OFF"
+            >
+              {voiceEnabled ? (
+                <Mic className={`w-3 h-3 ${voiceListening ? 'animate-pulse' : ''}`} />
+              ) : (
+                <MicOff className="w-3 h-3" />
+              )}
+              <span>Voice: {voiceEnabled ? 'ON' : 'OFF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleVoiceLangChoice}
+              className="inline-flex items-center px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+              title="Switch Dolphin Voice Language (English / বাংলা)"
+            >
+              <span>{voiceLangChoice === 'bn' ? 'বাংলা' : 'English'}</span>
+            </button>
             <button
               type="button"
               onClick={() => void handleToggleRotateScreen()}
@@ -3713,22 +3842,35 @@ export default function App() {
               )}
             </div>
 
-            {/* Voice Speak (Compact Icon), Lock & Install */}
-            <button
-              type="button"
-              onClick={handleVoiceSpeakClick}
-              className={`p-1.5 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
-                voiceListening
-                  ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
-                  : isEffectiveMasterAdmin && voicePinUnlocked
-                  ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
-                  : 'border-slate-200 bg-white hover:bg-slate-100 text-indigo-800'
-              }`}
-              title={`Voice Command (${voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'})`}
-              aria-label="Voice Command"
-            >
-              {voiceListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-            </button>
+            {/* ONLY 2 Clean Dolphin Voice AI Top Bar Switches: Voice ON/OFF & English/বাংলা */}
+            <div className="inline-flex items-center gap-1 shrink-0" role="group" aria-label="Dolphin Voice AI Controls">
+              <button
+                type="button"
+                onClick={handleToggleVoiceEnabled}
+                aria-pressed={voiceEnabled}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer whitespace-nowrap transition-colors ${
+                  voiceEnabled
+                    ? 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm'
+                    : 'border-slate-300 bg-slate-100 hover:bg-slate-200 text-slate-700'
+                }`}
+                title="Turn Dolphin Voice AI ON or OFF"
+              >
+                {voiceEnabled ? (
+                  <Mic className={`w-3.5 h-3.5 ${voiceListening ? 'animate-pulse text-amber-200' : ''}`} />
+                ) : (
+                  <MicOff className="w-3.5 h-3.5" />
+                )}
+                <span>Voice: {voiceEnabled ? 'ON' : 'OFF'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleVoiceLangChoice}
+                className="inline-flex items-center px-2 py-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap transition-colors"
+                title="Switch Dolphin Voice Language (English / বাংলা)"
+              >
+                <span>{voiceLangChoice === 'bn' ? 'বাংলা' : 'English'}</span>
+              </button>
+            </div>
 
             <button
               type="button"
@@ -4178,10 +4320,10 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={handleCycleVoiceLang}
+                onClick={handleToggleVoiceEnabled}
                 className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-blue-100 cursor-pointer truncate"
               >
-                Voice: {voiceLang === 'bn' ? 'BN' : voiceLang === 'en' ? 'EN' : 'OFF'}
+                Voice: {voiceEnabled ? (voiceLangChoice === 'bn' ? 'বাংলা' : 'EN') : 'OFF'}
               </button>
               <button
                 type="button"
@@ -5055,29 +5197,6 @@ export default function App() {
               onSubmit={(e) => {
                 e.preventDefault();
                 const target = pendingPinTargetTab || 'staffAccess';
-                if (target === 'voicePilot') {
-                  if (unlockVoicePilotWithPin(adminPinInput)) {
-                    setVoicePinUnlocked(true);
-                    setAdminPinModalOpen(false);
-                    setPendingPinTargetTab(null);
-                    setAdminPinInput('');
-                    setAdminPinOtpInput('');
-                    setAdminPinError(null);
-                    const readyMsg =
-                      voiceLang === 'bn'
-                        ? 'ডলফিন AI আনলক হয়েছে। এখন বলুন বাটনে চাপ দিন।'
-                        : 'Admin DOLPHIN AI unlocked. Tap Speak now.';
-                    setVoiceFeedbackMsg(readyMsg);
-                    window.setTimeout(() => {
-                      playVerifiedBeep();
-                      speakCalmVoice(readyMsg, voiceLang === 'off' ? 'en' : voiceLang);
-                    }, 0);
-                  } else {
-                    playAlertBeep();
-                    setAdminPinError('Invalid Admin PIN for DOLPHIN AI unlock.');
-                  }
-                  return;
-                }
                 if (target === 'backup') {
                   const res = unlockBackupVaultWithPinAndOtp({
                     pin: adminPinInput,
@@ -5113,12 +5232,7 @@ export default function App() {
               className="p-4 space-y-3"
             >
               <p className="text-slate-600 leading-relaxed">
-                {pendingPinTargetTab === 'voicePilot' ? (
-                  <>
-                    Enter your <strong>Master Admin PIN</strong> to unlock{' '}
-                    <strong>Bilingual DOLPHIN AI (বাংলা / English Draft Assistant)</strong>.
-                  </>
-                ) : pendingPinTargetTab === 'backup' ? (
+                {pendingPinTargetTab === 'backup' ? (
                   <>
                     Enter your <strong>Master Admin PIN</strong> and <strong>6-digit 2FA OTP</strong> to unlock{' '}
                     <strong>Backup / Restore Vault ({BACKUP_ISOLATED_DRIVE_EMAIL})</strong>.

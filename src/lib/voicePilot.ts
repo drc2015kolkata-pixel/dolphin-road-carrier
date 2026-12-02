@@ -2,9 +2,15 @@ import { verifyAdminPin } from './selfHealing';
 import { BusinessMode, SheetTabId } from '../types/erp';
 
 export type VoicePilotLang = 'bn' | 'en' | 'off';
+export type VoiceLanguageChoice = 'en' | 'bn';
 
 const VOICE_LANG_STORAGE_KEY = 'drc_voice_pilot_lang_v1';
+const VOICE_ENABLED_STORAGE_KEY = 'drc_dolphin_voice_enabled_v1';
 const VOICE_UNLOCK_SESSION_KEY = 'drc_voice_pilot_pin_unlocked_v1';
+
+let ttsSpeakingNow = false;
+let lastActionSpokenAt = 0;
+let lastActionSpokenType = '';
 
 export interface VoiceDraftFields {
   partyName?: string;
@@ -30,24 +36,62 @@ export interface VoiceCommandIntent {
   targetTab?: SheetTabId;
   targetBusinessMode?: BusinessMode;
   targetSubTab?: string;
+  targetDocKind?: 'Tax Invoice' | 'Credit Note' | 'Debit Note';
+  openVouchersSection?: boolean;
+  ledgerLookupQuery?: string;
   draftFields: VoiceDraftFields;
   spokenReplyBn: string;
   spokenReplyEn: string;
 }
 
+export function getStoredVoiceEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(VOICE_ENABLED_STORAGE_KEY);
+    if (raw === 'false') return false;
+    if (raw === 'true') return true;
+  } catch {
+    // Ignore storage restriction
+  }
+  return true; // Auto-ON by default
+}
+
+export function setStoredVoiceEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(VOICE_ENABLED_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage restriction
+  }
+  if (!enabled && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+      ttsSpeakingNow = false;
+    } catch {
+      // Ignore
+    }
+  }
+}
+
 export function getStoredVoicePilotLang(): VoicePilotLang {
   try {
     const raw = localStorage.getItem(VOICE_LANG_STORAGE_KEY);
-    if (raw === 'bn' || raw === 'en' || raw === 'off') return raw;
+    if (raw === 'bn' || raw === 'en') return raw;
   } catch {
     // Ignore storage restriction
   }
   return 'en';
 }
 
+export function getStoredVoiceLanguageChoice(): VoiceLanguageChoice {
+  return getStoredVoicePilotLang() === 'bn' ? 'bn' : 'en';
+}
+
 export function setStoredVoicePilotLang(lang: VoicePilotLang): void {
   try {
-    localStorage.setItem(VOICE_LANG_STORAGE_KEY, lang);
+    if (lang === 'off') {
+      setStoredVoiceEnabled(false);
+    } else {
+      localStorage.setItem(VOICE_LANG_STORAGE_KEY, lang);
+    }
   } catch {
     // Ignore storage restriction
   }
@@ -80,21 +124,31 @@ export function lockVoicePilot(): void {
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
+      ttsSpeakingNow = false;
     } catch {
       // Ignore
     }
   }
 }
 
-export function speakCalmVoice(text: string, lang: VoicePilotLang): void {
-  if (lang === 'off') return;
+export function isVoiceTtsSpeaking(): boolean {
+  return ttsSpeakingNow;
+}
+
+export function speakCalmVoice(
+  text: string,
+  lang: VoicePilotLang,
+  enabledOverride?: boolean
+): void {
+  const active = enabledOverride !== undefined ? enabledOverride : getStoredVoiceEnabled();
+  if (!active || lang === 'off') return;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   const clean = String(text || '').trim();
   if (!clean) return;
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(clean);
-    utterance.rate = 0.92;
+    utterance.rate = 0.96;
     utterance.pitch = 1.0;
     utterance.volume = 0.95;
     utterance.lang = lang === 'bn' ? 'bn-IN' : 'en-IN';
@@ -105,10 +159,59 @@ export function speakCalmVoice(text: string, lang: VoicePilotLang): void {
         : v.lang.toLowerCase().startsWith('en-in') || v.lang.toLowerCase().startsWith('en')
     );
     if (matched) utterance.voice = matched;
+    ttsSpeakingNow = true;
+    utterance.onend = () => {
+      ttsSpeakingNow = false;
+    };
+    utterance.onerror = () => {
+      ttsSpeakingNow = false;
+    };
+    // Safety release if browser doesn't fire onend
+    window.setTimeout(() => {
+      ttsSpeakingNow = false;
+    }, 8000);
     window.speechSynthesis.speak(utterance);
   } catch {
-    // Ignore browser speech synthesis restriction
+    ttsSpeakingNow = false;
   }
+}
+
+/**
+ * Spoken confirmation on button clicks whenever Voice AI is ON:
+ * - Save: "Saved successfully." (English) / "সেভ হয়ে গেছে।" (Bengali)
+ * - Yes: "Yes" (English) / "হ্যাঁ" (Bengali)
+ * - No: "No" (English) / "না" (Bengali)
+ */
+export function speakVoiceAction(
+  action: 'save' | 'yes' | 'no',
+  overrideLang?: VoiceLanguageChoice,
+  overrideEnabled?: boolean
+): void {
+  const enabled = overrideEnabled !== undefined ? overrideEnabled : getStoredVoiceEnabled();
+  if (!enabled) return;
+
+  const now = Date.now();
+  if (action === lastActionSpokenType && now - lastActionSpokenAt < 500) {
+    return;
+  }
+  lastActionSpokenAt = now;
+  lastActionSpokenType = action;
+
+  const lang: VoiceLanguageChoice = overrideLang || getStoredVoiceLanguageChoice();
+  const phrase =
+    action === 'save'
+      ? lang === 'bn'
+        ? 'সেভ হয়ে গেছে।'
+        : 'Saved successfully.'
+      : action === 'yes'
+      ? lang === 'bn'
+        ? 'হ্যাঁ'
+        : 'Yes'
+      : lang === 'bn'
+      ? 'না'
+      : 'No';
+
+  speakCalmVoice(phrase, lang, true);
 }
 
 export function getStaffReadOnlyVoiceHint(
@@ -117,9 +220,9 @@ export function getStaffReadOnlyVoiceHint(
   businessMode: BusinessMode
 ): string {
   if (lang === 'bn') {
-    return `ডলফিন AI স্টাফ রিড-অনলি হিন্ট: আপনি এখন ${businessMode} বিভাগে (${activeTab}) আছেন। ভয়েস দিয়ে ফর্ম সেভ, প্রিন্ট বা পরিবর্তন স্টাফের জন্য লক করা আছে; শুধুমাত্র অ্যাডমিন পিন আনলক করলে ড্রাফট পূরণ করা যাবে।`;
+    return `ডলফিন ভয়েস AI সক্রিয়: আপনি ${businessMode} বিভাগে (${activeTab}) আছেন। স্ক্রিন খুলতে বা পার্টি লেজার ও আউটস্ট্যান্ডিং দেখতে সরাসরি বলুন।`;
   }
-  return `DOLPHIN AI Staff Read-Only Hint: You are viewing ${businessMode} module (${activeTab}). Form editing and screen navigation by voice require Admin PIN unlock. Manual Save and Print remain explicit only.`;
+  return `Dolphin Voice AI active in ${businessMode} (${activeTab}). Say "Open Bilty", "Open Invoice", or "Show [Party] ledger and outstanding".`;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -127,10 +230,12 @@ interface SpeechRecognitionAlternativeLike {
 }
 
 interface SpeechRecognitionResultLike {
+  isFinal?: boolean;
   0: SpeechRecognitionAlternativeLike;
 }
 
 interface SpeechRecognitionEventLike {
+  resultIndex?: number;
   results: ArrayLike<SpeechRecognitionResultLike>;
 }
 
@@ -180,6 +285,7 @@ export function startVoiceListening(opts: {
     recognition.continuous = false;
 
     recognition.onresult = (event) => {
+      if (ttsSpeakingNow) return;
       const text = String(event.results?.[0]?.[0]?.transcript || '').trim();
       if (text) opts.onResult(text);
     };
@@ -203,7 +309,153 @@ export function startVoiceListening(opts: {
   }
 }
 
-export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandIntent {
+/**
+ * Starts continuous always-ready SpeechRecognition when Dolphin Voice AI is ON.
+ * Auto-restarts gracefully on normal timeouts and pauses cleanly on explicit permission denial.
+ */
+export function startContinuousVoiceListening(opts: {
+  lang: VoiceLanguageChoice;
+  onResult: (transcript: string) => void;
+  onListeningChange: (active: boolean) => void;
+  onPermissionBlocked: (reason: string) => void;
+}): () => void {
+  const Ctor = getSpeechRecognitionCtor();
+  if (!Ctor) {
+    opts.onListeningChange(false);
+    return () => {};
+  }
+
+  let disposed = false;
+  let recognition: SpeechRecognitionInstanceLike | null = null;
+  let restartTimer: number | null = null;
+  let permissionBlocked = false;
+
+  const scheduleRestart = (delayMs = 500) => {
+    if (disposed || permissionBlocked) return;
+    if (restartTimer) window.clearTimeout(restartTimer);
+    restartTimer = window.setTimeout(() => {
+      if (!disposed && !permissionBlocked) {
+        launch();
+      }
+    }, delayMs);
+  };
+
+  const launch = () => {
+    if (disposed || permissionBlocked) return;
+    try {
+      const rec = new Ctor();
+      recognition = rec;
+      rec.lang = opts.lang === 'bn' ? 'bn-IN' : 'en-IN';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.continuous = true;
+
+      rec.onresult = (event) => {
+        if (disposed || ttsSpeakingNow) return;
+        const startIdx = typeof event.resultIndex === 'number' ? event.resultIndex : event.results.length - 1;
+        for (let i = Math.max(0, startIdx); i < event.results.length; i++) {
+          const res = event.results[i];
+          if (res?.isFinal === false) continue;
+          const text = String(res?.[0]?.transcript || '').trim();
+          if (text) opts.onResult(text);
+        }
+      };
+
+      rec.onerror = (err) => {
+        const code = String(err?.error || '').toLowerCase();
+        if (code === 'not-allowed' || code === 'service-not-allowed' || code === 'audio-capture') {
+          permissionBlocked = true;
+          opts.onListeningChange(false);
+          opts.onPermissionBlocked(
+            code === 'not-allowed'
+              ? 'Microphone permission needed — tap anywhere or click Voice: ON to allow mic.'
+              : `Microphone unavailable (${code}).`
+          );
+          return;
+        }
+        // Recover quietly from no-speech / network / aborted
+        opts.onListeningChange(false);
+      };
+
+      rec.onend = () => {
+        opts.onListeningChange(false);
+        if (!disposed && !permissionBlocked) {
+          scheduleRestart(600);
+        }
+      };
+
+      rec.start();
+      opts.onListeningChange(true);
+    } catch {
+      opts.onListeningChange(false);
+      // Likely waiting for first user gesture in strict browser policy
+      permissionBlocked = true;
+      opts.onPermissionBlocked('Waiting for first click/tap to start microphone.');
+    }
+  };
+
+  launch();
+
+  return () => {
+    disposed = true;
+    if (restartTimer) window.clearTimeout(restartTimer);
+    try {
+      recognition?.stop();
+    } catch {
+      // Ignore stop error
+    }
+    opts.onListeningChange(false);
+  };
+}
+
+function cleanPartyQueryText(raw: string): string {
+  return String(raw || '')
+    .replace(/\b(show|open|view|check|find|get|display|me|the|party|account|ledger|and|with|outstanding|pending|balance|due|dues|hisab|of|for|please)\b/gi, ' ')
+    .replace(/(এর|য়ের|-এর|র|লেজার|ও|এবং|আউটস্ট্যান্ডিং|বাকি|হিসাব|দেখাও|খোলো|দাও|করো)/g, ' ')
+    .replace(/['’]s\b/gi, ' ')
+    .replace(/[?,!.।\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function matchPartyNameForVoice(query: string, knownParties: string[]): string {
+  const qClean = cleanPartyQueryText(query).toLowerCase();
+  if (!qClean) return '';
+
+  const uniqueParties = Array.from(new Set(knownParties.map((p) => p.trim()).filter(Boolean)));
+  // 1) Exact substring match
+  const exact = uniqueParties.find((p) => p.toLowerCase() === qClean);
+  if (exact) return exact;
+
+  const qNorm = qClean.replace(/\b(pvt|private|ltd|limited|co|company|m\/s|ms)\b/g, '').replace(/\s+/g, ' ').trim();
+  const containsHit = uniqueParties.find((p) => {
+    const pl = p.toLowerCase();
+    return pl.includes(qNorm) || (qNorm.length >= 4 && qNorm.includes(pl.replace(/\b(pvt|ltd|limited)\b/g, '').trim()));
+  });
+  if (containsHit) return containsHit;
+
+  // 2) Token overlap scoring
+  const qTokens = qNorm.split(' ').filter((w) => w.length >= 2);
+  let best = '';
+  let bestScore = 0;
+  for (const p of uniqueParties) {
+    const pLower = p.toLowerCase();
+    const hits = qTokens.filter((t) => pLower.includes(t)).length;
+    if (hits > 0) {
+      const score = hits / Math.max(1, qTokens.length);
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    }
+  }
+  return best || cleanPartyQueryText(query);
+}
+
+export function parseVoiceCommandIntent(
+  rawTranscript: string,
+  knownParties: string[] = []
+): VoiceCommandIntent {
   const transcript = String(rawTranscript || '').trim();
   const lower = transcript.toLowerCase();
 
@@ -245,9 +497,31 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
     };
   }
 
+  // PRIORITY 1: Party Ledger & Outstanding Lookup
+  const hasLedgerOrOutstandingWord =
+    /\b(ledger|outstanding|balance|hisab|dues?)\b|লেজার|আউটস্ট্যান্ডিং|বাকি|হিসাব/i.test(lower);
+  if (hasLedgerOrOutstandingWord) {
+    const extracted = matchPartyNameForVoice(transcript, knownParties);
+    if (extracted && extracted.length >= 2) {
+      return {
+        transcript,
+        targetTab: 'roleLedgers',
+        targetSubTab: 'party',
+        ledgerLookupQuery: extracted,
+        draftFields: { partyName: extracted },
+        spokenReplyBn: `আপনার উইন্ডোতে দেখানো হয়েছে, দেখে নিন। ${extracted}-এর লেজার লোড করা হয়েছে।`,
+        spokenReplyEn: `Shown on your window. Loading ledger and outstanding for ${extracted}.`,
+      };
+    }
+  }
+
   let targetBusinessMode: BusinessMode | undefined;
   let targetTab: SheetTabId | undefined;
   let targetSubTab: string | undefined;
+  let targetDocKind: VoiceCommandIntent['targetDocKind'];
+  let openVouchersSection = false;
+  let moduleLabelEn = 'Screen';
+  let moduleLabelBn = 'স্ক্রিন';
 
   // Business mode switching
   if (/\b(ptl|পার্সেল)\b/i.test(lower)) targetBusinessMode = 'PTL';
@@ -255,58 +529,123 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
   else if (/\b(logistics|লজিস্টিক্স)\b/i.test(lower)) targetBusinessMode = 'LOGISTICS';
   else if (/\b(ftl|ট্রাক|ফুল লোড)\b/i.test(lower)) targetBusinessMode = 'FTL';
 
-  // Screen navigation
-  if (/\b(all in one|master sheet|bilty|lr|cn|বিল্টি|এলআর|এন্ট্রি শিট|মাস্টার শিট)\b/i.test(lower)) {
+  // PRIORITY 2: Specific Screen Navigation (with exact requested English & Bengali templates)
+  if (/\b(all in one|master sheet|bilty|এন্ট্রি শিট|মাস্টার শিট)\b|বিলটি|বিল্টি/i.test(lower)) {
     targetTab = 'allInOne';
-  } else if (/\b(party directory|1000|directory|পার্টি ডিরেক্টরি|সব পার্টি)\b/i.test(lower)) {
-    targetTab = 'partyDirectory';
-  } else if (/\b(pod scanner|scanner|scan pod|পিওডি স্ক্যান|স্ক্যানার)\b/i.test(lower)) {
-    targetTab = 'podScanner';
-  } else if (/\b(tally ledger|role ledger|all ledger|ট্যালি লেজার|হিসাব খাতা|স্টাফ লেজার)\b/i.test(lower)) {
-    targetTab = 'roleLedgers';
-  } else if (/\b(quotation|quote|কোটেশন|দরপত্র)\b/i.test(lower)) {
-    targetTab = 'billing';
-    targetSubTab = 'quotation';
-  } else if (/\b(194c|declaration|ডিক্লারেশন)\b/i.test(lower)) {
-    targetTab = 'billing';
-    targetSubTab = '194c';
-  } else if (/\b(bill|billing|invoice|tax invoice|বিল|ইনভয়েস)\b/i.test(lower)) {
+    moduleLabelEn = 'Bilty';
+    moduleLabelBn = 'বিলটি';
+  } else if (/\b(credit note)\b|ক্রেডিট নোট/i.test(lower)) {
     targetTab = 'billing';
     targetSubTab = 'invoice';
-  } else if (/\b(broker|ব্রোকার|দালাল)\b/i.test(lower)) {
+    targetDocKind = 'Credit Note';
+    moduleLabelEn = 'Credit Note';
+    moduleLabelBn = 'ক্রেডিট নোট';
+  } else if (/\b(debit note)\b|ডেবিট নোট/i.test(lower)) {
+    targetTab = 'billing';
+    targetSubTab = 'invoice';
+    targetDocKind = 'Debit Note';
+    moduleLabelEn = 'Debit Note';
+    moduleLabelBn = 'ডেবিট নোট';
+  } else if (/\b(quotation|quote)\b|কোটেশন|দরপত্র/i.test(lower)) {
+    targetTab = 'billing';
+    targetSubTab = 'quotation';
+    moduleLabelEn = 'Quotation';
+    moduleLabelBn = 'কোটেশন';
+  } else if (/\b(194c|declaration)\b|ডিক্লারেশন|১৯৪সি/i.test(lower)) {
+    targetTab = 'billing';
+    targetSubTab = '194c';
+    moduleLabelEn = '194C Declaration';
+    moduleLabelBn = '১৯৪সি ডিক্লারেশন';
+  } else if (/\b(bill|billing|invoice|tax invoice)\b|ইনভয়েস|বিল(?!টি|্টি)/i.test(lower)) {
+    targetTab = 'billing';
+    targetSubTab = 'invoice';
+    targetDocKind = 'Tax Invoice';
+    moduleLabelEn = 'Invoice';
+    moduleLabelBn = 'ইনভয়েস';
+  } else if (/\b(auto\s*voucher|bank\s*statement|reconciler)\b|অটো ভাউচার|ব্যাংক স্টেটমেন্ট/i.test(lower)) {
+    targetTab = 'bankImport';
+    moduleLabelEn = 'Auto Voucher';
+    moduleLabelBn = 'অটো ভাউচার';
+  } else if (/\b(vouchers?)\b|ভাউচার/i.test(lower)) {
+    targetTab = 'dashboard';
+    openVouchersSection = true;
+    moduleLabelEn = 'Vouchers';
+    moduleLabelBn = 'ভাউচার';
+  } else if (/\b(challan|lorry hire|lorry)\b|চালান|লরি ভাড়া/i.test(lower)) {
+    targetTab = 'lorryHire';
+    moduleLabelEn = 'Challan';
+    moduleLabelBn = 'চালান';
+  } else if (/\b(lr|cn|consignment)\b|এলআর|কনসাইনমেন্ট/i.test(lower)) {
+    targetTab = 'lr';
+    moduleLabelEn = 'LR Consignment';
+    moduleLabelBn = 'এলআর কনসাইনমেন্ট';
+  } else if (/\b(pod scanner|scanner|scan pod|pod)\b|পিওডি|স্ক্যানার/i.test(lower)) {
+    targetTab = 'podScanner';
+    moduleLabelEn = 'POD Scanner';
+    moduleLabelBn = 'পিওডি স্ক্যানার';
+  } else if (/\b(party directory|1000|directory)\b|পার্টি ডিরেক্টরি|সব পার্টি/i.test(lower)) {
+    targetTab = 'partyDirectory';
+    moduleLabelEn = 'Party Directory';
+    moduleLabelBn = 'পার্টি ডিরেক্টরি';
+  } else if (/\b(tally ledger|role ledger|all ledger|ledger|outstanding)\b|ট্যালি লেজার|লেজার|হিসাব খাতা|স্টাফ লেজার/i.test(lower)) {
+    targetTab = 'roleLedgers';
+    moduleLabelEn = 'Role Ledger';
+    moduleLabelBn = 'লেজার';
+  } else if (/\b(broker)\b|ব্রোকার|দালাল/i.test(lower)) {
     targetTab = 'master';
     targetSubTab = 'brokers';
-  } else if (/\b(driver|ড্রাইভার|চালক)\b/i.test(lower)) {
+    moduleLabelEn = 'Broker Master';
+    moduleLabelBn = 'ব্রোকার মাস্টার';
+  } else if (/\b(driver)\b|ড্রাইভার|চালক/i.test(lower)) {
     targetTab = 'master';
     targetSubTab = 'drivers';
-  } else if (/\b(owner|লরি মালিক|মালিক)\b/i.test(lower)) {
+    moduleLabelEn = 'Driver Master';
+    moduleLabelBn = 'ড্রাইভার মাস্টার';
+  } else if (/\b(owner)\b|লরি মালিক|মালিক/i.test(lower)) {
     targetTab = 'master';
     targetSubTab = 'owners';
-  } else if (/\b(party|parties|master|customer|পার্টি|মাস্টার|গ্রাহক)\b/i.test(lower)) {
+    moduleLabelEn = 'Owner Master';
+    moduleLabelBn = 'ওনার মাস্টার';
+  } else if (/\b(vehicle|truck)\b|গাড়ি/i.test(lower)) {
+    targetTab = 'master';
+    targetSubTab = 'vehicles';
+    moduleLabelEn = 'Vehicle Master';
+    moduleLabelBn = 'গাড়ি মাস্টার';
+  } else if (/\b(party|parties|master|customer)\b|পার্টি|মাস্টার|গ্রাহক/i.test(lower)) {
     targetTab = 'master';
     targetSubTab = 'parties';
-  } else if (/\b(lorry hire|lorry|pod|লরি|ভাড়া)\b/i.test(lower)) {
-    targetTab = 'lorryHire';
-  } else if (/\b(settings|parameter|branding|stamp|সেটিংস|লোগো|স্ট্যাম্প)\b/i.test(lower)) {
+    moduleLabelEn = 'Party Master';
+    moduleLabelBn = 'পার্টি মাস্টার';
+  } else if (/\b(settings|parameter|branding|stamp)\b|সেটিংস|লোগো|স্ট্যাম্প/i.test(lower)) {
     targetTab = 'settings';
-  } else if (/\b(gst|report|reports|gstr|রিপোর্ট|জিএসটি)\b/i.test(lower)) {
+    moduleLabelEn = 'Settings';
+    moduleLabelBn = 'সেটিংস';
+  } else if (/\b(backup|restore|housekeeping|dbf)\b|ব্যাকআপ/i.test(lower)) {
+    targetTab = 'backup';
+    moduleLabelEn = 'Backup & Housekeeping';
+    moduleLabelBn = 'ব্যাকআপ';
+  } else if (/\b(gst|report|reports|gstr)\b|রিপোর্ট|জিএসটি/i.test(lower)) {
     targetTab = 'reports';
-  } else if (/\b(guide|book|help|গাইড|নিয়ম)\b/i.test(lower)) {
+    moduleLabelEn = 'Reports';
+    moduleLabelBn = 'রিপোর্টস';
+  } else if (/\b(guide|book|help)\b|গাইড|নিয়ম/i.test(lower)) {
     targetTab = 'guide';
-  } else if (/\b(dashboard|home|ড্যাশবোর্ড|হোম)\b/i.test(lower)) {
+    moduleLabelEn = 'Operating Book';
+    moduleLabelBn = 'অপারেটিং বুক';
+  } else if (/\b(dashboard|home)\b|ড্যাশবোর্ড|হোম/i.test(lower)) {
     targetTab = 'dashboard';
+    moduleLabelEn = 'Dashboard';
+    moduleLabelBn = 'ড্যাশবোর্ড';
   }
 
   // Parse structured draft fields from voice phrase (English & Bengali)
   const draftFields: VoiceDraftFields = {};
 
-  // Vehicle / Truck no (e.g. WB 23 C 6597 / WB23C6597)
   const truckMatch = transcript.match(/\b([A-Z]{2}\s*\d{1,2}\s*[A-Z]{1,3}\s*\d{3,4})\b/i);
   if (truckMatch) {
     draftFields.truckNo = truckMatch[1].replace(/\s+/g, '').toUpperCase();
   }
 
-  // From -> To extraction (English: "from Kolkata to Siliguri" or "Kolkata to Dhaka", Bengali: "কলকাতা থেকে ঢাকা")
   const enRoute = transcript.match(
     /(?:from\s+)?([A-Za-z][A-Za-z\s]{2,22}?)\s+(?:to|থেকে)\s+([A-Za-z][A-Za-z\s]{2,22}?)(?:\s+(?:freight|amount|truck|party|weight|rs|rupees|টাকা|ভাড়া)|$)/i
   );
@@ -323,7 +662,6 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
     draftFields.destination = `${draftFields.fromCity} to ${draftFields.toCity}`;
   }
 
-  // Freight / amount extraction
   const amtMatch = transcript.match(
     /(?:freight|amount|rate|rs|rupees|ভাড়া|টাকা)\s*[:\-]?\s*(\d{3,7})/i
   );
@@ -331,7 +669,6 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
     draftFields.freight = amtMatch[1];
   }
 
-  // Party / Consignor / Consignee
   const partyMatch = transcript.match(
     /(?:party|customer|পার্টি)\s+([A-Za-z0-9\s.&'-]{2,40}?)(?:\s+(?:from|to|truck|freight|weight|driver)|$)/i
   );
@@ -351,37 +688,42 @@ export function parseVoiceCommandIntent(rawTranscript: string): VoiceCommandInte
     draftFields.consigneeName = consigneeMatch[1].trim();
   }
 
-  // EWB 12-digit
   const ewbMatch = transcript.match(/\b(\d{12})\b/);
   if (ewbMatch) {
     draftFields.ewayBillNo = ewbMatch[1];
   }
 
   const filledCount = Object.keys(draftFields).length;
-  const navLabelEn = targetTab
-    ? `DOLPHIN AI opened ${targetTab}${targetSubTab ? ` (${targetSubTab})` : ''}`
+
+  const spokenReplyEn = targetTab
+    ? `This ${moduleLabelEn} is open on your window.${
+        filledCount > 0 ? ` Populated ${filledCount} field(s).` : ''
+      }`
     : targetBusinessMode
-    ? `DOLPHIN AI switched to ${targetBusinessMode}`
-    : 'DOLPHIN AI voice draft processed';
-  const navLabelBn = targetTab
-    ? `ডলফিন AI ${targetTab} স্ক্রিন খুলেছে`
+    ? `Switched to ${targetBusinessMode} division on your window.`
+    : filledCount > 0
+    ? `Populated ${filledCount} draft field(s). Please verify before manual Save.`
+    : `Heard: "${transcript}".`;
+
+  const spokenReplyBn = targetTab
+    ? `আপনার উইন্ডোতে ${moduleLabelBn} খোলা হয়েছে।${
+        filledCount > 0 ? ` ${filledCount}টি ঘর পূরণ করা হয়েছে।` : ''
+      }`
     : targetBusinessMode
-    ? `ডলফিন AI ${targetBusinessMode} বিভাগে পরিবর্তন করেছে`
-    : 'ডলফিন AI ভয়েস ড্রাফট প্রসেস করেছে';
+    ? `আপনার উইন্ডোতে ${targetBusinessMode} বিভাগ খোলা হয়েছে।`
+    : filledCount > 0
+    ? `${filledCount}টি ড্রাফট ঘর পূরণ করা হয়েছে।`
+    : `শোনা হয়েছে: "${transcript}"।`;
 
   return {
     transcript,
     targetBusinessMode,
     targetTab,
     targetSubTab,
+    targetDocKind,
+    openVouchersSection,
     draftFields,
-    spokenReplyBn:
-      filledCount > 0
-        ? `${navLabelBn} এবং ${filledCount}টি ড্রাফট ঘর পূরণ করা হয়েছে। যাচাই করে নিজে সেভ করুন।`
-        : `${navLabelBn}।`,
-    spokenReplyEn:
-      filledCount > 0
-        ? `${navLabelEn} and populated ${filledCount} draft field(s). Please verify before manual Save.`
-        : `${navLabelEn}.`,
+    spokenReplyBn,
+    spokenReplyEn,
   };
 }
