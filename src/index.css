@@ -74,25 +74,33 @@
   margin-top: auto;
 }
 
-/* Soft pleasant screen tints for working sheets (strictly white in print/PDF) */
+/* Eye-friendly ultra-light pastel screen tints for working sheets (strictly pure white in print/PDF) */
 .drc-sheet-bilty {
-  background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+  background: linear-gradient(180deg, #f3f7ff 0%, #f9fbff 100%);
 }
 
 .drc-sheet-invoice {
-  background: linear-gradient(180deg, #ecfdf5 0%, #f8fafc 100%);
+  background: linear-gradient(180deg, #f1fbf6 0%, #f8fdfb 100%);
 }
 
 .drc-sheet-cndn {
-  background: linear-gradient(180deg, #fffbeb 0%, #fff7ed 100%);
+  background: linear-gradient(180deg, #fffbf0 0%, #fffdf7 100%);
+}
+
+.drc-sheet-quote {
+  background: linear-gradient(180deg, #f7f5ff 0%, #fbfaff 100%);
+}
+
+.drc-sheet-declaration {
+  background: linear-gradient(180deg, #f2f9fc 0%, #f9fcfd 100%);
 }
 
 .drc-sheet-ledger {
-  background: linear-gradient(180deg, #eef2ff 0%, #f8fafc 100%);
+  background: linear-gradient(180deg, #f4f6fc 0%, #fafbfe 100%);
 }
 
 .drc-sheet-master {
-  background: linear-gradient(180deg, #fafaf5 0%, #f8fafc 100%);
+  background: linear-gradient(180deg, #f8faf5 0%, #fcfdf9 100%);
 }
 
 .drc-nav-scroll {
@@ -112,6 +120,8 @@
   .drc-sheet-bilty,
   .drc-sheet-invoice,
   .drc-sheet-cndn,
+  .drc-sheet-quote,
+  .drc-sheet-declaration,
   .drc-sheet-ledger,
   .drc-sheet-master {
     background: #ffffff !important;

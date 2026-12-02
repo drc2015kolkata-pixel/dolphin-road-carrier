@@ -68,17 +68,22 @@ import {
   getLogisticsDivisionFromId,
 } from '../types/erp';
 import {
+  cleanOldAndJunkDriveFiles,
   downloadDailyVaultSnapshotFromDrive,
   downloadIsolatedBusinessFileFromDrive,
   downloadMasterBackupFromDrive,
   DriveFileSummary,
+  exportWindowsAndAndroidAppPackagesToDrive,
   getDailySnapshotFileName,
   getIsolatedDriveFileNames,
   INSTALLER_VAULT_FOLDER,
   listAppDataBackupFiles,
   listDriveBackupFiles,
+  restoreStructuredDriveHierarchyBackup,
   runDailyDrive8FileCleanup,
   sealBackupPayloadWithSha256,
+  STRUCTURED_DRIVE_FOLDERS,
+  syncStructuredDriveHierarchyBackup,
   unionMergeBackupBundles,
   uploadAppDataJsonSnapshot,
   uploadBlueprintPdfToDrive,
@@ -252,6 +257,9 @@ interface BackupSettingsModuleProps {
   onUpdateAdminSession: (session: CustomAuthSession) => void;
   onSelectFy: (fy: string) => void;
   onPreviewPdf?: (pdf: GeneratedPdfResult, folder: AnyDriveFolderName) => void;
+  isInstallable?: boolean;
+  isInstalled?: boolean;
+  onTriggerInstall?: () => Promise<void> | void;
   onShowConfirm: (opts: {
     title: string;
     description: string;
@@ -300,6 +308,9 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   onUpdateAdminSession,
   onSelectFy,
   onPreviewPdf,
+  isInstallable = false,
+  isInstalled = false,
+  onTriggerInstall,
   onShowConfirm,
 }) => {
   const stampInputRef = useRef<HTMLInputElement | null>(null);
@@ -466,9 +477,11 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const [repairingLegacy, setRepairingLegacy] = useState(false);
   const [cleanSlatePwd, setCleanSlatePwd] = useState('');
   const [cleanSlateConfirmText, setCleanSlateConfirmText] = useState('');
+  const [cleanDriveAlso, setCleanDriveAlso] = useState(true);
   const [cleanSlateBusy, setCleanSlateBusy] = useState(false);
   const [cleanSlateMsg, setCleanSlateMsg] = useState<string | null>(null);
   const [cleanSlateErr, setCleanSlateErr] = useState<string | null>(null);
+  const [exportingAppVault, setExportingAppVault] = useState(false);
 
   const fyChoices = useMemo(() => {
     const set = new Set<string>([...PRECREATED_FYS, ...(compState.availableFys || []), activeFy]);
@@ -574,9 +587,9 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const handleBackupToDrive = () => {
     if (!ensureAuthorizedDriveReady() || !driveAccessToken) return;
     onShowConfirm({
-      title: 'Upload SHA-256 Sealed Union Backup to Google Drive?',
-      description: `Runs Append-Only Union Merge (local + Drive), seals with SHA-256, updates Master_Backup_DRC.json.gz & ${dailySnapshotName} on ${MASTER_ADMIN_EMAIL}.`,
-      confirmLabel: 'Union Merge & Backup Now',
+      title: 'Upload SHA-256 Sealed Union Backup & Structured Folders to Google Drive?',
+      description: `Runs Append-Only Union Merge (local + Drive), updates Master_Backup_DRC.json.gz + ${dailySnapshotName}, and organizes Data_Files/<FY newest-first>, Driver/, Owner/, Broker/, and Vehicle_Numbers/ on ${MASTER_ADMIN_EMAIL}.`,
+      confirmLabel: 'Union Merge & Backup All Folders',
       onConfirm: async () => {
         setBusyDrive(true);
         setDriveError(null);
@@ -596,6 +609,12 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             payload: unionMerged,
             connectedEmail,
           });
+          const structuredRes = await syncStructuredDriveHierarchyBackup({
+            accessToken: driveAccessToken,
+            connectedEmail,
+            bundle: unionMerged,
+            activeFy,
+          });
           setLastSealHex(res.sha256);
           const rawKb = Math.max(1, Math.round(res.rawBytes / 1024));
           const compKb = Math.max(1, Math.round(res.compressedBytes / 1024));
@@ -603,7 +622,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             res.rawBytes > 0 ? Math.max(0, Math.round((1 - res.compressedBytes / res.rawBytes) * 100)) : 0;
           playVerifiedBeep();
           setDriveStatus(
-            `SHA-256 Sealed (${res.sha256.slice(0, 12)}…) · Union-merged ${res.recordCount} records to ${res.name} (${compKb} KB vs ${rawKb} KB · ${pctSaved}% saved) + Daily Snapshot ${snap.name}.`
+            `SHA-256 Sealed (${res.sha256.slice(0, 12)}…) · Synced ${res.recordCount} records to ${res.name} (${compKb} KB vs ${rawKb} KB · ${pctSaved}% saved), ${snap.name}, plus Structured Folders (Data_Files/${structuredRes.fyFolders.join(', ')}, Driver [${structuredRes.totalMasters.drivers}], Owner [${structuredRes.totalMasters.owners}], Broker [${structuredRes.totalMasters.brokers}], Vehicle_Numbers [${structuredRes.totalMasters.vehicles}]).`
           );
           const files = await listDriveBackupFiles(driveAccessToken);
           setDriveFiles(files);
@@ -615,6 +634,98 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         }
       },
     });
+  };
+
+  const handleBackupStructuredFoldersOnly = async () => {
+    if (!ensureAuthorizedDriveReady() || !driveAccessToken) return;
+    setBusyDrive(true);
+    setDriveError(null);
+    try {
+      const res = await syncStructuredDriveHierarchyBackup({
+        accessToken: driveAccessToken,
+        connectedEmail,
+        bundle: buildCompleteVaultBundle(),
+        activeFy,
+      });
+      playVerifiedBeep();
+      setDriveStatus(
+        `Structured Drive Folders Synced (${res.uploadedFiles.length} files): Data_Files [${res.fyFolders.join(', ')}] (newest-first) · Driver [${res.totalMasters.drivers}] · Owner [${res.totalMasters.owners}] · Broker [${res.totalMasters.brokers}] · Vehicle_Numbers [${res.totalMasters.vehicles}].`
+      );
+      const files = await listDriveBackupFiles(driveAccessToken);
+      setDriveFiles(files);
+    } catch (err) {
+      playAlertBeep();
+      setDriveError(err instanceof Error ? err.message : 'Structured folder sync failed.');
+    } finally {
+      setBusyDrive(false);
+    }
+  };
+
+  const handleRestoreStructuredFolders = () => {
+    if (!ensureAuthorizedDriveReady() || !driveAccessToken) return;
+    onShowConfirm({
+      title: 'Restore from Structured Google Drive Folders?',
+      description:
+        'Downloads Driver/, Owner/, Broker/, Vehicle_Numbers/, and all Financial Year folders inside Data_Files/ from Google Drive, verifies SHA-256 checksums, and safely union-merges them without deleting local records.',
+      confirmLabel: 'Verify & Restore Structured Folders',
+      variant: 'danger',
+      onConfirm: async () => {
+        setBusyDrive(true);
+        setDriveError(null);
+        try {
+          const res = await restoreStructuredDriveHierarchyBackup({
+            accessToken: driveAccessToken,
+            connectedEmail,
+          });
+          if (!res) {
+            setDriveError(
+              'No files found inside structured Drive folders (Data_Files, Driver, Owner, Broker, Vehicle_Numbers) yet.'
+            );
+            return;
+          }
+          await restoreErpBackupBundle(res.bundle);
+          playVerifiedBeep();
+          setDriveStatus(
+            `Restored from Structured Drive Folders (FYs: ${res.restoredFyFolders.join(', ') || 'None'}): Drivers [${res.restoredCounts.drivers}], Owners [${res.restoredCounts.owners}], Brokers [${res.restoredCounts.brokers}], Vehicles [${res.restoredCounts.vehicles}], Docs & Tx [${res.restoredCounts.transactionsAndDocs}].`
+          );
+        } catch (err) {
+          playAlertBeep();
+          setDriveError(
+            err instanceof Error ? err.message : 'Structured folder restore failed.'
+          );
+        } finally {
+          setBusyDrive(false);
+        }
+      },
+    });
+  };
+
+  const handleExportWindowsAndroidAppsToDrive = async () => {
+    if (!ensureAuthorizedDriveReady() || !driveAccessToken) return;
+    setExportingAppVault(true);
+    setDriveError(null);
+    try {
+      const appOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+      const res = await exportWindowsAndAndroidAppPackagesToDrive({
+        accessToken: driveAccessToken,
+        connectedEmail,
+        appOrigin,
+        companyName: compState.companyName || 'DOLPHIN ROAD CARRIER',
+      });
+      playVerifiedBeep();
+      setDriveStatus(
+        `Exported DRC_Windows_App (${res.windowsFiles.length} files) & DRC_Android_App (${res.androidFiles.length} files) to Google Drive inside DOLPHIN_ROAD_CARRIERS_MASTER/${INSTALLER_VAULT_FOLDER}.`
+      );
+      const files = await listDriveBackupFiles(driveAccessToken);
+      setDriveFiles(files);
+    } catch (err) {
+      playAlertBeep();
+      setDriveError(
+        err instanceof Error ? err.message : 'Failed to export Windows/Android app packages to Drive.'
+      );
+    } finally {
+      setExportingAppVault(false);
+    }
   };
 
   const handleUploadDailySnapshot = async () => {
@@ -1079,7 +1190,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     setCleanSlateErr(null);
     setCleanSlateMsg(null);
     if (!isMasterAdmin || activeStaffSession) {
-      setCleanSlateErr('Only Master Admin can perform a Clean Slate reset.');
+      setCleanSlateErr('Only Master Admin can perform Clean Old & Junk Data reset.');
       return;
     }
     if (cleanSlateConfirmText.trim().toUpperCase() !== 'CLEAR ALL') {
@@ -1094,17 +1205,32 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         session,
         adminPassword: cleanSlatePwd,
       });
+
+      let driveCleanMsg = '';
+      if (cleanDriveAlso && driveAccessToken && isAuthorizedBackupDriveEmail(connectedEmail)) {
+        const drvRes = await cleanOldAndJunkDriveFiles({
+          accessToken: driveAccessToken,
+          connectedEmail,
+          mode: 'wipe_backups_clean_slate',
+        });
+        driveCleanMsg = ` Google Drive cleaned: moved ${drvRes.trashedCount} old/junk backup file(s) across [${drvRes.cleanedFolders.join(', ') || 'Master Vault'}] to Trash.`;
+        const files = await listDriveBackupFiles(driveAccessToken).catch(() => []);
+        setDriveFiles(files);
+      } else if (cleanDriveAlso && !driveAccessToken) {
+        driveCleanMsg = ' (Google Drive not connected — connect Gmail if you also want Drive backups wiped.)';
+      }
+
       playVerifiedBeep();
       setCleanSlatePwd('');
       setCleanSlateConfirmText('');
       setDbfVerification(null);
       setAutoCollectResult(null);
       setCleanSlateMsg(
-        `Clean Slate Reset complete: cleared ${res.wipedDocs} record(s) across ${res.wipedCollections} ERP tables. Ready for clean VFP folder upload.`
+        `Clean Old & Junk Data complete: wiped ${res.wipedDocs} record(s) across ${res.wipedCollections} local/Firestore ERP tables.${driveCleanMsg} Ready for fresh VFP .DBF import.`
       );
     } catch (err) {
       playAlertBeep();
-      setCleanSlateErr(err instanceof Error ? err.message : 'Clean Slate reset failed.');
+      setCleanSlateErr(err instanceof Error ? err.message : 'Clean Old & Junk Data reset failed.');
     } finally {
       setCleanSlateBusy(false);
     }
@@ -1281,22 +1407,38 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     }
   };
 
-  const handleRunDailyDriveCleanup = async () => {
+  const handleRunDailyDriveCleanup = () => {
     if (!ensureAuthorizedDriveReady() || !driveAccessToken) return;
-    setBusyDrive(true);
-    setDriveError(null);
-    try {
-      const res = await runDailyDrive8FileCleanup(driveAccessToken);
-      setDriveStatus(
-        `Google Drive Cleanup Complete: ${res.trashedCount} redundant/temp/scrap files pruned, ${res.keptCount} essential master + daily snapshot files preserved inside DOLPHIN_ROAD_CARRIERS_MASTER.`
-      );
-      const files = await listDriveBackupFiles(driveAccessToken);
-      setDriveFiles(files);
-    } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Drive cleanup failed');
-    } finally {
-      setBusyDrive(false);
-    }
+    onShowConfirm({
+      title: 'Clean Duplicate, Temp & Junk Files in Google Drive?',
+      description: `Moves duplicate/temp/scratch/junk files inside DOLPHIN_ROAD_CARRIERS_MASTER (including Data_Files, Driver, Owner, Broker, and Vehicle_Numbers) to Google Drive Trash while keeping essential backups intact.`,
+      confirmLabel: 'Clean Junk Files in Drive',
+      variant: 'danger',
+      onConfirm: async () => {
+        setBusyDrive(true);
+        setDriveError(null);
+        try {
+          const legacyClean = await runDailyDrive8FileCleanup(driveAccessToken);
+          const structClean = await cleanOldAndJunkDriveFiles({
+            accessToken: driveAccessToken,
+            connectedEmail,
+            mode: 'junk_only',
+          });
+          const totalTrashed = legacyClean.trashedCount + structClean.trashedCount;
+          playVerifiedBeep();
+          setDriveStatus(
+            `Google Drive Junk Cleanup Complete: ${totalTrashed} redundant/temp/junk files moved to Trash, ${structClean.keptCount} active structured files preserved inside DOLPHIN_ROAD_CARRIERS_MASTER.`
+          );
+          const files = await listDriveBackupFiles(driveAccessToken);
+          setDriveFiles(files);
+        } catch (err) {
+          playAlertBeep();
+          setDriveError(err instanceof Error ? err.message : 'Drive cleanup failed');
+        } finally {
+          setBusyDrive(false);
+        }
+      },
+    });
   };
 
   const handleListDriveFiles = async () => {
@@ -2676,28 +2818,66 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 </button>
               </div>
 
-              <div>
-                <p className="font-bold text-slate-800 mb-2">
-                  Dedicated Google Drive Folder Structure (inside DOLPHIN_ROAD_CARRIERS_MASTER · Keeps only 8 Essential Master Files Daily &amp; Cleans Subfolders)
-                </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
-                  {[
-                    'LR Copy',
-                    'Bills_Invoices',
-                    'Quotations',
-                    'POD_Scans',
-                    'Declarations',
-                    'Reports_Ledgers',
-                    'Bank_Statements',
-                  ].map((folder) => (
-                    <div
-                      key={folder}
-                      className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-2 font-semibold text-slate-800"
-                    >
-                      <FolderOpen className="w-4 h-4 text-blue-700 shrink-0" />
-                      <span className="truncate">{folder}</span>
-                    </div>
-                  ))}
+              <div className="space-y-3">
+                <div>
+                  <p className="font-bold text-slate-900 mb-1.5">
+                    Structured Master &amp; FY Folders (inside <code className="font-mono-num text-blue-800">DOLPHIN_ROAD_CARRIERS_MASTER</code>)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                    {[
+                      {
+                        name: 'Data_Files/',
+                        hint: 'FY subfolders newest-first (27-28, 26-27, 25-26...)',
+                      },
+                      { name: 'Driver/', hint: 'All Driver names & complete KYC/DL details' },
+                      { name: 'Owner/', hint: 'All Vehicle Owner names & bank/194C details' },
+                      { name: 'Broker/', hint: 'All Broker names & commission/KYC details' },
+                      {
+                        name: 'Vehicle_Numbers/',
+                        hint: 'All Vehicle numbers & RC/Fit/Ins/Permit/PUC',
+                      },
+                    ].map((sf) => (
+                      <div
+                        key={sf.name}
+                        className="p-2.5 rounded-lg border border-blue-200 bg-blue-50/60 flex items-start gap-2 text-slate-900"
+                      >
+                        <FolderOpen className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="font-extrabold font-mono-num text-[11px] truncate">
+                            {sf.name}
+                          </div>
+                          <div className="text-[10px] text-slate-600 leading-tight mt-0.5">
+                            {sf.hint}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="font-bold text-slate-700 mb-1.5 text-[11px]">
+                    Document PDF Archive Folders (Daily 8-File Hygiene)
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+                    {[
+                      'LR Copy',
+                      'Bills_Invoices',
+                      'Quotations',
+                      'POD_Scans',
+                      'Declarations',
+                      'Reports_Ledgers',
+                      'Bank_Statements',
+                    ].map((folder) => (
+                      <div
+                        key={folder}
+                        className="p-2 rounded-lg border border-slate-200 bg-slate-50 flex items-center gap-1.5 font-semibold text-slate-700 text-[11px]"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className="truncate">{folder}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -2734,7 +2914,16 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer disabled:opacity-60"
                 >
                   <CloudUpload className="w-4 h-4" />
-                  Union Backup + SHA-256 to Drive
+                  1-Click Full Backup (All Folders + SHA-256)
+                </button>
+                <button
+                  type="button"
+                  disabled={busyDrive}
+                  onClick={() => void handleBackupStructuredFoldersOnly()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <FolderOpen className="w-4 h-4" />
+                  Sync {STRUCTURED_DRIVE_FOLDERS.join(' / ')}
                 </button>
                 <button
                   type="button"
@@ -2744,6 +2933,15 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 >
                   <CloudDownload className="w-4 h-4" />
                   Restore from Google Drive
+                </button>
+                <button
+                  type="button"
+                  disabled={busyDrive}
+                  onClick={handleRestoreStructuredFolders}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <CloudDownload className="w-4 h-4" />
+                  Restore Structured Folders (FY + Masters)
                 </button>
                 <button
                   type="button"
@@ -2770,7 +2968,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold cursor-pointer disabled:opacity-60"
                 >
                   <Sparkles className="w-4 h-4" />
-                  Run Daily Drive Cleanup
+                  Clean Junk Files in Drive
                 </button>
                 <button
                   type="button"
@@ -3117,40 +3315,72 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             </div>
           </div>
 
-          {/* Android APK & Windows EXE Installer Packaging Card */}
+          {/* Android & Windows App Installers + Google Drive Export */}
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="bg-gradient-to-r from-[#0D47A1] to-[#1565C0] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-bold">
                 <Smartphone className="w-4 h-4 text-emerald-300" />
-                <span>Android (.apk) &amp; Windows (.exe) App Installers</span>
+                <span>Windows Desktop &amp; Android Mobile App (PWA + Google Drive Export)</span>
               </div>
               <span className="text-[11px] text-blue-100 font-semibold">
-                Official DRC Icon &amp; Silent Auto-Update Enabled
+                {isInstalled
+                  ? 'Installed Standalone Mode Active'
+                  : 'Official DRC Icon & Offline Sync Ready'}
               </span>
             </div>
             <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                 <p className="font-bold text-slate-900 flex items-center gap-1.5">
                   <Smartphone className="w-4 h-4 text-emerald-700" />
-                  <span>1. Instant Install on 50+ Android Phones &amp; Windows PCs</span>
+                  <span>1. Direct Install on Windows PC &amp; Android Phone</span>
                 </p>
                 <p className="text-slate-600 leading-relaxed">
-                  <strong>Android (Chrome):</strong> Open the Shared App URL &rarr; tap{' '}
-                  <strong>Install App</strong> (or Chrome Menu &#8942; &rarr; <strong>Install App</strong>) to
-                  install with the DRC Dolphin Icon.
+                  <strong>Android (Chrome):</strong> Tap <strong>Install App</strong> below (or Chrome Menu &#8942; &rarr; <strong>Install App</strong>) for full-screen Android mode with Camera POD Scanner &amp; Offline Sync.
                   <br />
-                  <strong>Windows PC (Chrome/Edge):</strong> Click <strong>Install App</strong> in the
-                  top header to create a Desktop &amp; Start Menu shortcut running in standalone mode.
+                  <strong>Windows PC (Chrome / Edge):</strong> Click <strong>Install App</strong> to add DRC ERP directly to Desktop &amp; Start Menu.
                 </p>
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  {onTriggerInstall && !isInstalled && (
+                    <button
+                      type="button"
+                      onClick={() => void onTriggerInstall()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {isInstallable
+                        ? 'Install App Now (Windows / Android)'
+                        : 'Open Windows / Android Install Guide'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={busyDrive}
+                    onClick={() => void handleBackupStructuredFoldersOnly()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    1-Click Drive Backup
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyDrive}
+                    onClick={handleRestoreStructuredFolders}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <CloudDownload className="w-3.5 h-3.5" />
+                    1-Click Drive Restore
+                  </button>
+                </div>
               </div>
-              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
                 <p className="font-bold text-slate-900 flex items-center gap-1.5">
                   <MonitorDown className="w-4 h-4 text-blue-700" />
-                  <span>2. Generate Signed .APK &amp; Windows .EXE Package</span>
+                  <span>2. Export DRC_Windows_App &amp; DRC_Android_App to Google Drive</span>
                 </p>
                 <p className="text-slate-600 leading-relaxed">
-                  Because binary APK/EXE compilers require Android SDK / Windows NSIS outside the web
-                  cloud sandbox, paste your live Shared App URL into{' '}
+                  Saves ready-to-install <code className="font-mono-num font-bold">DRC_Windows_App</code> &amp;{' '}
+                  <code className="font-mono-num font-bold">DRC_Android_App</code> manifest bundles and PWABuilder configs into your Google Drive{' '}
+                  <code className="font-mono-num">{INSTALLER_VAULT_FOLDER}</code> folder, or open{' '}
                   <a
                     href="https://www.pwabuilder.com"
                     target="_blank"
@@ -3159,10 +3389,20 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   >
                     PWABuilder.com
                   </a>{' '}
-                  to download signed Android <code className="font-mono-num">.apk</code> &amp; Windows
-                  installer files automatically.
+                  to compile signed <code className="font-mono-num">.apk</code> / Windows MSIX installers.
                 </p>
-                <div className="flex flex-wrap gap-2 pt-1">
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={exportingAppVault || busyDrive}
+                    onClick={() => void handleExportWindowsAndroidAppsToDrive()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0D47A1] hover:bg-blue-900 text-white font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    <CloudUpload className="w-3.5 h-3.5" />
+                    {exportingAppVault
+                      ? 'Exporting App Packages...'
+                      : 'Export DRC_Windows_App & DRC_Android_App to Drive'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -3170,11 +3410,12 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                         typeof window !== 'undefined' ? window.location.origin : '';
                       if (url && navigator.clipboard) {
                         navigator.clipboard.writeText(url);
-                        setDriveStatus(`Copied App URL (${url}) — paste into PWABuilder.com to export .APK / Windows installer.`);
+                        setDriveStatus(`Copied App URL (${url}) — paste into PWABuilder.com to export .APK / Windows MSIX installer.`);
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 font-bold cursor-pointer"
                   >
+                    <Copy className="w-3.5 h-3.5" />
                     Copy App URL for PWABuilder
                   </button>
                 </div>
@@ -3957,7 +4198,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   </div>
                 )}
 
-                {/* 2) Password-Protected Clean Slate Reset */}
+                {/* 2) Password-Protected One-Click Clean Old & Junk Data (App + Google Drive) */}
                 <form
                   onSubmit={handleExecuteCleanSlateReset}
                   className="p-3.5 rounded-lg bg-red-50/70 border border-red-200 space-y-3"
@@ -3965,12 +4206,27 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   <div>
                     <div className="font-extrabold text-red-950 flex items-center gap-1.5">
                       <Trash2 className="w-4 h-4 text-red-600" />
-                      <span>Clear All Old / Test Data (Clean Slate Reset)</span>
+                      <span>Clean Old &amp; Junk Data (App LocalStorage / IndexedDB + Google Drive)</span>
                     </div>
                     <p className="text-[11px] text-red-900 mt-0.5">
-                      Safely wipes all historical or dummy transactions and masters across FoxPro tables, IndexedDB, sync queues, and Firestore mirror before a fresh VFP folder upload. Admin credentials, Staff accounts, and Company settings are preserved.
+                      Safely wipes old test/junk transactions and master records from LocalStorage, IndexedDB, FoxPro archive, sync queues, and Firestore mirror—and optionally moves redundant/old backup files in Google Drive to Trash—before importing fresh FoxPro <code className="font-mono-num">.DBF</code> files. Admin login, Staff accounts, and Company settings remain intact.
                     </p>
                   </div>
+                  <label className="inline-flex items-center gap-2 text-[11px] font-bold text-red-950 bg-white/80 border border-red-200 rounded px-2.5 py-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={cleanDriveAlso}
+                      onChange={(e) => setCleanDriveAlso(e.target.checked)}
+                      className="rounded border-red-400 text-red-700"
+                    />
+                    <span>
+                      Also clean redundant &amp; old backup files inside Google Drive (
+                      {driveAccessToken && isDriveEmailAuthorized
+                        ? `Connected: ${connectedEmail}`
+                        : 'connect Master Gmail if needed'}
+                      )
+                    </span>
+                  </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                     <div>
                       <label className="block text-[11px] font-bold text-red-950 mb-1">
@@ -4006,7 +4262,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                         className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold cursor-pointer disabled:opacity-60 h-[34px]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{cleanSlateBusy ? 'Clearing All Data...' : 'Clear All Old/Test Data'}</span>
+                        <span>{cleanSlateBusy ? 'Cleaning Old & Junk Data...' : 'Clean Old & Junk Data'}</span>
                       </button>
                     </div>
                   </div>

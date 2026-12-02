@@ -3023,7 +3023,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     tab !== 'tripProfit';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 drc-sheet-ledger rounded-xl p-2 sm:p-3">
       <div className="bg-white p-2 rounded-xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {visibleTabs.map((t) => (

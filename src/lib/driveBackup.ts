@@ -739,10 +739,48 @@ export async function listDriveBackupFiles(accessToken: string): Promise<DriveFi
     ...Object.entries(folders),
   ];
 
+  // Also include PART 3 structured folders + FY subfolders (newest-first) + App Installer Vault
+  for (const sFolder of STRUCTURED_DRIVE_FOLDERS) {
+    try {
+      const fId = await findOrCreateFolder(sFolder, accessToken, rootId);
+      folderEntries.push([sFolder, fId]);
+      if (sFolder === 'Data_Files') {
+        const subQ = encodeURIComponent(
+          `'${fId}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'`
+        );
+        const subRes = await driveFetch(
+          `https://www.googleapis.com/drive/v3/files?q=${subQ}&fields=files(id,name)&pageSize=50`,
+          accessToken
+        );
+        const subJson = (await subRes.json()) as { files?: Array<{ id: string; name: string }> };
+        const sortedSubs = [...(subJson.files || [])].sort((a, b) => {
+          const order = sortShortFyCodesNewestFirst([a.name, b.name]);
+          return order.indexOf(a.name) - order.indexOf(b.name);
+        });
+        for (const sf of sortedSubs) {
+          folderEntries.push([`Data_Files/${sf.name}`, sf.id]);
+        }
+      }
+    } catch {
+      // Ignore individual structured folder check
+    }
+  }
+
+  try {
+    const installerId = await findOrCreateFolder(INSTALLER_VAULT_FOLDER, accessToken, rootId);
+    folderEntries.push([INSTALLER_VAULT_FOLDER, installerId]);
+    for (const appDir of ['DRC_Windows_App', 'DRC_Android_App']) {
+      const subId = await findOrCreateFolder(appDir, accessToken, installerId);
+      folderEntries.push([`${INSTALLER_VAULT_FOLDER}/${appDir}`, subId]);
+    }
+  } catch {
+    // Ignore optional installer vault scan error
+  }
+
   for (const [label, folderId] of folderEntries) {
     const q = encodeURIComponent(`'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`);
     const res = await driveFetch(
-      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=25`,
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType,size,modifiedTime,webViewLink)&orderBy=modifiedTime desc&pageSize=30`,
       accessToken
     );
     const json = (await res.json()) as { files?: DriveFileSummary[] };
@@ -1792,4 +1830,731 @@ export async function uploadRoleOrganizedPdfToDrive(params: {
     cleanedScratchCount,
   };
 }
+
+// ============================================================================
+// PART 3: STRUCTURED DRIVE FOLDERS (Data_Files/<FY>, Driver, Owner, Broker,
+// Vehicle_Numbers), ONE-CLICK OLD/JUNK DATA CLEANER & WINDOWS/ANDROID PACKAGES
+// ============================================================================
+
+export const STRUCTURED_DRIVE_FOLDERS = [
+  'Data_Files',
+  'Driver',
+  'Owner',
+  'Broker',
+  'Vehicle_Numbers',
+] as const;
+
+export type StructuredDriveFolderName = (typeof STRUCTURED_DRIVE_FOLDERS)[number];
+
+export function formatShortFyCode(rawFy?: string): string {
+  const clean = String(rawFy || '').trim();
+  const fullMatch = clean.match(/(?:19|20)(\d{2})\s*[-/]\s*(?:19|20)?(\d{2})/);
+  if (fullMatch) {
+    return `${fullMatch[1]}-${fullMatch[2]}`;
+  }
+  const shortMatch = clean.match(/\b(\d{2})\s*[-/]\s*(\d{2})\b/);
+  if (shortMatch) {
+    return `${shortMatch[1]}-${shortMatch[2]}`;
+  }
+  return '26-27';
+}
+
+function parseShortFyStartYear(code: string): number {
+  const m = String(code || '').match(/^(\d{2})-(\d{2})$/);
+  if (!m) return 0;
+  const yr = Number(m[1]);
+  return yr >= 70 ? 1900 + yr : 2000 + yr;
+}
+
+export function sortShortFyCodesNewestFirst(codes: string[]): string[] {
+  const unique = Array.from(new Set(codes.map((c) => c.trim()).filter(Boolean)));
+  return unique.sort((a, b) => {
+    const ya = parseShortFyStartYear(a);
+    const yb = parseShortFyStartYear(b);
+    if (yb !== ya) return yb - ya;
+    return b.localeCompare(a);
+  });
+}
+
+function deriveShortFyFromIsoDate(rawDate?: unknown): string | null {
+  const txt = String(rawDate || '').trim();
+  if (!txt) return null;
+  const iso = txt.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const startYear = month >= 4 ? year : year - 1;
+    const yy1 = String(startYear).slice(-2);
+    const yy2 = String(startYear + 1).slice(-2);
+    return `${yy1}-${yy2}`;
+  }
+  const dmy = txt.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmy) {
+    const year = Number(dmy[3]);
+    const month = Number(dmy[2]);
+    const startYear = month >= 4 ? year : year - 1;
+    const yy1 = String(startYear).slice(-2);
+    const yy2 = String(startYear + 1).slice(-2);
+    return `${yy1}-${yy2}`;
+  }
+  return null;
+}
+
+function resolveRecordShortFy(rec: Record<string, unknown>, fallbackShortFy: string): string {
+  const fyField = rec.financialYear || rec.fy || rec.FY;
+  if (typeof fyField === 'string' && fyField.trim()) {
+    return formatShortFyCode(fyField);
+  }
+  const dateDerived =
+    deriveShortFyFromIsoDate(rec.lrDate) ||
+    deriveShortFyFromIsoDate(rec.invoiceDate) ||
+    deriveShortFyFromIsoDate(rec.quotationDate) ||
+    deriveShortFyFromIsoDate(rec.challanDate) ||
+    deriveShortFyFromIsoDate(rec.hireDate) ||
+    deriveShortFyFromIsoDate(rec.date) ||
+    deriveShortFyFromIsoDate(rec.declarationDate);
+  return dateDerived || fallbackShortFy;
+}
+
+async function uploadTextFileToFolder(params: {
+  accessToken: string;
+  folderId: string;
+  fileName: string;
+  content: string;
+  mimeType: string;
+}): Promise<{ id: string; name: string; webViewLink?: string }> {
+  const { accessToken, folderId, fileName, content, mimeType } = params;
+  assertSafeDriveFileName(fileName);
+  const bytes = new TextEncoder().encode(content);
+  const existingId = await findFileInFolder(fileName, folderId, accessToken);
+  const boundary = 'drc_txt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  const metadata = existingId
+    ? { name: fileName, mimeType }
+    : { name: fileName, mimeType, parents: [folderId] };
+
+  const base64Body = uint8ArrayToBase64(bytes);
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: ${mimeType}\r\n` +
+    `Content-Transfer-Encoding: base64\r\n\r\n` +
+    `${base64Body}\r\n` +
+    `--${boundary}--`;
+
+  const url = existingId
+    ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,webViewLink`
+    : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink`;
+
+  const res = await driveFetch(url, accessToken, {
+    method: existingId ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body: multipartBody,
+  });
+
+  return (await res.json()) as { id: string; name: string; webViewLink?: string };
+}
+
+export interface StructuredDriveSyncResult {
+  fyFolders: string[];
+  uploadedFiles: Array<{ folder: string; id: string; name: string }>;
+  totalMasters: {
+    drivers: number;
+    owners: number;
+    brokers: number;
+    vehicles: number;
+  };
+  syncedAt: string;
+}
+
+export async function syncStructuredDriveHierarchyBackup(params: {
+  accessToken: string;
+  connectedEmail?: string | null;
+  bundle: Record<string, unknown>;
+  activeFy?: string;
+}): Promise<StructuredDriveSyncResult> {
+  const { accessToken, connectedEmail, bundle, activeFy = 'FY 2026-27' } = params;
+  assertAuthorizedBackupAccount(connectedEmail);
+
+  const rootId = await findOrCreateFolder(ROOT_FOLDER_NAME, accessToken);
+  const dataFilesRootId = await findOrCreateFolder('Data_Files', accessToken, rootId);
+  const driverFolderId = await findOrCreateFolder('Driver', accessToken, rootId);
+  const ownerFolderId = await findOrCreateFolder('Owner', accessToken, rootId);
+  const brokerFolderId = await findOrCreateFolder('Broker', accessToken, rootId);
+  const vehicleFolderId = await findOrCreateFolder('Vehicle_Numbers', accessToken, rootId);
+
+  const uploadedFiles: Array<{ folder: string; id: string; name: string }> = [];
+  const sealOwner = connectedEmail || MASTER_ADMIN_EMAIL;
+  const fallbackShortFy = formatShortFyCode(activeFy);
+
+  const parties = Array.isArray(bundle.parties)
+    ? (bundle.parties as Array<Record<string, unknown>>)
+    : [];
+  const drivers = Array.isArray(bundle.drivers)
+    ? (bundle.drivers as Array<Record<string, unknown>>)
+    : [];
+  const vehicles = Array.isArray(bundle.vehicles)
+    ? (bundle.vehicles as Array<Record<string, unknown>>)
+    : [];
+
+  const owners = parties.filter((p) => String(p.partyType || '') === 'TruckOwner');
+  const brokers = parties.filter((p) => String(p.partyType || '') === 'Broker');
+
+  // 1) Driver/
+  const driverSeal = await sealBackupPayloadWithSha256(
+    {
+      schema: 'DRC_STRUCTURED_DRIVER_V1',
+      folder: 'Driver',
+      count: drivers.length,
+      drivers,
+      exportedAt: new Date().toISOString(),
+    },
+    sealOwner
+  );
+  const drvRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    driverFolderId,
+    'DRC_Drivers_Master.json',
+    driverSeal.sealedPayload
+  );
+  uploadedFiles.push({ folder: 'Driver', id: drvRes.id, name: drvRes.name });
+
+  // 2) Owner/
+  const ownerSeal = await sealBackupPayloadWithSha256(
+    {
+      schema: 'DRC_STRUCTURED_OWNER_V1',
+      folder: 'Owner',
+      count: owners.length,
+      owners,
+      exportedAt: new Date().toISOString(),
+    },
+    sealOwner
+  );
+  const ownRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    ownerFolderId,
+    'DRC_Owners_Master.json',
+    ownerSeal.sealedPayload
+  );
+  uploadedFiles.push({ folder: 'Owner', id: ownRes.id, name: ownRes.name });
+
+  // 3) Broker/
+  const brokerSeal = await sealBackupPayloadWithSha256(
+    {
+      schema: 'DRC_STRUCTURED_BROKER_V1',
+      folder: 'Broker',
+      count: brokers.length,
+      brokers,
+      exportedAt: new Date().toISOString(),
+    },
+    sealOwner
+  );
+  const brkRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    brokerFolderId,
+    'DRC_Brokers_Master.json',
+    brokerSeal.sealedPayload
+  );
+  uploadedFiles.push({ folder: 'Broker', id: brkRes.id, name: brkRes.name });
+
+  // 4) Vehicle_Numbers/
+  const vehicleSeal = await sealBackupPayloadWithSha256(
+    {
+      schema: 'DRC_STRUCTURED_VEHICLE_V1',
+      folder: 'Vehicle_Numbers',
+      count: vehicles.length,
+      vehicles,
+      exportedAt: new Date().toISOString(),
+    },
+    sealOwner
+  );
+  const vehRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    vehicleFolderId,
+    'DRC_Vehicles_Master.json',
+    vehicleSeal.sealedPayload
+  );
+  uploadedFiles.push({ folder: 'Vehicle_Numbers', id: vehRes.id, name: vehRes.name });
+
+  // 5) Data_Files/<FY sorted newest-first>/ (27-28, 26-27, 25-26, 24-25...)
+  const fyCollectionKeys = [
+    'consignments',
+    'invoices',
+    'quotations',
+    'lorryHires',
+    'transactions',
+    'declarations',
+    'bankReceipts',
+    'staffCommissions',
+  ] as const;
+
+  const fyBuckets = new Map<string, Record<string, Array<Record<string, unknown>>>>();
+  const ensureFyBucket = (shortFy: string) => {
+    let bucket = fyBuckets.get(shortFy);
+    if (!bucket) {
+      bucket = {};
+      for (const k of fyCollectionKeys) bucket[k] = [];
+      fyBuckets.set(shortFy, bucket);
+    }
+    return bucket;
+  };
+
+  ensureFyBucket(fallbackShortFy);
+  const companyObj =
+    bundle.company && typeof bundle.company === 'object'
+      ? (bundle.company as Record<string, unknown>)
+      : null;
+  if (companyObj && Array.isArray(companyObj.availableFys)) {
+    for (const fyVal of companyObj.availableFys) {
+      ensureFyBucket(formatShortFyCode(String(fyVal || '')));
+    }
+  }
+
+  for (const key of fyCollectionKeys) {
+    const arr = Array.isArray(bundle[key])
+      ? (bundle[key] as Array<Record<string, unknown>>)
+      : [];
+    for (const rec of arr) {
+      const shortFy = resolveRecordShortFy(rec, fallbackShortFy);
+      ensureFyBucket(shortFy)[key].push(rec);
+    }
+  }
+
+  const sortedFysNewestFirst = sortShortFyCodesNewestFirst(Array.from(fyBuckets.keys()));
+  const fyIndexSummaries: Array<{
+    shortFy: string;
+    counts: Record<string, number>;
+    totalRecords: number;
+  }> = [];
+
+  for (const shortFy of sortedFysNewestFirst) {
+    const bucket = fyBuckets.get(shortFy)!;
+    const totalInFy = Object.values(bucket).reduce((sum, list) => sum + list.length, 0);
+    // Create current/known FY folders even if 0 records so hierarchy stays predictable,
+    // and always upload FY payload cleanly
+    const fySubFolderId = await findOrCreateFolder(shortFy, accessToken, dataFilesRootId);
+    const fyPayload = {
+      schema: 'DRC_STRUCTURED_FY_DATA_V1',
+      financialYearCode: shortFy,
+      financialYearLabel: `FY 20${shortFy}`,
+      sortPriority: 'NEWEST_FIRST',
+      parties_count: parties.length,
+      ...bucket,
+      parties: shortFy === sortedFysNewestFirst[0] ? parties : undefined,
+      company: shortFy === sortedFysNewestFirst[0] ? companyObj : undefined,
+      exportedAt: new Date().toISOString(),
+    };
+    const sealedFy = await sealBackupPayloadWithSha256(fyPayload, sealOwner);
+    const fyFileName = `DRC_Data_${shortFy}.json`;
+    const fyUpload = await uploadPlainJsonFileToFolder(
+      accessToken,
+      fySubFolderId,
+      fyFileName,
+      sealedFy.sealedPayload
+    );
+    uploadedFiles.push({
+      folder: `Data_Files/${shortFy}`,
+      id: fyUpload.id,
+      name: fyUpload.name,
+    });
+    const counts: Record<string, number> = {};
+    for (const k of fyCollectionKeys) counts[k] = bucket[k].length;
+    fyIndexSummaries.push({
+      shortFy,
+      counts,
+      totalRecords: totalInFy,
+    });
+  }
+
+  const indexRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    dataFilesRootId,
+    'DRC_Data_Files_Index.json',
+    {
+      schema: 'DRC_DATA_FILES_INDEX_V1',
+      sortedOrder: 'NEWEST_FIRST',
+      financialYears: fyIndexSummaries,
+      masters: {
+        drivers: drivers.length,
+        owners: owners.length,
+        brokers: brokers.length,
+        vehicles: vehicles.length,
+      },
+      updatedAt: new Date().toISOString(),
+    }
+  );
+  uploadedFiles.push({ folder: 'Data_Files', id: indexRes.id, name: indexRes.name });
+
+  return {
+    fyFolders: sortedFysNewestFirst,
+    uploadedFiles,
+    totalMasters: {
+      drivers: drivers.length,
+      owners: owners.length,
+      brokers: brokers.length,
+      vehicles: vehicles.length,
+    },
+    syncedAt: new Date().toISOString(),
+  };
+}
+
+export async function restoreStructuredDriveHierarchyBackup(params: {
+  accessToken: string;
+  connectedEmail?: string | null;
+}): Promise<{
+  bundle: Record<string, unknown>;
+  restoredFyFolders: string[];
+  restoredCounts: {
+    drivers: number;
+    owners: number;
+    brokers: number;
+    vehicles: number;
+    transactionsAndDocs: number;
+  };
+} | null> {
+  const { accessToken, connectedEmail } = params;
+  assertAuthorizedBackupAccount(connectedEmail);
+
+  const rootId = await findOrCreateFolder(ROOT_FOLDER_NAME, accessToken);
+  const downloadJsonFromFolder = async (
+    folderId: string,
+    fileName: string
+  ): Promise<Record<string, unknown> | null> => {
+    const fileId = await findFileInFolder(fileName, folderId, accessToken);
+    if (!fileId) return null;
+    const res = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+      accessToken
+    );
+    const buf = await res.arrayBuffer();
+    const parsed = await decompressGzipOrJsonBuffer(buf);
+    const check = await verifyBackupPayloadSha256(parsed);
+    if (check.hasSeal && !check.valid) {
+      throw new Error(check.reason || `Integrity check failed for ${fileName}.`);
+    }
+    return parsed;
+  };
+
+  const driverFolderId = await findOrCreateFolder('Driver', accessToken, rootId);
+  const ownerFolderId = await findOrCreateFolder('Owner', accessToken, rootId);
+  const brokerFolderId = await findOrCreateFolder('Broker', accessToken, rootId);
+  const vehicleFolderId = await findOrCreateFolder('Vehicle_Numbers', accessToken, rootId);
+  const dataFilesRootId = await findOrCreateFolder('Data_Files', accessToken, rootId);
+
+  const driverDoc = await downloadJsonFromFolder(driverFolderId, 'DRC_Drivers_Master.json');
+  const ownerDoc = await downloadJsonFromFolder(ownerFolderId, 'DRC_Owners_Master.json');
+  const brokerDoc = await downloadJsonFromFolder(brokerFolderId, 'DRC_Brokers_Master.json');
+  const vehicleDoc = await downloadJsonFromFolder(vehicleFolderId, 'DRC_Vehicles_Master.json');
+
+  const drivers = Array.isArray(driverDoc?.drivers) ? (driverDoc!.drivers as Array<Record<string, unknown>>) : [];
+  const owners = Array.isArray(ownerDoc?.owners) ? (ownerDoc!.owners as Array<Record<string, unknown>>) : [];
+  const brokers = Array.isArray(brokerDoc?.brokers) ? (brokerDoc!.brokers as Array<Record<string, unknown>>) : [];
+  const vehicles = Array.isArray(vehicleDoc?.vehicles) ? (vehicleDoc!.vehicles as Array<Record<string, unknown>>) : [];
+
+  const subQ = encodeURIComponent(
+    `'${dataFilesRootId}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'`
+  );
+  const subRes = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${subQ}&fields=files(id,name)&pageSize=50`,
+    accessToken
+  );
+  const subJson = (await subRes.json()) as { files?: Array<{ id: string; name: string }> };
+  const sortedFySubfolders = [...(subJson.files || [])].sort((a, b) => {
+    const order = sortShortFyCodesNewestFirst([a.name, b.name]);
+    return order.indexOf(a.name) - order.indexOf(b.name);
+  });
+
+  let mergedBundle: Record<string, unknown> = {
+    drivers,
+    vehicles,
+    parties: unionMergeArrayRecords(owners, brokers),
+  };
+  const restoredFyFolders: string[] = [];
+
+  for (const sf of sortedFySubfolders) {
+    const fyDoc = await downloadJsonFromFolder(sf.id, `DRC_Data_${sf.name}.json`);
+    if (fyDoc) {
+      mergedBundle = unionMergeBackupBundles(mergedBundle, fyDoc);
+      restoredFyFolders.push(sf.name);
+    }
+  }
+
+  const totalTxDocs =
+    (Array.isArray(mergedBundle.consignments) ? mergedBundle.consignments.length : 0) +
+    (Array.isArray(mergedBundle.invoices) ? mergedBundle.invoices.length : 0) +
+    (Array.isArray(mergedBundle.quotations) ? mergedBundle.quotations.length : 0) +
+    (Array.isArray(mergedBundle.lorryHires) ? mergedBundle.lorryHires.length : 0) +
+    (Array.isArray(mergedBundle.transactions) ? mergedBundle.transactions.length : 0) +
+    (Array.isArray(mergedBundle.declarations) ? mergedBundle.declarations.length : 0);
+
+  if (
+    drivers.length === 0 &&
+    owners.length === 0 &&
+    brokers.length === 0 &&
+    vehicles.length === 0 &&
+    totalTxDocs === 0
+  ) {
+    return null;
+  }
+
+  return {
+    bundle: mergedBundle,
+    restoredFyFolders,
+    restoredCounts: {
+      drivers: drivers.length,
+      owners: owners.length,
+      brokers: brokers.length,
+      vehicles: vehicles.length,
+      transactionsAndDocs: totalTxDocs,
+    },
+  };
+}
+
+export async function cleanOldAndJunkDriveFiles(params: {
+  accessToken: string;
+  connectedEmail?: string | null;
+  mode: 'junk_only' | 'wipe_backups_clean_slate';
+}): Promise<{
+  trashedCount: number;
+  keptCount: number;
+  cleanedFolders: string[];
+}> {
+  const { accessToken, connectedEmail, mode } = params;
+  assertAuthorizedBackupAccount(connectedEmail);
+  const { rootId, folders } = await ensureDriveBackupHierarchy(accessToken);
+
+  const targetFolders: Array<[string, string]> = [
+    ['Master Root', rootId],
+    ...Object.entries(folders),
+  ];
+
+  for (const sName of STRUCTURED_DRIVE_FOLDERS) {
+    const sId = await findOrCreateFolder(sName, accessToken, rootId);
+    targetFolders.push([sName, sId]);
+    if (sName === 'Data_Files') {
+      const subQ = encodeURIComponent(
+        `'${sId}' in parents and trashed = false and mimeType = 'application/vnd.google-apps.folder'`
+      );
+      const subRes = await driveFetch(
+        `https://www.googleapis.com/drive/v3/files?q=${subQ}&fields=files(id,name)&pageSize=50`,
+        accessToken
+      );
+      const subJson = (await subRes.json()) as { files?: Array<{ id: string; name: string }> };
+      for (const sf of subJson.files || []) {
+        targetFolders.push([`Data_Files/${sf.name}`, sf.id]);
+      }
+    }
+  }
+
+  const trashFile = async (fileId: string) => {
+    await driveFetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, accessToken, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trashed: true }),
+    });
+  };
+
+  let trashedCount = 0;
+  let keptCount = 0;
+  const cleanedFolders: string[] = [];
+
+  for (const [label, folderId] of targetFolders) {
+    const q = encodeURIComponent(
+      `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`
+    );
+    const res = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=100`,
+      accessToken
+    );
+    const json = (await res.json()) as { files?: Array<{ id: string; name: string }> };
+    const seen = new Set<string>();
+    let folderTrashed = 0;
+    for (const f of json.files || []) {
+      const lower = String(f.name || '').toLowerCase();
+      const isJunk =
+        /(tmp|temp|scratch|duplicate|scrap|\btest\b|old_backup|^copy of )/i.test(lower) ||
+        seen.has(lower);
+      if (mode === 'wipe_backups_clean_slate' || isJunk) {
+        try {
+          await trashFile(f.id);
+          trashedCount += 1;
+          folderTrashed += 1;
+        } catch {
+          // Skip individual file error
+        }
+      } else {
+        seen.add(lower);
+        keptCount += 1;
+      }
+    }
+    if (folderTrashed > 0) cleanedFolders.push(label);
+  }
+
+  if (mode === 'wipe_backups_clean_slate') {
+    sessionRemoteDriveBundle = null;
+    sessionRemoteDriveFetched = false;
+    try {
+      const appDataRes = await driveFetch(
+        `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)&pageSize=50`,
+        accessToken
+      );
+      const appDataJson = (await appDataRes.json()) as { files?: Array<{ id: string; name: string }> };
+      for (const af of appDataJson.files || []) {
+        await driveFetch(`https://www.googleapis.com/drive/v3/files/${af.id}`, accessToken, {
+          method: 'DELETE',
+        });
+        trashedCount += 1;
+      }
+      cleanedFolders.push('appDataFolder');
+    } catch {
+      // Optional appDataFolder cleanup
+    }
+  }
+
+  return { trashedCount, keptCount, cleanedFolders };
+}
+
+export async function exportWindowsAndAndroidAppPackagesToDrive(params: {
+  accessToken: string;
+  connectedEmail?: string | null;
+  appOrigin: string;
+  companyName?: string;
+}): Promise<{
+  vaultFolderId: string;
+  windowsFiles: Array<{ id: string; name: string }>;
+  androidFiles: Array<{ id: string; name: string }>;
+}> {
+  const { accessToken, connectedEmail, appOrigin, companyName = 'DOLPHIN ROAD CARRIER' } = params;
+  assertAuthorizedBackupAccount(connectedEmail);
+
+  const cleanOrigin = String(appOrigin || '').replace(/\/+$/, '') || 'https://dolphin-road-carrier.vercel.app';
+  const vaultFolderId = await ensureInstallerVaultFolder(accessToken);
+  const windowsFolderId = await findOrCreateFolder('DRC_Windows_App', accessToken, vaultFolderId);
+  const androidFolderId = await findOrCreateFolder('DRC_Android_App', accessToken, vaultFolderId);
+
+  const sharedWebManifest = {
+    id: '/',
+    name: `${companyName} — Visual FoxPro Modern ERP`,
+    short_name: 'DRC ERP',
+    description: 'Transport Management System, LR/Bilty, Lorry Hire, GST Billing & FoxPro ERP',
+    start_url: `${cleanOrigin}/`,
+    scope: `${cleanOrigin}/`,
+    display: 'standalone',
+    orientation: 'any',
+    theme_color: '#0D47A1',
+    background_color: '#F1F5F9',
+    icons: [
+      { src: `${cleanOrigin}/pwa-192x192.png`, sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: `${cleanOrigin}/pwa-512x512.png`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: `${cleanOrigin}/pwa-maskable-512x512.png`, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  };
+
+  const windowsPackageConfig = {
+    appPackage: 'DRC_Windows_App',
+    platform: 'Windows 10 / Windows 11 Desktop (Edge / Chrome PWA + PWABuilder MSIX)',
+    companyName,
+    liveAppUrl: cleanOrigin,
+    pwabuilderEndpoint: `https://www.pwabuilder.com/reportcard?site=${encodeURIComponent(cleanOrigin)}`,
+    recommendedPackaging: {
+      instantDesktopInstall: 'Open liveAppUrl in Edge or Chrome and click Install DRC ERP in the address bar.',
+      signedMsixInstaller: 'Submit liveAppUrl to PWABuilder.com -> Windows Package -> Download MSIX/EXE sideload bundle.',
+    },
+    exportedAt: new Date().toISOString(),
+  };
+
+  const androidPackageConfig = {
+    appPackage: 'DRC_Android_App',
+    platform: 'Android Mobile & Tablet (Chrome PWA + PWABuilder Signed TWA .APK)',
+    androidApplicationId: 'in.dolphinroadcarrier.erp',
+    companyName,
+    liveAppUrl: cleanOrigin,
+    pwabuilderEndpoint: `https://www.pwabuilder.com/reportcard?site=${encodeURIComponent(cleanOrigin)}`,
+    recommendedPackaging: {
+      instantMobileInstall: 'Open liveAppUrl in Android Chrome -> Menu (⋮) -> Install App (adds DRC icon to Home Screen).',
+      signedApkBuild: 'Submit liveAppUrl to PWABuilder.com -> Android Package -> Download signed .APK & assetlinks.json.',
+    },
+    exportedAt: new Date().toISOString(),
+  };
+
+  const windowsGuideText = [
+    `DOLPHIN ROAD CARRIER — WINDOWS DESKTOP APP (DRC_Windows_App)`,
+    `Live App URL: ${cleanOrigin}`,
+    ``,
+    `OPTION 1 (Instant 5-Second Windows Desktop & Start Menu Install):`,
+    `1. Open Microsoft Edge or Google Chrome on Windows PC.`,
+    `2. Visit: ${cleanOrigin}`,
+    `3. Click the "Install" button in the DRC ERP header (or the Install App icon in the browser address bar).`,
+    `4. Pin DRC ERP to Windows Taskbar and Desktop — runs offline & auto-updates cleanly.`,
+    ``,
+    `OPTION 2 (Offline Windows Installer Bundle via PWABuilder):`,
+    `1. Open: https://www.pwabuilder.com/reportcard?site=${encodeURIComponent(cleanOrigin)}`,
+    `2. Choose Windows -> Generate Store / Sideload MSIX Package.`,
+  ].join('\n');
+
+  const androidGuideText = [
+    `DOLPHIN ROAD CARRIER — ANDROID MOBILE APP (DRC_Android_App)`,
+    `Live App URL: ${cleanOrigin}`,
+    ``,
+    `OPTION 1 (Instant Android Home Screen App with Offline Cache & Camera Scanner):`,
+    `1. Open Google Chrome on your Android phone or tablet.`,
+    `2. Visit: ${cleanOrigin}`,
+    `3. Tap the green "Install" button in the DRC ERP top bar (or Chrome Menu -> Install App).`,
+    `4. Launch DRC ERP with the Twin-Dolphin icon in fullscreen standalone mode.`,
+    ``,
+    `OPTION 2 (Signed Android .APK Package via PWABuilder):`,
+    `1. Open: https://www.pwabuilder.com/reportcard?site=${encodeURIComponent(cleanOrigin)}`,
+    `2. Choose Android -> Package For Stores / Sideload -> Download signed .APK.`,
+  ].join('\n');
+
+  const winPkg = await uploadPlainJsonFileToFolder(
+    accessToken,
+    windowsFolderId,
+    'DRC_Windows_App_Package.json',
+    windowsPackageConfig
+  );
+  const winManifest = await uploadTextFileToFolder({
+    accessToken,
+    folderId: windowsFolderId,
+    fileName: 'DRC_Windows_App_Manifest.webmanifest',
+    content: JSON.stringify(sharedWebManifest, null, 2),
+    mimeType: 'application/manifest+json',
+  });
+  const winSteps = await uploadTextFileToFolder({
+    accessToken,
+    folderId: windowsFolderId,
+    fileName: 'DRC_Windows_Install_Steps.txt',
+    content: windowsGuideText,
+    mimeType: 'text/plain',
+  });
+
+  const andPkg = await uploadPlainJsonFileToFolder(
+    accessToken,
+    androidFolderId,
+    'DRC_Android_App_Package.json',
+    androidPackageConfig
+  );
+  const andManifest = await uploadTextFileToFolder({
+    accessToken,
+    folderId: androidFolderId,
+    fileName: 'DRC_Android_App_Manifest.webmanifest',
+    content: JSON.stringify(sharedWebManifest, null, 2),
+    mimeType: 'application/manifest+json',
+  });
+  const andSteps = await uploadTextFileToFolder({
+    accessToken,
+    folderId: androidFolderId,
+    fileName: 'DRC_Android_Install_Steps.txt',
+    content: androidGuideText,
+    mimeType: 'text/plain',
+  });
+
+  return {
+    vaultFolderId,
+    windowsFiles: [winPkg, winManifest, winSteps].map((f) => ({ id: f.id, name: f.name })),
+    androidFiles: [andPkg, andManifest, andSteps].map((f) => ({ id: f.id, name: f.name })),
+  };
+}
+
 

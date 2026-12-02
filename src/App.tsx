@@ -130,6 +130,7 @@ import {
   sanitizeAndValidateBackupPayload,
   sealBackupPayloadWithSha256,
   syncAutoBackupBundleToDrive,
+  syncStructuredDriveHierarchyBackup,
   uploadBlobToDriveFolder,
   uploadLogisticsBlobToDriveFolder,
   uploadPdfToDivisionVaultFolder,
@@ -1409,13 +1410,29 @@ export default function App() {
             includeDailySnapshot: true,
             forceRemotePull,
           });
+          let structuredSuffix = '';
+          const lastStructAt = Number(localStorage.getItem('drc_last_structured_drive_sync_at') || '0');
+          if (forceRemotePull || Date.now() - lastStructAt >= 60_000) {
+            try {
+              const structRes = await syncStructuredDriveHierarchyBackup({
+                accessToken: driveAccessToken,
+                connectedEmail,
+                bundle,
+                activeFy,
+              });
+              localStorage.setItem('drc_last_structured_drive_sync_at', String(Date.now()));
+              structuredSuffix = ` + Structured (${structRes.fyFolders.slice(0, 3).join('/')}, Driver/Owner/Broker/Vehicle)`;
+            } catch {
+              // Keep primary master sync intact even if structured folder sync is rate-limited
+            }
+          }
           setAutoBackupInfo({
             status: 'synced',
             lastBackedUpAt: sealedAt,
             sha256: syncRes.sha256,
             snapshotName: syncRes.snapshotFileName || snapshotName,
             recordCount: syncRes.recordCount,
-            message: `Synced ${syncRes.masterFileName} + ${syncRes.snapshotFileName || snapshotName}`,
+            message: `Synced ${syncRes.masterFileName} + ${syncRes.snapshotFileName || snapshotName}${structuredSuffix}`,
           });
           return {
             backedUpAt: sealedAt,
@@ -1466,7 +1483,7 @@ export default function App() {
         };
       }
     },
-    [erpSession, buildCompleteVaultBundle, connectedEmail, isOnline, driveAccessToken]
+    [erpSession, buildCompleteVaultBundle, connectedEmail, isOnline, driveAccessToken, activeFy]
   );
 
   const runSealedAutoBackupRef = useRef(runSealedAutoBackup);
@@ -4719,6 +4736,16 @@ export default function App() {
                 onUpdateAdminSession={(nextSession) => setErpSession(nextSession)}
                 onSelectFy={handleSelectFy}
                 onPreviewPdf={handlePreviewPdf}
+                isInstallable={isInstallable}
+                isInstalled={isInstalled}
+                onTriggerInstall={async () => {
+                  if (isInstallable) {
+                    const installed = await install();
+                    if (!installed) setIosGuideOpen(true);
+                  } else {
+                    setIosGuideOpen(true);
+                  }
+                }}
                 onShowConfirm={handleShowConfirm}
               />
             )}
@@ -5259,6 +5286,19 @@ export default function App() {
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* PWA Offline Status Toast (Auto-Syncs When Back Online) */}
+      {!isOnline && (
+        <div
+          role="status"
+          className="fixed bottom-12 left-4 z-50 flex items-center gap-2 rounded-lg bg-slate-900 border border-amber-400/50 px-3.5 py-2 text-xs font-bold text-white shadow-lg no-print"
+        >
+          <WifiOff className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Offline Mode Active — changes saved locally &amp; queued ({offlineSyncStatus.pendingCount}) for auto-sync
+          </span>
         </div>
       )}
 
