@@ -5717,8 +5717,9 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                       options={[
                         { value: '1', label: '1 Copy (Original)' },
                         { value: '2', label: '2 Copies (Original + Office)' },
-                        { value: '3', label: '3 Copies (Original + Transporter + Office)' },
-                        { value: '4', label: '4 Copies (All)' },
+                        ...(copyCount === 3 ? [{ value: '3', label: '3 Copies (Original + Transporter + Office)' }] : []),
+                        { value: '4', label: '4 Copies (All Copies)' },
+                        { value: '5', label: '5 Copies (All + Accounts/POD)' },
                       ]}
                       buttonClassName="font-bold text-blue-900"
                     />

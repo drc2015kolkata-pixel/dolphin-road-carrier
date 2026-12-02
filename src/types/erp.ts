@@ -464,7 +464,7 @@ export interface InvoiceAnnexureLorry {
   lorryNumbers: string;
 }
 
-export type BillCopyCount = 1 | 2 | 3 | 4;
+export type BillCopyCount = 1 | 2 | 3 | 4 | 5;
 
 export interface Invoice {
   id: string;
@@ -962,6 +962,10 @@ export interface DropdownMasterConfig {
   districtsByState?: Record<string, string[]>;
   creditDayPresets?: number[];
   wheelCommissionRates?: Record<string, number>;
+  costCenters?: string[];
+  plantCodes?: string[];
+  accountGroups?: string[];
+  invoiceDescriptions?: string[];
 }
 
 export interface CompanySettings {
@@ -1398,16 +1402,16 @@ export interface LogisticsLedgerEntry {
 export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'ownerUid' | 'updatedAt'> = {
   companyName: 'DOLPHIN ROAD CARRIER',
   tagline: 'Fast • Safe • Reliable',
-  address: '30/1/29, Nobin Chandra Das Road, Nawapara, Kolkata - 700090',
-  pan: 'DOTPS3540M',
-  gstin: '19DOTPS3540M1ZZ',
+  address: '30/1/2B, NOBIN CHANDRA DAS ROAD, KOLKATA - 700090',
+  pan: 'DGTPS3540M',
+  gstin: '19DGTPS3540M1ZZ',
   msme: 'UDYAM-WB-14-0024412',
   hsn: '996791',
   phones: '9062167077, 9674115666',
   email: 'drc.kolkata1@gmail.com',
   bankName: 'PUNJAB NATIONAL BANK',
   bankBranch: 'JORASANKO, KOLKATA',
-  accountNo: '0672050014252',
+  accountNo: '0072050014232',
   ifsc: 'PUNB0008020',
   swift: 'PUNBINBBXXX',
   currentFy: 'FY 2026-27',

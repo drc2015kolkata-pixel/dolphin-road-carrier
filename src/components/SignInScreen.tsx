@@ -129,7 +129,7 @@ export const SignInScreen: React.FC<SignInScreenProps> = ({
           </div>
 
           <div className="pt-6 border-t border-white/15 mt-8 text-xs text-blue-200">
-            30/1/29 N.C. Das Road, Kolkata - 700090 · PAN: DOTPS3540M
+            30/1/2B, Nobin Chandra Das Road, Kolkata - 700090 · PAN: DGTPS3540M · GSTIN: 19DGTPS3540M1ZZ
           </div>
         </div>
 

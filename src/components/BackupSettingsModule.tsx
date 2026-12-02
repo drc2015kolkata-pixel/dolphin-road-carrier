@@ -992,20 +992,23 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       if (
         autoCollectResult.destinations.length > 0 ||
         autoCollectResult.materials.length > 0 ||
+        autoCollectResult.costCenters.length > 0 ||
+        autoCollectResult.plantCodes.length > 0 ||
+        autoCollectResult.accountGroups.length > 0 ||
+        autoCollectResult.packageModes.length > 0 ||
+        autoCollectResult.rateModes.length > 0 ||
+        autoCollectResult.invoiceDescriptions.length > 0 ||
         autoCollectResult.detectedFys.length > 0
       ) {
-        const mergedPlaces = Array.from(
-          new Set([
-            ...(compState.dropdownMaster?.deliveryPlaces || []),
-            ...autoCollectResult.destinations,
-          ])
-        );
-        const mergedGoods = Array.from(
-          new Set([
-            ...(compState.dropdownMaster?.goodsTypes || []),
-            ...autoCollectResult.materials,
-          ])
-        );
+        const uniq = (a: string[] = [], b: string[] = []) => Array.from(new Set([...a, ...b]));
+        const mergedPlaces = uniq(compState.dropdownMaster?.deliveryPlaces, autoCollectResult.destinations);
+        const mergedGoods = uniq(compState.dropdownMaster?.goodsTypes, autoCollectResult.materials);
+        const mergedCc = uniq(compState.dropdownMaster?.costCenters, autoCollectResult.costCenters);
+        const mergedPlants = uniq(compState.dropdownMaster?.plantCodes, autoCollectResult.plantCodes);
+        const mergedGroups = uniq(compState.dropdownMaster?.accountGroups, autoCollectResult.accountGroups);
+        const mergedPkg = uniq(compState.dropdownMaster?.packageModes, autoCollectResult.packageModes);
+        const mergedRate = uniq(compState.dropdownMaster?.rateModes, autoCollectResult.rateModes);
+        const mergedInvDesc = uniq(compState.dropdownMaster?.invoiceDescriptions, autoCollectResult.invoiceDescriptions);
         const mergedFys = Array.from(
           new Set([
             ...(compState.availableFys || []),
@@ -1019,6 +1022,12 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             ...(compState.dropdownMaster || {}),
             deliveryPlaces: mergedPlaces,
             goodsTypes: mergedGoods,
+            costCenters: mergedCc,
+            plantCodes: mergedPlants,
+            accountGroups: mergedGroups,
+            packageModes: mergedPkg,
+            rateModes: mergedRate,
+            invoiceDescriptions: mergedInvDesc,
           },
         };
         setCompState(nextComp);
@@ -1034,7 +1043,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
           ? ` Financial Years tagged: ${autoCollectResult.detectedFys.join(', ')}.`
           : '';
       setDriveStatus(
-        `Total VFP Folder Import Complete: ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows — ${autoCollectResult.verificationSummary.missedRows} Missed (${totalImported} records synced, ${autoCollectResult.destinations.length} stations, ${autoCollectResult.materials.length} items).${fyTagMsg}${drvCleanedMsg}`
+        `Total VFP Folder Import Complete (.DBF + .FPT/.DBT): ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows — ${autoCollectResult.verificationSummary.missedRows} Missed (${totalImported} records synced, ${autoCollectResult.destinations.length} stations, ${autoCollectResult.materials.length} items, ${autoCollectResult.costCenters.length} cost centers, ${autoCollectResult.plantCodes.length} plant codes).${fyTagMsg}${drvCleanedMsg}`
       );
       setAutoCollectResult(null);
     } catch (err) {
@@ -2203,7 +2212,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         ref={autoCollectFilesRef}
         type="file"
         multiple
-        accept=".dbf,.xlsx,.xls,.csv"
+        accept=".dbf,.fpt,.dbt,.xlsx,.xls,.csv"
         className="hidden"
         onChange={(e) => {
           void handleAutoCollectSelected(e.target.files);
@@ -2409,10 +2418,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 <FolderArchive className="w-5 h-5 text-amber-300 shrink-0" />
                 <div>
                   <h3 className="text-sm font-bold">
-                    One-Click Total VFP Folder (.DBF) &amp; Bank PNB Excel Importer
+                    One-Click Total VFP Folder (.DBF + .FPT / .DBT) &amp; Bank PNB Excel Importer
                   </h3>
                   <p className="text-[11px] text-blue-100">
-                    Reads nested folders (0001, 0002, 0003) by Financial Year — maps PARTY, OWNER, BROKER, VEHICLE/LORRY, DRIVER, STATION, ITEM, CN, Challan &amp; Tax Inv with extra_data preservation
+                    Reads nested VFP folders (0001, 0002, 0003) &amp; .FPT/.DBT memo files by Financial Year — maps PARTY, OWNER, BROKER, VEHICLE, DRIVER, STATION, ITEM, CN, Challan, Purchase Bill, CN/DN, Cost Center &amp; Tax Inv with extra_data preservation
                   </p>
                 </div>
               </div>
@@ -2424,7 +2433,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <FolderArchive className="w-4 h-4" />
-                  {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder (0001, 0002, 0003)'}
+                  {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder (.DBF+.FPT/.DBT)'}
                 </button>
                 <button
                   type="button"
@@ -2433,7 +2442,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  Select Multiple .DBF / Excel Files
+                  Select Multiple .DBF/.FPT/.DBT / Excel Files
                 </button>
               </div>
             </div>
@@ -3888,10 +3897,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3">
                   <div className="space-y-0.5">
                     <div className="font-extrabold text-blue-950">
-                      Total VFP Folder Upload (0001, 0002, 0003) &amp; Legacy Record Repair
+                      Total VFP Folder Upload (.DBF + .FPT / .DBT) &amp; Housekeeping Re-Index
                     </div>
                     <div className="text-[11px] text-slate-600">
-                      Imports PARTY, OWNER, BROKER, VEHICLE/LORRY, DRIVER, STATION, ITEM, CN, Challan &amp; Tax Inv by Financial Year and preserves extra FoxPro columns in <code className="font-mono-num">extra_data</code>.
+                      Imports PARTY, OWNER, BROKER, VEHICLE, DRIVER, STATION, ITEM, CN, Challan, Purchase Bill, CN/DN, Cost Center &amp; Tax Inv by Financial Year and preserves extra FoxPro columns &amp; memos in <code className="font-mono-num">extra_data</code>.
                     </div>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -3911,7 +3920,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
                     >
                       <Wrench className="w-3.5 h-3.5 text-amber-300" />
-                      {repairingLegacy ? 'Repairing Legacy Data...' : 'Repair & Sync Legacy Data Now'}
+                      {repairingLegacy ? 'Indexing & Repairing...' : 'Housekeeping: Index Data Files'}
                     </button>
                   </div>
                 </div>
@@ -4279,7 +4288,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   value={compState.gstin}
                   onChange={(val) => setCompState({ ...compState, gstin: val })}
                   compact
-                  placeholder="19DOTPS3540M1ZZ"
+                  placeholder="19DGTPS3540M1ZZ"
                 />
               </div>
               <div className="md:col-span-2">
@@ -5388,12 +5397,18 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             <div className="p-4 space-y-3 text-xs">
               <div className="flex flex-wrap gap-1.5 border-b border-slate-200 pb-2.5">
                 {[
-                  { key: 'goodsTypes', label: 'Non-Liquid Goods' },
-                  { key: 'states', label: 'States / Countries (GST)' },
-                  { key: 'districts', label: 'Districts (by State)' },
+                  { key: 'goodsTypes', label: 'Material / Goods' },
                   { key: 'packageModes', label: 'Package Modes' },
                   { key: 'rateModes', label: 'Rate Modes' },
-                  { key: 'deliveryPlaces', label: 'Delivery Places' },
+                  { key: 'deliveryPlaces', label: 'Destinations / Delivery' },
+                  { key: 'driverExpenses', label: 'Driver Expenses' },
+                  { key: 'invoiceExpenses', label: 'Invoice Expenses' },
+                  { key: 'invoiceDescriptions', label: 'Invoice Descriptions' },
+                  { key: 'costCenters', label: 'Cost Centers' },
+                  { key: 'plantCodes', label: 'Plant Codes' },
+                  { key: 'accountGroups', label: 'Group Accounts' },
+                  { key: 'states', label: 'States / Countries (GST)' },
+                  { key: 'districts', label: 'Districts (by State)' },
                   { key: 'creditDays', label: 'Credit Day Presets' },
                 ].map((tab) => (
                   <button

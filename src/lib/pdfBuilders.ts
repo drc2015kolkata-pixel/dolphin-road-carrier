@@ -127,6 +127,7 @@ export type PdfTaskPayload =
       company: CompanySettings;
       orientation?: PdfOrientation;
       singleCopyOnly?: boolean;
+      copyCount?: BillCopyCount;
       assets: PdfAssets;
     }
   | {
@@ -238,7 +239,7 @@ export type PdfTaskPayload =
       assets: PdfAssets;
     };
 
-const SAFE_MARGIN = 11; // >=10mm safe print margin for HP Ink Tank 315 A4
+const SAFE_MARGIN = 10; // Exact 10mm safe print margin for HP Ink Tank 315 A4
 
 function drawCenteredWatermark(
   doc: jsPDF,
@@ -249,7 +250,7 @@ function drawCenteredWatermark(
   const pageHeight = doc.internal.pageSize.getHeight();
 
   if (assets?.watermarkDataUrl) {
-    const size = Math.min(84, Math.min(pageWidth, pageHeight) * 0.42);
+    const size = Math.min(96, Math.min(pageWidth, pageHeight) * 0.48);
     try {
       doc.addImage(
         assets.watermarkDataUrl,
@@ -270,7 +271,7 @@ function drawCenteredWatermark(
   doc.saveGraphicsState();
   doc.setTextColor(226, 232, 240);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(30);
+  doc.setFontSize(34);
   doc.text('D.R.C', pageWidth / 2, pageHeight / 2 - 4, { align: 'center' });
   doc.setFontSize(13);
   doc.text(text, pageWidth / 2, pageHeight / 2 + 6, { align: 'center' });
@@ -294,7 +295,7 @@ function resolveInvoiceBankAccount(
     id: 'primary',
     bankName: company.bankName || 'PUNJAB NATIONAL BANK',
     accountName: company.companyName || 'DOLPHIN ROAD CARRIER',
-    accountNo: company.accountNo || '0672050014252',
+    accountNo: company.accountNo || '0072050014232',
     ifsc: company.ifsc || 'PUNB0008020',
     branch: company.bankBranch || 'JORASANKO, KOLKATA',
     upiId: company.upiId || 'dolphinroadcarrier@pnb',
@@ -555,20 +556,20 @@ function drawBottomRightStampAndSign(
   doc.text('Authorised Signatory', boxX + width / 2, topY + height + 3.8, { align: 'center' });
 }
 
-function stampAllPageNumbers(doc: jsPDF, footerNote?: string, marginX = SAFE_MARGIN, footerYOffset = 5.5) {
+function stampAllPageNumbers(doc: jsPDF, footerNote?: string, marginX = SAFE_MARGIN, footerYOffset = 4.2) {
   const totalPages = doc.getNumberOfPages();
   for (let i = 1; i <= totalPages; i++) {
     doc.setPage(i);
     const pw = doc.internal.pageSize.getWidth();
     const ph = doc.internal.pageSize.getHeight();
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.2);
-    doc.setTextColor(71, 85, 105);
+    doc.setFontSize(7.1);
     if (footerNote) {
-      doc.setFont('helvetica', 'bolditalic');
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
       doc.text(footerNote, marginX, ph - footerYOffset);
-      doc.setFont('helvetica', 'normal');
     }
+    doc.setTextColor(71, 85, 105);
+    doc.setFont('helvetica', 'bold');
     doc.text(`Page ${i} of ${totalPages}`, pw - marginX, ph - footerYOffset, { align: 'right' });
   }
 }
@@ -606,12 +607,14 @@ export function buildPdfArrayBuffer(task: PdfTaskPayload): {
     return buildAccountantGstReportDoc(task);
   }
   if (task.kind === 'lr3copy') {
+    const resolvedLrCopies: BillCopyCount =
+      task.copyCount || (task.singleCopyOnly === false ? 4 : 1);
     return buildLR3CopyDoc(
       task.cn,
       task.company,
       task.assets,
       task.orientation || 'l',
-      task.singleCopyOnly !== false
+      resolvedLrCopies
     );
   }
   if (task.kind === 'quotation') {
@@ -704,13 +707,22 @@ export function buildPdfArrayBuffer(task: PdfTaskPayload): {
 //    Crisp Full Outer Border Box · Unlimited Rows · 1 to 4 Copies Combined PDF
 // ============================================================================
 
-const BILL_MARGIN = 8; // Equal 8mm margins on all 4 sides of A4 (210mm x 297mm)
+const BILL_MARGIN = 10; // Exact 10mm margins on all 4 sides of A4 (210mm x 297mm)
 
 function getBillCopyLabels(copyCount: BillCopyCount): string[] {
   if (copyCount === 1) return ['ORIGINAL FOR RECIPIENT'];
   if (copyCount === 2) return ['ORIGINAL FOR RECIPIENT', 'TRIPLICATE / OFFICE COPY'];
   if (copyCount === 3) {
     return ['ORIGINAL FOR RECIPIENT', 'DUPLICATE FOR TRANSPORTER', 'TRIPLICATE / OFFICE COPY'];
+  }
+  if (copyCount === 5) {
+    return [
+      'ORIGINAL FOR RECIPIENT',
+      'DUPLICATE FOR TRANSPORTER',
+      'TRIPLICATE / OFFICE COPY',
+      'EXTRA COPY',
+      'ACCOUNTS / AUDIT COPY',
+    ];
   }
   return [
     'ORIGINAL FOR RECIPIENT',
@@ -748,7 +760,7 @@ function appendInvoicePagesToDoc(
   const drawOuterBorder = () => {
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.55);
-    doc.rect(M, M, cw, ch);
+    doc.roundedRect(M, M, cw, ch, 2.5, 2.5);
   };
 
   const drawHeader = (isContPage: boolean, copyLabel: string) => {
@@ -756,7 +768,7 @@ function appendInvoicePagesToDoc(
 
     drawOuterBorder();
 
-    // TOP-LEFT Royal Blue Dolphin Ring + D.R.C Logo inside 8mm outer border
+    // TOP-LEFT Royal Blue Dolphin Ring + D.R.C Logo inside 10mm outer border
     drawTopLeftLogo(doc, assets, M + 2.5, M + 2.5, 21, 21);
 
     // TOP-RIGHT HEADER VERIFY QR (Strictly in top-right header corner, never side-by-side with UPI QR)
@@ -765,14 +777,14 @@ function appendInvoicePagesToDoc(
 
     // Copy Label Badge placed cleanly left of Header Verify QR
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.0);
-    const badgeW = 44;
+    doc.setFontSize(6.8);
+    const badgeW = 45;
     const badgeX = M + cw - badgeW - 21;
     const badgeY = M + 2.5;
     doc.setFillColor(241, 245, 249);
     doc.setDrawColor(30, 64, 175);
     doc.setLineWidth(0.35);
-    doc.rect(badgeX, badgeY, badgeW, 5.5, 'FD');
+    doc.roundedRect(badgeX, badgeY, badgeW, 5.5, 1.5, 1.5, 'FD');
     doc.setTextColor(13, 71, 161);
     doc.text(copyLabel, badgeX + badgeW / 2, badgeY + 3.9, { align: 'center' });
 
@@ -783,14 +795,14 @@ function appendInvoicePagesToDoc(
         : '';
     doc.setTextColor(15, 76, 129);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(13.2);
-    doc.text(`${String(company.companyName || 'DOLPHIN ROAD CARRIER')}${invDivTag}`, M + 26, M + 7);
+    doc.setFontSize(14.5);
+    doc.text(`${String(company.companyName || 'DOLPHIN ROAD CARRIER').toUpperCase()}${invDivTag}`, M + 26, M + 7.2);
 
     doc.setTextColor(30, 41, 59);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.0);
     const addrWrapHdr = doc.splitTextToSize(String(company.address || ''), headerTextMaxW);
-    doc.text(addrWrapHdr.slice(0, 1), M + 26, M + 11.2);
+    doc.text(addrWrapHdr.slice(0, 1), M + 26, M + 11.4);
     doc.text(`PAN: ${company.pan}   |   GSTIN: ${company.gstin}`, M + 26, M + 15.2);
     doc.text(`PH: ${company.phones}   |   MSME: ${company.msme}   |   SAC: ${invoice.sac || company.hsn}`, M + 26, M + 19.2);
 
@@ -951,11 +963,11 @@ function appendInvoicePagesToDoc(
 
     // Final Totals + Tax + Bank + Bottom-Right Stamp (NEVER split summary box across pages)
     // In Portrait A4, anchor summary cleanly to bottom edge (ph - M) and extend table columns down to meet it
-    const summaryGridH = orientation === 'p' ? 56 : 54;
-    const wordsBarH = orientation === 'p' ? 7.5 : 7;
-    const bankBoxH = orientation === 'p' ? 28 : 27;
-    const remBoxH = orientation === 'p' ? 21 : 18.5;
-    const TOTAL_FOOTER_H = summaryGridH + wordsBarH + bankBoxH + remBoxH; // 112.5mm in Portrait
+    const summaryGridH = orientation === 'p' ? 54 : 52;
+    const wordsBarH = orientation === 'p' ? 7.2 : 6.8;
+    const bankBoxH = orientation === 'p' ? 27 : 26;
+    const remBoxH = orientation === 'p' ? 35 : 29;
+    const TOTAL_FOOTER_H = summaryGridH + wordsBarH + bankBoxH + remBoxH;
     const SUMMARY_BLOCK_HEIGHT = TOTAL_FOOTER_H + 8;
     if (curY + SUMMARY_BLOCK_HEIGHT > ph - M - 2) {
       doc.setFont('helvetica', 'italic');
@@ -992,7 +1004,7 @@ function appendInvoicePagesToDoc(
     const descColStart = M + taxColW;
     const amtColStart = M + cw - amtColW;
 
-    doc.rect(M, boxTop, cw, summaryGridH);
+    doc.roundedRect(M, boxTop, cw, summaryGridH, 1.5, 1.5);
     doc.line(descColStart, boxTop, descColStart, boxTop + summaryGridH);
     doc.line(amtColStart, boxTop, amtColStart, boxTop + summaryGridH);
     doc.line(M, boxTop + 6, M + cw, boxTop + 6);
@@ -1092,12 +1104,12 @@ function appendInvoicePagesToDoc(
     }
 
     const wordsBarY = boxTop + summaryGridH;
-    doc.rect(M, wordsBarY, cw, wordsBarH);
+    doc.roundedRect(M, wordsBarY, cw, wordsBarH, 1.2, 1.2);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.3);
-    doc.text(amountToIndianWords(invoice.grandTotal || 0), M + 2, wordsBarY + 5.0);
+    doc.setFontSize(7.2);
+    doc.text(amountToIndianWords(invoice.grandTotal || 0), M + 2, wordsBarY + 4.8);
     doc.setFont('helvetica', 'bold');
-    doc.text(`TOTAL : Rs. ${formatINR(invoice.grandTotal || 0)}`, M + cw - 2, wordsBarY + 5.0, {
+    doc.text(`TOTAL : Rs. ${formatINR(invoice.grandTotal || 0)}`, M + cw - 2, wordsBarY + 4.8, {
       align: 'right',
     });
 
@@ -1106,7 +1118,7 @@ function appendInvoicePagesToDoc(
     const upiPayAddress =
       selectedBank.upiId ||
       company.upiId ||
-      `${(selectedBank.accountNo || '0672050014252').replace(/\s+/g, '')}@${(selectedBank.ifsc || 'PUNB0008020').slice(0, 4).toLowerCase()}.ifsc.npci`;
+      `${(selectedBank.accountNo || '0072050014232').replace(/\s+/g, '')}@${(selectedBank.ifsc || 'PUNB0008020').slice(0, 4).toLowerCase()}.ifsc.npci`;
     const upiUri = `upi://pay?pa=${encodeURIComponent(upiPayAddress)}&pn=${encodeURIComponent(
       selectedBank.accountName || company.companyName || 'DOLPHIN ROAD CARRIER'
     )}&am=${Number(invoice.grandTotal || 0).toFixed(2)}&tn=${encodeURIComponent(
@@ -1117,58 +1129,124 @@ function appendInvoicePagesToDoc(
     const splitStampX = M + cw - 46;
     doc.setDrawColor(0, 0, 0);
     doc.setLineWidth(0.35);
-    doc.rect(M, bankBoxY, cw, bankBoxH);
+    doc.roundedRect(M, bankBoxY, cw, bankBoxH, 1.5, 1.5);
     doc.line(splitBankQrX, bankBoxY, splitBankQrX, bankBoxY + bankBoxH);
     doc.line(splitStampX, bankBoxY, splitStampX, bankBoxY + bankBoxH);
 
     doc.setTextColor(0, 0, 0);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.1);
-    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 36)}`, M + 2, bankBoxY + 5.2);
+    doc.setFontSize(7.0);
+    doc.text(`Bank   : ${String(selectedBank.bankName || '').slice(0, 36)}`, M + 2, bankBoxY + 5.0);
     doc.text(
       `Branch : ${String(selectedBank.branch || '').slice(0, 22)}${selectedBank.swift ? ` (SWIFT: ${selectedBank.swift})` : ''}`,
       M + 2,
-      bankBoxY + 10.2
+      bankBoxY + 9.8
     );
-    doc.text(`A/c No : ${String(selectedBank.accountNo || '').slice(0, 34)}`, M + 2, bankBoxY + 15.2);
+    doc.text(`A/c No : ${String(selectedBank.accountNo || '').slice(0, 34)}`, M + 2, bankBoxY + 14.6);
     doc.text(
       `IFSC   : ${selectedBank.ifsc}  |  A/c: ${String(selectedBank.accountName || '').slice(0, 18)}`,
       M + 2,
-      bankBoxY + 20.2
+      bankBoxY + 19.4
     );
     if (selectedBank.upiId) {
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.5);
-      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 38)}`, M + 2, bankBoxY + 25.0);
+      doc.setFontSize(6.4);
+      doc.text(`UPI ID : ${String(selectedBank.upiId).slice(0, 38)}`, M + 2, bankBoxY + 24.0);
     }
 
     // Scannable Vector UPI BANK QR cleanly framed beside Bank Details, well clear of Stamp & Authorised Signatory
     const qrBoxX = splitBankQrX + 7;
-    drawVectorUpiQr(doc, upiUri, qrBoxX, bankBoxY + 2.5, 18);
+    drawVectorUpiQr(doc, upiUri, qrBoxX, bankBoxY + 2.2, 17.5);
 
     // BOTTOM-RIGHT Company Stamp & Signature inside dedicated isolated panel
-    drawBottomRightStampAndSign(doc, assets, M + cw - 1.5, bankBoxY + 5.5, 28, 16);
+    drawBottomRightStampAndSign(doc, assets, M + cw - 1.5, bankBoxY + 5.2, 28, 15.5);
 
     const remBoxY = bankBoxY + bankBoxH;
-    doc.rect(M, remBoxY, cw, remBoxH);
+    doc.roundedRect(M, remBoxY, cw, remBoxH, 1.8, 1.8);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.1);
-    doc.text('REMARKS, PAYMENT TERMS & STATUTORY LEGAL SHIELD :', M + 2, remBoxY + 4.4);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(6.6);
-    const combinedRem = [
+    doc.setFontSize(7.0);
+    doc.text('REMARKS, HSN / SAC CODES (LINE-BY-LINE), TERMS & STATUTORY LEGAL SHIELD :', M + 2, remBoxY + 4.0);
+
+    // Collect 10-15+ HSN / SAC codes line-by-line from invoice, rows, remarks & extra_data
+    const hsnEntries: string[] = [];
+    const seenHsn = new Set<string>();
+    const pushHsn = (code: string, label?: string) => {
+      const clean = String(code || '').trim();
+      if (!clean) return;
+      const key = `${clean.toUpperCase()}|${String(label || '').trim().toUpperCase().slice(0, 24)}`;
+      if (seenHsn.has(key)) return;
+      seenHsn.add(key);
+      hsnEntries.push(label ? `HSN/SAC ${clean} (${label})` : `HSN/SAC ${clean}`);
+    };
+    pushHsn(invoice.sac || company.hsn || '996791', 'GTA Road Freight');
+    rows.forEach((r) => {
+      const rec = r as unknown as Record<string, unknown>;
+      const explicitHsn = String(rec.hsnCode || rec.hsn || rec.sac || '').trim();
+      const descStr = String(r.description || '').trim();
+      if (explicitHsn) {
+        pushHsn(explicitHsn, descStr.slice(0, 28));
+      } else {
+        const matches = descStr.match(/\b\d{4,8}\b/g);
+        if (matches && matches.length > 0) {
+          matches.forEach((m) => pushHsn(m, descStr.slice(0, 28)));
+        } else if (descStr) {
+          pushHsn(invoice.sac || company.hsn || '996791', `${r.cnNo ? `${r.cnNo}: ` : ''}${descStr.slice(0, 24)}`);
+        }
+      }
+    });
+    const extraHsnRaw = invoice.extra_data?.hsnCodes || invoice.extra_data?.hsnList;
+    if (Array.isArray(extraHsnRaw)) {
+      extraHsnRaw.forEach((item) => {
+        if (typeof item === 'string') pushHsn(item);
+        else if (item && typeof item === 'object') {
+          const obj = item as Record<string, unknown>;
+          pushHsn(String(obj.hsn || obj.code || ''), String(obj.desc || obj.description || ''));
+        }
+      });
+    }
+    const rawRemarksText = [
       invoice.creditDebitReason ? `Reason: ${invoice.creditDebitReason}` : '',
       invoice.narrationText || '',
       invoice.remarks || '',
       invoice.additionalNotes || '',
-      invoice.billFootnote ||
-        'Payment Terms: 100% within credit period (18% p.a. thereafter). Pay via A/C Payee NEFT/RTGS.',
-      `Notice: ${LEGAL_SHIELD_NOTICE}`,
     ]
       .filter(Boolean)
       .join(' | ');
-    const remLines = doc.splitTextToSize(combinedRem, cw - 4);
-    doc.text(remLines.slice(0, orientation === 'p' ? 4 : 3), M + 2, remBoxY + 8.8);
+    const remarkHsnTokens = rawRemarksText.match(/(?:HSN|SAC)[\s:#-]*\d{4,8}(?:\s*\([^)]{1,28}\))?/gi) || [];
+    remarkHsnTokens.forEach((tok) => {
+      const m = tok.match(/(\d{4,8})/);
+      if (m) pushHsn(m[1]);
+    });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.1);
+    const maxRemLines = orientation === 'p' ? 9 : 7;
+    const hsnColLines: string[] = [];
+    if (hsnEntries.length <= 4) {
+      hsnEntries.forEach((e, idx) => hsnColLines.push(`${idx + 1}. ${e}`));
+    } else {
+      // Pair cleanly 2 or 3 per row so 10-15+ HSN codes print cleanly line-by-line without cutoff
+      const perRow = hsnEntries.length > 10 ? 3 : 2;
+      for (let i = 0; i < hsnEntries.length; i += perRow) {
+        hsnColLines.push(
+          hsnEntries
+            .slice(i, i + perRow)
+            .map((e, j) => `${i + j + 1}) ${e}`)
+            .join('   |   ')
+        );
+      }
+    }
+    const termsLine = [
+      rawRemarksText ? `Note: ${rawRemarksText}` : '',
+      invoice.billFootnote ||
+        'Terms: 100% within credit period (18% p.a. thereafter). Pay via A/C Payee NEFT/RTGS.',
+      `Legal: ${LEGAL_SHIELD_NOTICE}`,
+    ]
+      .filter(Boolean)
+      .join(' | ');
+    const wrappedTerms = doc.splitTextToSize(termsLine, cw - 4) as string[];
+    const allBoxLines = [...hsnColLines, ...wrappedTerms].slice(0, maxRemLines);
+    doc.text(allBoxLines, M + 2, remBoxY + 7.6, { lineHeightFactor: 1.12 });
 
     // ANNEXURE inside same single combined PDF
     const annexRows =
@@ -1311,7 +1389,7 @@ function buildLR3CopyDoc(
   company: CompanySettings,
   assets: PdfAssets,
   orientation: PdfOrientation = 'l',
-  singleCopyOnly = true
+  copyCountOrSingle: BillCopyCount | boolean = 1
 ) {
   const doc = new jsPDF({
     orientation: orientation === 'l' ? 'landscape' : 'portrait',
@@ -1325,13 +1403,18 @@ function buildLR3CopyDoc(
   const cw = pw - SAFE_MARGIN * 2;
   const ch = ph - SAFE_MARGIN * 2 - 4;
 
-  const copies = [
+  const resolvedCopies: BillCopyCount =
+    typeof copyCountOrSingle === 'boolean' ? (copyCountOrSingle ? 1 : 4) : copyCountOrSingle;
+
+  const allLrCopies = [
     'CONSIGNOR COPY',
     'CONSIGNEE COPY',
     'DRIVER / LORRY COPY',
     'OFFICE / EXTRA COPY',
+    'ACCOUNTS / POD COPY',
   ] as const;
-  const copiesToRender = singleCopyOnly ? ([copies[0]] as const) : copies;
+  const copiesToRender = allLrCopies.slice(0, resolvedCopies);
+  const checkboxCopies = resolvedCopies === 5 ? allLrCopies : allLrCopies.slice(0, 4);
 
   const allVehicles = Array.from(
     new Set(
@@ -1385,7 +1468,7 @@ function buildLR3CopyDoc(
   ];
 
   const hasOverflowSchedule =
-    !singleCopyOnly && (allVehicles.length > 4 || allInvoices.length > 3 || allEwbs.length > 3);
+    resolvedCopies > 1 && (allVehicles.length > 4 || allInvoices.length > 3 || allEwbs.length > 3);
 
   const originText = [cn.fromCity, cn.fromDistrict, cn.fromState].filter(Boolean).join(', ');
   const destText = [cn.toCity, cn.toDistrict, cn.toState].filter(Boolean).join(', ');
@@ -1399,7 +1482,7 @@ function buildLR3CopyDoc(
 
     doc.setDrawColor(140, 24, 24);
     doc.setLineWidth(0.55);
-    doc.rect(x0, y0, cw, ch);
+    doc.roundedRect(x0, y0, cw, ch, 2.5, 2.5);
 
     // Top Jurisdiction Strip
     doc.setFont('helvetica', 'bold');
@@ -1423,8 +1506,8 @@ function buildLR3CopyDoc(
 
     doc.setTextColor(175, 25, 25);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(orientation === 'l' ? 20 : 15);
-    doc.text(company.companyName, x0 + cw / 2 + 6, y0 + 14.5, { align: 'center' });
+    doc.setFontSize(orientation === 'l' ? 21 : 16);
+    doc.text(String(company.companyName || 'DOLPHIN ROAD CARRIER').toUpperCase(), x0 + cw / 2 + 6, y0 + 14.5, { align: 'center' });
     doc.setFontSize(8.5);
     doc.text('FASTEST AND BETTER DELIVERY', x0 + cw / 2 + 6, y0 + 19, { align: 'center' });
     doc.setTextColor(15, 23, 42);
@@ -1438,43 +1521,49 @@ function buildLR3CopyDoc(
     doc.setDrawColor(30, 41, 59);
     doc.setLineWidth(0.35);
 
-    const b1W = cw * 0.28;
-    const b2W = cw * 0.33;
+    const b1W = cw * 0.24;
+    const b2W = cw * 0.42; // Extra-wide Insurance, Billing & Value Box
     const b3W = cw - b1W - b2W;
 
-    doc.rect(x0, row1Y, b1W, 23);
+    doc.roundedRect(x0, row1Y, b1W, 25, 1.5, 1.5);
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.2);
+    doc.setFontSize(8.0);
     doc.text(
       `C/N No   : ${cn.branchShort ? `[${cn.branchShort}] ` : ''}${cn.cnNo}${cn.refCnNo ? ` (Ref:${cn.refCnNo})` : ''}`,
       x0 + 2.5,
       row1Y + 5
     );
     doc.text(`C/N Date : ${formatDateDDMMYYYY(cn.cnDate)} (${cn.transportMode || 'Road'})`, x0 + 2.5, row1Y + 9.8);
-    doc.setFontSize(7);
-    doc.text(`Billed At: ${(cn.billedAtBranch || cn.branchCode || 'KOLKATA').slice(0, 14)} | Cr: ${cn.creditDays || 15}d`, x0 + 2.5, row1Y + 14.6);
-    doc.text(`Deliver At: ${(cn.deliverAt || cn.deliveryOffice || cn.toCity || '').slice(0, 24)}`, x0 + 2.5, row1Y + 19.6);
+    doc.setFontSize(6.9);
+    doc.text(`Billed At: ${(cn.billedAtBranch || cn.branchCode || 'KOLKATA').slice(0, 14)} | Cr: ${cn.creditDays || 15}d`, x0 + 2.5, row1Y + 14.8);
+    doc.text(`Deliver At: ${(cn.deliverAt || cn.deliveryOffice || cn.toCity || '').slice(0, 24)}`, x0 + 2.5, row1Y + 19.8);
 
-    doc.rect(x0 + b1W, row1Y, b2W, 23);
+    doc.roundedRect(x0 + b1W, row1Y, b2W, 25, 1.5, 1.5);
     doc.setFont('helvetica', 'bold');
-    doc.text('INSURANCE, BILLING & VALUE', x0 + b1W + b2W / 2, row1Y + 4.8, { align: 'center' });
+    doc.setFontSize(7.6);
+    doc.text('INSURANCE POLICY / RISK, BILLING PARTY & CONSIGNMENT VALUE', x0 + b1W + b2W / 2, row1Y + 4.6, { align: 'center' });
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7);
-    const insLines = doc.splitTextToSize(
+    doc.setFontSize(6.9);
+    const insDetailsParts = [
       cn.insuranceStatus || 'The Customer has not insured the consignment',
-      b2W - 5
-    );
-    doc.text(insLines.slice(0, 1), x0 + b1W + 2.5, row1Y + 9.5);
+      cn.insuranceCo ? `Co: ${cn.insuranceCo}` : '',
+      cn.insurancePolicyNo ? `Policy: ${cn.insurancePolicyNo}` : '',
+      cn.insurancePolicyDate ? `Dt: ${formatDateDDMMYYYY(cn.insurancePolicyDate)}` : '',
+      Number(cn.insuranceAmount || 0) > 0 ? `Ins Amt: Rs.${formatINR(cn.insuranceAmount || 0)}` : '',
+    ].filter(Boolean);
+    const insLines = doc.splitTextToSize(insDetailsParts.join(' | '), b2W - 5) as string[];
+    doc.text(insLines.slice(0, 2), x0 + b1W + 2.5, row1Y + 9.2);
     doc.setFont('helvetica', 'bold');
-    doc.text(
-      `Bill To: ${(cn.billingPartyName || cn.consignorName || '-').slice(0, 34)}`,
-      x0 + b1W + 2.5,
-      row1Y + 14.5
-    );
-    doc.text(`Value of Goods Rs.: ${formatINR(cn.valueOfGoods || 0)}`, x0 + b1W + 2.5, row1Y + 19.8);
-
-    doc.rect(x0 + b1W + b2W, row1Y, b3W, 23);
     doc.setFontSize(7.2);
+    doc.text(
+      `Bill To: ${(cn.billingPartyName || cn.consignorName || '-').slice(0, 44)}`,
+      x0 + b1W + 2.5,
+      row1Y + 17.5
+    );
+    doc.text(`Value of Goods Rs.: ${formatINR(cn.valueOfGoods || 0)}`, x0 + b1W + 2.5, row1Y + 22.3);
+
+    doc.roundedRect(x0 + b1W + b2W, row1Y, b3W, 25, 1.5, 1.5);
+    doc.setFontSize(7.1);
     const invSummary =
       cn.hasTaxInvoice === false
         ? 'No (Unattached)'
@@ -1486,21 +1575,21 @@ function buildLR3CopyDoc(
     const ewbValidShort = effectiveEwbValid
       ? ` (Valid: ${effectiveEwbValid.replace('T', ' ').slice(0, 16)})`
       : '';
-    doc.text(`TAX INV. No : ${invSummary.slice(0, 34)}`, x0 + b1W + b2W + 2.5, row1Y + 5);
+    doc.text(`TAX INV. No : ${invSummary.slice(0, 32)}`, x0 + b1W + b2W + 2.5, row1Y + 5);
     doc.text(`STOCK TRF   : ${cn.stockTransfer ? 'YES' : 'NO'}   |   INV DT: ${formatDateDDMMYYYY(cn.taxInvDate) || '-'}`, x0 + b1W + b2W + 2.5, row1Y + 9.8);
-    doc.text(`E-WAY BILL  : ${(ewbSummary + ewbValidShort).slice(0, 36)}`, x0 + b1W + b2W + 2.5, row1Y + 14.6);
+    doc.text(`E-WAY BILL  : ${(ewbSummary + ewbValidShort).slice(0, 34)}`, x0 + b1W + b2W + 2.5, row1Y + 14.8);
     doc.text(
-      `ROUTE : ${(originText || cn.fromCity).slice(0, 18)} -> ${(destText || cn.toCity).slice(0, 18)}`,
+      `ROUTE : ${(originText || cn.fromCity).slice(0, 16)} -> ${(destText || cn.toCity).slice(0, 16)}`,
       x0 + b1W + b2W + 2.5,
-      row1Y + 19.6
+      row1Y + 19.8
     );
 
     // Parties + Vehicles Box
-    const row2Y = row1Y + 23;
+    const row2Y = row1Y + 25;
     const leftPartyW = cw * 0.6;
     const rightVehW = cw - leftPartyW;
 
-    doc.rect(x0, row2Y, leftPartyW, 26);
+    doc.roundedRect(x0, row2Y, leftPartyW, 26, 1.5, 1.5);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.8);
     doc.text(`Consignor : ${cn.consignorName}`, x0 + 2.5, row2Y + 5);
@@ -1523,7 +1612,7 @@ function buildLR3CopyDoc(
       row2Y + 22.8
     );
 
-    doc.rect(x0 + leftPartyW, row2Y, rightVehW, 26);
+    doc.roundedRect(x0 + leftPartyW, row2Y, rightVehW, 26, 1.5, 1.5);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.6);
     const vehSummary = allVehicles.join(', ');
@@ -1535,10 +1624,10 @@ function buildLR3CopyDoc(
     doc.text(`Driver D/L No : ${cn.driverDlNo || '-'}`, x0 + leftPartyW + 2.5, row2Y + 19);
     doc.text(`Engine/Chassis: ${cn.engineNo || '-'} / ${cn.chassisNo || '-'}`, x0 + leftPartyW + 2.5, row2Y + 23.5);
 
-    // Goods & Freight Table (Compacted to fit cleanly on 1 single A4 Landscape page per copy)
+    // Goods & Freight Table (Compacted to fit cleanly on 1 single A4 page per copy)
     const tblY = row2Y + 26;
-    const tblH = orientation === 'l' ? 44 : 62;
-    doc.rect(x0, tblY, cw, tblH);
+    const tblH = orientation === 'l' ? 42 : 60;
+    doc.roundedRect(x0, tblY, cw, tblH, 1.5, 1.5);
     const c1 = x0 + cw * 0.13;
     const c2 = x0 + cw * 0.56;
     const c3 = x0 + cw * 0.69;
@@ -1625,7 +1714,7 @@ function buildLR3CopyDoc(
     // EXTRA-LARGE WIDE REMARKS BOX inside LR
     const remY = tblY + tblH;
     const remH = orientation === 'l' ? 25 : 38;
-    doc.rect(x0, remY, cw, remH);
+    doc.roundedRect(x0, remY, cw, remH, 1.5, 1.5);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.text('REMARKS / SPECIAL INSTRUCTIONS :', x0 + 2.5, remY + 4.8);
@@ -1667,42 +1756,42 @@ function buildLR3CopyDoc(
     const cbY = footY + 7.8;
     if (orientation === 'l') {
       let cx = x0 + 2.5;
-      const cbSpacing = 52;
-      copies.forEach((lbl) => {
+      const cbSpacing = checkboxCopies.length > 4 ? 42 : 52;
+      checkboxCopies.forEach((lbl) => {
         const checked = lbl === copyLabel;
         doc.setDrawColor(15, 23, 42);
-        doc.rect(cx, cbY, 3.4, 3.4);
+        doc.roundedRect(cx, cbY, 3.4, 3.4, 0.7, 0.7);
         if (checked) {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7.2);
           doc.text('X', cx + 0.7, cbY + 2.8);
         }
         doc.setFont('helvetica', checked ? 'bold' : 'normal');
-        doc.setFontSize(6.6);
-        doc.text(lbl, cx + 4.5, cbY + 2.8);
+        doc.setFontSize(checkboxCopies.length > 4 ? 6.0 : 6.6);
+        doc.text(lbl, cx + 4.3, cbY + 2.8);
         cx += cbSpacing;
       });
     } else {
-      copies.forEach((lbl, cIdx) => {
+      checkboxCopies.forEach((lbl, cIdx) => {
         const col = cIdx % 2;
         const row = Math.floor(cIdx / 2);
         const cx = x0 + 2.5 + col * 58;
-        const cy = cbY + row * 4.8;
+        const cy = cbY + row * 4.5;
         const checked = lbl === copyLabel;
         doc.setDrawColor(15, 23, 42);
-        doc.rect(cx, cy, 3.2, 3.2);
+        doc.roundedRect(cx, cy, 3.2, 3.2, 0.6, 0.6);
         if (checked) {
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7);
           doc.text('X', cx + 0.6, cy + 2.6);
         }
         doc.setFont('helvetica', checked ? 'bold' : 'normal');
-        doc.setFontSize(6.3);
+        doc.setFontSize(6.2);
         doc.text(lbl, cx + 4.2, cy + 2.6);
       });
     }
 
-    // Clean BOTTOM-RIGHT Company Stamp & Authorised Signatory (VERIFY QR removed for crisp zero-clutter layout)
+    // Clean BOTTOM-RIGHT Company Stamp & Authorised Signatory
     drawBottomRightStampAndSign(doc, assets, x0 + cw - 2, y0 + ch - 24, 27, 15.5);
 
     // EXACT BOTTOM-CENTER FOOTER BORDER LABEL IN BOLD UPPERCASE
@@ -1713,7 +1802,7 @@ function buildLR3CopyDoc(
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(140, 24, 24);
     doc.setLineWidth(0.45);
-    doc.rect(pillX, pillY, pillW, pillH, 'FD');
+    doc.roundedRect(pillX, pillY, pillW, pillH, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.8);
     doc.setTextColor(140, 24, 24);
@@ -1794,7 +1883,7 @@ function buildLR3CopyDoc(
     drawBottomRightStampAndSign(doc, assets, pw - SAFE_MARGIN, ph - 36, 28, 17);
   }
 
-  stampAllPageNumbers(doc, `Bilty / LR ${cn.cnNo} — Dolphin Road Carrier`);
+  stampAllPageNumbers(doc, 'THIS IS A SYSTEM GENERATED PRINT AUTHORISED BY DOLPHIN ROAD CARRIER.', SAFE_MARGIN, 3.8);
 
   const cleanLrName = formatReadablePdfName(
     cn.billingPartyName || cn.consignorName || cn.consigneeName || 'Party',
@@ -1805,8 +1894,12 @@ function buildLR3CopyDoc(
   return {
     buffer: doc.output('arraybuffer'),
     fileName: `${cleanLrName}.pdf`,
-    title: singleCopyOnly ? `Consignment Note (LR Copy) - ${cn.cnNo}` : `Consignment Note (4 Copies) - ${cn.cnNo}`,
+    title:
+      resolvedCopies === 1
+        ? `Consignment Note (LR Copy) - ${cn.cnNo}`
+        : `Consignment Note (${resolvedCopies} Copies) - ${cn.cnNo}`,
     orientation,
+    copyCount: resolvedCopies,
   };
 }
 
@@ -2345,7 +2438,7 @@ function buildDeclaration194CDoc(
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `Carrier PAN: ${company.pan || 'DOTPS3540M'}   |   Carrier GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'}   |   Financial Year: ${fy}`,
+    `Carrier PAN: ${company.pan || 'DGTPS3540M'}   |   Carrier GSTIN: ${company.gstin || '19DGTPS3540M1ZZ'}   |   Financial Year: ${fy}`,
     pw / 2,
     SAFE_MARGIN + 39.5,
     { align: 'center' }
@@ -2377,7 +2470,7 @@ function buildDeclaration194CDoc(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(orientation === 'p' ? 10 : 9.5);
   const intro = doc.splitTextToSize(
-    `I, Subhajit Saha, Proprietor of M/S ${company.companyName} (Carrier PAN: ${company.pan || 'DOTPS3540M'}, GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'}) do hereby make this statutory declaration under Sub-section (6) & Sub-section (7) of Section 194C of the Income Tax Act 1961 for receiving payments from the payer without deduction of tax at source :-`,
+    `I, Subhajit Saha, Proprietor of M/S ${company.companyName} (Carrier PAN: ${company.pan || 'DGTPS3540M'}, GSTIN: ${company.gstin || '19DGTPS3540M1ZZ'}) do hereby make this statutory declaration under Sub-section (6) & Sub-section (7) of Section 194C of the Income Tax Act 1961 for receiving payments from the payer without deduction of tax at source :-`,
     dInnerW
   );
   doc.text(intro, dInX, SAFE_MARGIN + 86.5);
@@ -2387,7 +2480,7 @@ function buildDeclaration194CDoc(
     '2. That the contractor is engaged by the payer for plying, hiring or leasing of goods carriages for its business.',
     '3. That the contractor does not own more than ten goods carriages (as specified under Section 194C(6) & Section 194C(7) of the Income-Tax Act 1961) as on date.',
     `4. That if the number of goods carriages owned by the contractor exceeds ten at any time during the financial year ${fy}, the contractor shall forthwith intimate the payer in writing.`,
-    `5. That the Income-Tax PAN (${company.pan || 'DOTPS3540M'}) & GSTIN (${company.gstin || '19DOTPS3540M1ZZ'}) of Contractor are furnished below along with this declaration.`,
+    `5. That the Income-Tax PAN (${company.pan || 'DGTPS3540M'}) & GSTIN (${company.gstin || '19DGTPS3540M1ZZ'}) of Contractor are furnished below along with this declaration.`,
     ...(company.declarationCustomTerms ? [`6. ${company.declarationCustomTerms}`] : []),
   ];
 
@@ -2673,7 +2766,7 @@ function buildAccountantGstReportDoc(
     doc.setFontSize(7.0);
     doc.setTextColor(30, 41, 59);
     doc.text(
-      `GSTIN: ${task.company.gstin || '19DOTPS3540M1ZZ'}  |  PAN: ${task.company.pan || 'DOTPS3540M'}  |  FY: ${task.activeFy}  |  Period: ${task.periodLabel}`,
+      `GSTIN: ${task.company.gstin || '19DGTPS3540M1ZZ'}  |  PAN: ${task.company.pan || 'DGTPS3540M'}  |  FY: ${task.activeFy}  |  Period: ${task.periodLabel}`,
       M + 18.5,
       M + 11.2
     );
@@ -3896,7 +3989,7 @@ function buildEntityKycDoc(params: {
   doc.setTextColor(30, 41, 59);
   doc.text(params.company.address || '', M + 25, M + 13);
   doc.text(
-    `GSTIN: ${params.company.gstin || '19DOTPS3540M1ZZ'}   |   PAN: ${params.company.pan || 'DOTPS3540M'}   |   PH: ${params.company.phones}`,
+    `GSTIN: ${params.company.gstin || '19DGTPS3540M1ZZ'}   |   PAN: ${params.company.pan || 'DGTPS3540M'}   |   PH: ${params.company.phones}`,
     M + 25,
     M + 17.5
   );
@@ -4105,7 +4198,7 @@ function buildAppFormatBlueprintDoc(
     [
       '• Switcher Buttons: [ FTL ] Full Truck Load  |  [ LOGISTICS ] Express Line-Haul  |  [ PTL ] Part-Truck Load  |  [ COURIER ] Parcel Express.',
       '• Unified 4-Pillar Workspace: (A) Bilty & Lorry Master Sheet (CN/LR + Lorry Hire + PAY 1-12 + Staff), (B) Party Tax Invoice (FoxPro BILL ENTRY + Quotations + 194C), (C) Masters & Tally Ledgers + Bank Credit Reader, (D) GST Filing Hub, KYC Vault & Bilingual Operating Book.',
-      `• Company Identity: ${company.companyName} | GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'} | PAN: ${company.pan || 'DOTPS3540M'} | Branch Network: HQ Kolkata + 50+ All-India Branches.`,
+      `• Company Identity: ${company.companyName} | GSTIN: ${company.gstin || '19DGTPS3540M1ZZ'} | PAN: ${company.pan || 'DGTPS3540M'} | Branch Network: HQ Kolkata + 50+ All-India Branches.`,
     ],
     [30, 64, 175]
   );
@@ -4251,7 +4344,7 @@ function buildTallyLedgerDoc(
     doc.setFontSize(7);
     doc.setTextColor(30, 41, 59);
     doc.text(
-      `${company.address || '30/1/29, Nobin Chandra Das Road, Kolkata - 700090'} | GSTIN: ${company.gstin || '19DOTPS3540M1ZZ'} | PAN: ${company.pan || 'DOTPS3540M'}`,
+      `${company.address || '30/1/2B, NOBIN CHANDRA DAS ROAD, KOLKATA - 700090'} | GSTIN: ${company.gstin || '19DGTPS3540M1ZZ'} | PAN: ${company.pan || 'DGTPS3540M'}`,
       pw / 2,
       M + 11.2,
       { align: 'center' }

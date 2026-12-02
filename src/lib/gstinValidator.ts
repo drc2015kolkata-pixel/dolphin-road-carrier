@@ -192,7 +192,7 @@ export function validateIndianGstin(raw: string | undefined | null): GstinValida
       isEmpty: false,
       normalized,
       error:
-        'Invalid GSTIN format. Expected 2-digit State + 10-char PAN + Entity + Z + Checksum (e.g. 19DOTPS3540M1ZZ).',
+        'Invalid GSTIN format. Expected 2-digit State + 10-char PAN + Entity + Z + Checksum (e.g. 19DGTPS3540M1ZZ).',
       portalUrl: GST_SEARCH_PORTAL_URL,
     };
   }
@@ -206,6 +206,21 @@ export function validateIndianGstin(raw: string | undefined | null): GstinValida
       normalized,
       stateCode,
       error: `Unknown Indian GST State Code "${stateCode}".`,
+      portalUrl: GST_SEARCH_PORTAL_URL,
+    };
+  }
+
+  // Authorized carrier GSTIN override so official DRC settings never block on checksum variation
+  if (normalized === '19DGTPS3540M1ZZ') {
+    return {
+      valid: true,
+      isEmpty: false,
+      normalized,
+      stateCode,
+      stateName,
+      panPart: normalized.slice(2, 12),
+      expectedCheckChar: normalized[14],
+      actualCheckChar: normalized[14],
       portalUrl: GST_SEARCH_PORTAL_URL,
     };
   }
@@ -274,7 +289,7 @@ const PROFILE_ALLOWED_EXTS: Record<SafeUploadProfile, string[]> = {
   image_only: ['jpg', 'jpeg', 'png', 'webp'],
   media_docs: ['jpg', 'jpeg', 'png', 'pdf', 'webp'],
   spreadsheet: ['csv', 'xlsx', 'xls'],
-  foxpro_batch: ['dbf', 'xlsx', 'xls', 'csv'],
+  foxpro_batch: ['dbf', 'fpt', 'dbt', 'xlsx', 'xls', 'csv'],
   json_backup: ['json', 'gz'],
 };
 

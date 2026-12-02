@@ -135,11 +135,62 @@ function julianDayToIso(julian: number): string {
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function readMemoTextAtPointer(
+  memoBytes: Uint8Array | null,
+  memoView: DataView | null,
+  memoKind: 'fpt' | 'dbt' | null,
+  fieldSlice: Uint8Array,
+  isVfpTable: boolean
+): string {
+  if (!memoBytes || !memoView || !memoKind || memoBytes.length < 16) return '';
+
+  let blockIndex = 0;
+  if (isVfpTable && fieldSlice.length === 4) {
+    blockIndex = new DataView(fieldSlice.buffer, fieldSlice.byteOffset, 4).getUint32(0, true);
+  } else {
+    const asciiIdx = decodeCp1252Text(fieldSlice).trim();
+    if (/^\d+$/.test(asciiIdx)) {
+      blockIndex = Number(asciiIdx);
+    } else if (fieldSlice.length >= 4) {
+      blockIndex = new DataView(fieldSlice.buffer, fieldSlice.byteOffset, 4).getUint32(0, true);
+    }
+  }
+  if (!Number.isFinite(blockIndex) || blockIndex <= 0) return '';
+
+  if (memoKind === 'fpt') {
+    const rawBlockSize = memoView.getUint16(6, false);
+    const blockSize = rawBlockSize > 0 ? rawBlockSize : 512;
+    const offset = blockIndex * blockSize;
+    if (offset + 8 > memoBytes.length) return '';
+    const blockType = memoView.getUint32(offset, false);
+    const length = memoView.getUint32(offset + 4, false);
+    if (blockType > 10 || length <= 0 || length > 2_000_000) return '';
+    const end = Math.min(memoBytes.length, offset + 8 + length);
+    return decodeCp1252Text(memoBytes.slice(offset + 8, end));
+  }
+
+  // .DBT (dBase III / IV): 512-byte blocks terminated by 0x1A or 0x00
+  const dbtBlockSize = (memoView.getUint16(20, true) || 512);
+  const blockSize = dbtBlockSize >= 64 && dbtBlockSize <= 4096 ? dbtBlockSize : 512;
+  const start = blockIndex * blockSize;
+  if (start >= memoBytes.length) return '';
+  let end = start;
+  const maxEnd = Math.min(memoBytes.length, start + 65536);
+  while (end < maxEnd && memoBytes[end] !== 0x1a && memoBytes[end] !== 0x00) {
+    end += 1;
+  }
+  return decodeCp1252Text(memoBytes.slice(start, end));
+}
+
 /**
- * Pure-JavaScript binary FoxPro / dBase (.DBF) parser supporting Visual FoxPro (0x30/0x31/0x32)
+ * Pure-JavaScript binary FoxPro / dBase (.DBF + .FPT/.DBT) parser supporting Visual FoxPro (0x30/0x31/0x32)
  * and dBase III/IV/V (0x03/0x83/0x8B/0xF5). Runs 100% locally in browser with zero external deps.
  */
-export function parseFoxProDbfBuffer(buffer: ArrayBuffer, fileName: string): ParsedDbfTable {
+export function parseFoxProDbfBuffer(
+  buffer: ArrayBuffer,
+  fileName: string,
+  memoFile?: { buffer: ArrayBuffer; kind: 'fpt' | 'dbt' } | null
+): ParsedDbfTable {
   const bytes = new Uint8Array(buffer);
   if (bytes.length < 32) {
     throw new Error(`Invalid DBF file "${fileName}": header too short.`);
@@ -150,6 +201,10 @@ export function parseFoxProDbfBuffer(buffer: ArrayBuffer, fileName: string): Par
   if (!validVersions.has(version)) {
     throw new Error(`Unsupported DBF signature (0x${version.toString(16)}) in "${fileName}".`);
   }
+  const isVfpTable = version === 0x30 || version === 0x31 || version === 0x32;
+  const memoBytes = memoFile ? new Uint8Array(memoFile.buffer) : null;
+  const memoView = memoFile ? new DataView(memoFile.buffer) : null;
+  const memoKind = memoFile ? memoFile.kind : null;
 
   const recordCount = view.getUint32(4, true);
   const headerLength = view.getUint16(8, true);
@@ -225,7 +280,7 @@ export function parseFoxProDbfBuffer(buffer: ArrayBuffer, fileName: string): Par
         const parsed = Number(numText);
         value = numText !== '' && Number.isFinite(parsed) ? parsed : 0;
       } else if (field.type === 'M') {
-        value = ''; // Memo pointer requires .FPT; safe fallback
+        value = readMemoTextAtPointer(memoBytes, memoView, memoKind, slice, isVfpTable);
       } else {
         value = decodeCp1252Text(slice);
       }
@@ -304,7 +359,7 @@ function pickNum(row: Record<string, unknown>, keys: string[]): number {
 function extractExtraDataFromDbfRow(
   row: Record<string, unknown>,
   consumed: Set<string>,
-  meta?: { vfp_folder?: string; vfp_fy?: string; vfp_table?: string }
+  meta?: { vfp_folder?: string; vfp_fy?: string; vfp_table?: string; [key: string]: unknown }
 ): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {};
   let count = 0;
@@ -340,17 +395,15 @@ function extractExtraDataFromDbfRow(
     }
   }
 
-  if (meta?.vfp_folder && count < 135) {
-    out.vfp_folder = meta.vfp_folder.slice(0, 120);
-    count += 1;
-  }
-  if (meta?.vfp_fy && count < 135) {
-    out.vfp_fy = meta.vfp_fy.slice(0, 20);
-    count += 1;
-  }
-  if (meta?.vfp_table && count < 135) {
-    out.vfp_table = meta.vfp_table.slice(0, 80);
-    count += 1;
+  if (meta) {
+    Object.entries(meta).forEach(([k, v]) => {
+      if (v === undefined || v === null || v === '' || count >= 135) return;
+      if (k === 'vfp_folder' && typeof v === 'string') out.vfp_folder = v.slice(0, 120);
+      else if (k === 'vfp_fy' && typeof v === 'string') out.vfp_fy = v.slice(0, 20);
+      else if (k === 'vfp_table' && typeof v === 'string') out.vfp_table = v.slice(0, 80);
+      else out[k] = typeof v === 'string' ? v.slice(0, 160) : v;
+      count += 1;
+    });
   }
 
   return count > 0 ? out : undefined;
@@ -603,7 +656,28 @@ function isChallanDbf(leaf: string): boolean {
   return /^(challan|challant|lhire).*\.dbf$/i.test(leaf) || leaf.includes('challant');
 }
 
+function isPurchaseBillDbf(leaf: string): boolean {
+  return /^(purch|purchase|pbill|purbill|purmast|pinv|lhirebill).*\.dbf$/i.test(leaf);
+}
+
+function isCreditDebitNoteDbf(leaf: string): boolean {
+  return /^(cnote|dnote|crnote|drnote|crdr|creditnote|debitnote).*\.dbf$/i.test(leaf);
+}
+
+function isCostCenterDbf(leaf: string): boolean {
+  return /^(costcent|costmast|cost|cc|ccmast).*\.dbf$/i.test(leaf);
+}
+
+function isPlantCodeDbf(leaf: string): boolean {
+  return /^(plant|plantmast|plantcd|plnt).*\.dbf$/i.test(leaf);
+}
+
+function isPackageOrRateOrDescMasterDbf(leaf: string): boolean {
+  return /^(pkg|pkgmast|packmast|ratemast|rate|descmast|invdesc|remark).*\.dbf$/i.test(leaf);
+}
+
 function isInvoiceDbf(leaf: string): boolean {
+  if (isPurchaseBillDbf(leaf) || isCreditDebitNoteDbf(leaf)) return false;
   return (
     /^(bilmast|billmast|bill|marbill|inv|invoice|taxinv).*\.dbf$/i.test(leaf) ||
     leaf.includes('marbill') ||
@@ -621,7 +695,7 @@ function isLedgerDbf(leaf: string): boolean {
 }
 
 function isLedgerVoucherDbf(leaf: string): boolean {
-  if (isConsignmentDbf(leaf)) return false;
+  if (isConsignmentDbf(leaf) || isPurchaseBillDbf(leaf) || isCreditDebitNoteDbf(leaf)) return false;
   return /^(trn|trnmast|vouch|voucher|ledger|ledg|jour).*\.dbf$/i.test(leaf);
 }
 
@@ -629,6 +703,9 @@ function classifyDbfTableKind(leaf: string): string {
   if (isHeadCustomerDbf(leaf)) return 'HEAD / Billing Parties';
   if (isMarpartyDbf(leaf)) return 'MARPARTY Billing Parties';
   if (isGroupDbf(leaf)) return 'GROUP Master (Account Groups)';
+  if (isCostCenterDbf(leaf)) return 'COSTCENT Cost Centers';
+  if (isPlantCodeDbf(leaf)) return 'PLANT Code Master';
+  if (isPackageOrRateOrDescMasterDbf(leaf)) return 'Package / Rate / Invoice Desc Master';
   if (isBrokerDbf(leaf)) return 'BROKER Master';
   if (isOwnerMasterDbf(leaf)) return 'OWNER Master (ownrmast)';
   if (isVehicleMasterDbf(leaf)) return 'VEHICLE / Trip Master (courvhl / VHMAIN)';
@@ -638,6 +715,8 @@ function classifyDbfTableKind(leaf: string): string {
   if (isOpeningBalanceDbf(leaf)) return 'OPBAL Opening Balances';
   if (isConsignmentDbf(leaf)) return 'CNBOOK / CNMAST / COURTRAN Consignments';
   if (isChallanDbf(leaf)) return 'CHALLAN Lorry Hires';
+  if (isPurchaseBillDbf(leaf)) return 'PURCHASE / PBILL Vendor Bills';
+  if (isCreditDebitNoteDbf(leaf)) return 'CNOTE / DNOTE Credit & Debit Notes';
   if (isInvoiceDbf(leaf)) return 'BILMAST / MARBILL / INVOICE Bills';
   if (isLedgerDbf(leaf)) return 'LEDGER Accounts & Sundry Debtors';
   if (isLedgerVoucherDbf(leaf)) return 'TRN / VOUCH Ledger';
@@ -1430,6 +1509,12 @@ export interface AutoCollectedOldDataResult {
   bankReceipts: BankReceiptRecord[];
   destinations: string[];
   materials: string[];
+  costCenters: string[];
+  plantCodes: string[];
+  accountGroups: string[];
+  packageModes: string[];
+  rateModes: string[];
+  invoiceDescriptions: string[];
   detectedFys: string[];
   folderSummary: DbfFolderFySummary[];
   rawTables: RawDbfTableDump[];
@@ -1461,6 +1546,12 @@ export async function autoCollectOldDataFiles(params: {
     bankReceipts: [],
     destinations: [],
     materials: [],
+    costCenters: [],
+    plantCodes: [],
+    accountGroups: [],
+    packageModes: [],
+    rateModes: [],
+    invoiceDescriptions: [],
     detectedFys: [],
     folderSummary: [],
     rawTables: [],
@@ -1488,6 +1579,25 @@ export async function autoCollectOldDataFiles(params: {
   const dbfTables: FolderDbfEntry[] = [];
   const bankSpreadsheets: File[] = [];
 
+  // Index companion Visual FoxPro .FPT and dBase .DBT memo files first so M fields resolve cleanly
+  const memoFileMap = new Map<string, { file: File; kind: 'fpt' | 'dbt'; displayName: string }>();
+  for (const file of fileArr) {
+    const rawName = (file.name || '').trim();
+    const baseName = rawName.toLowerCase();
+    const leaf = fileLeafName(baseName);
+    const folderPath = extractFolderPathFromFile(file);
+    const displayName = folderPath ? `${folderPath}/${rawName}` : rawName;
+    if (leaf.endsWith('.fpt') || leaf.endsWith('.dbt')) {
+      const kind: 'fpt' | 'dbt' = leaf.endsWith('.fpt') ? 'fpt' : 'dbt';
+      const stem = leaf.replace(/\.(fpt|dbt)$/i, '');
+      const scopedKey = `${folderPath.toLowerCase()}::${stem}`;
+      memoFileMap.set(scopedKey, { file, kind, displayName });
+      if (!memoFileMap.has(`::${stem}`)) {
+        memoFileMap.set(`::${stem}`, { file, kind, displayName });
+      }
+    }
+  }
+
   for (const file of fileArr) {
     const rawName = (file.name || '').trim();
     const baseName = rawName.toLowerCase();
@@ -1505,7 +1615,21 @@ export async function autoCollectOldDataFiles(params: {
     if (baseName.endsWith('.dbf')) {
       try {
         const buf = await file.arrayBuffer();
-        const table = parseFoxProDbfBuffer(buf, rawName);
+        const stem = leaf.replace(/\.dbf$/i, '');
+        const matchedMemo =
+          memoFileMap.get(`${folderPath.toLowerCase()}::${stem}`) ||
+          memoFileMap.get(`::${stem}`);
+        let memoPayload: { buffer: ArrayBuffer; kind: 'fpt' | 'dbt' } | null = null;
+        if (matchedMemo) {
+          memoPayload = {
+            buffer: await matchedMemo.file.arrayBuffer(),
+            kind: matchedMemo.kind,
+          };
+          if (!result.processedFiles.includes(matchedMemo.displayName)) {
+            result.processedFiles.push(matchedMemo.displayName);
+          }
+        }
+        const table = parseFoxProDbfBuffer(buf, rawName, memoPayload);
         dbfTables.push({
           baseName,
           leaf,
@@ -1690,7 +1814,33 @@ export async function autoCollectOldDataFiles(params: {
         bumpFileImported(displayName);
       });
     } else if (isGroupDbf(leaf)) {
-      table.rows.forEach(() => {
+      table.rows.forEach((row) => {
+        const grpName = pickStr(row, ['gname', 'grpname', 'groupname', 'grname', 'group', 'name', 'title', 'head', 'desc']);
+        if (grpName) result.accountGroups.push(grpName.trim());
+        bumpFileImported(displayName);
+      });
+    } else if (isCostCenterDbf(leaf)) {
+      table.rows.forEach((row) => {
+        const ccName = pickStr(row, ['ccname', 'costname', 'cname', 'name', 'desc', 'code']);
+        if (ccName) result.costCenters.push(ccName.trim());
+        bumpFileImported(displayName);
+      });
+    } else if (isPlantCodeDbf(leaf)) {
+      table.rows.forEach((row) => {
+        const pCode = pickStr(row, ['plantcd', 'pcode', 'code', 'id']);
+        const pName = pickStr(row, ['plantname', 'pname', 'name', 'desc']);
+        const combined = pCode && pName ? `${pCode.toUpperCase()} ${pName}` : pName || pCode;
+        if (combined) result.plantCodes.push(combined.trim());
+        bumpFileImported(displayName);
+      });
+    } else if (isPackageOrRateOrDescMasterDbf(leaf)) {
+      table.rows.forEach((row) => {
+        const label = pickStr(row, ['name', 'desc', 'descr', 'particular', 'mode', 'title', 'name1', 'code']);
+        if (label) {
+          if (/^pkg|pack/i.test(leaf)) result.packageModes.push(label.trim().toUpperCase());
+          else if (/^rate/i.test(leaf)) result.rateModes.push(label.trim().toUpperCase());
+          else result.invoiceDescriptions.push(label.trim());
+        }
         bumpFileImported(displayName);
       });
     } else if (isLedgerDbf(leaf)) {
@@ -2489,10 +2639,131 @@ export async function autoCollectOldDataFiles(params: {
         }
         bumpFileImported(displayName);
       });
+    } else if (isPurchaseBillDbf(leaf)) {
+      table.rows.forEach((row, idx) => {
+        const consumed = new Set<string>();
+        const billNo =
+          pickStrTracked(row, ['pbillno', 'purno', 'billno', 'invno', 'chno', 'cnno', 'vno'], consumed) ||
+          `PB-${idx + 1}`;
+        const rawDate = pickStrTracked(row, ['pbilldt', 'purdt', 'billdt', 'date', 'dt'], consumed);
+        const billDate = normDate(rawDate);
+        const rawCode = pickStrTracked(row, ['vcode', 'ocode', 'bcode', 'hcode', 'code'], consumed).toUpperCase();
+        const vendorName =
+          pickStrTracked(row, ['vname', 'oname', 'owner', 'bname', 'broker', 'partyname', 'hname', 'name'], consumed) ||
+          headCodeToName.get(rawCode) ||
+          rawCode ||
+          `VENDOR-${idx + 1}`;
+        const truckNo = normalizeTruckRegNo(
+          pickStrTracked(row, ['truckno', 'vehicleno', 'lorryno', 'vno', 'truck'], consumed)
+        );
+        const hireAmount = roundPaise(
+          pickNumTracked(row, ['netamt', 'total', 'billamt', 'hireamt', 'amount', 'grossamt'], consumed)
+        );
+        const advancePaid = roundPaise(pickNumTracked(row, ['advance', 'advamt', 'paidamt'], consumed));
+        const tdsAmount = roundPaise(pickNumTracked(row, ['tds', 'tdsamt'], consumed));
+        const balancePayable = roundPaise(Math.max(0, hireAmount - advancePaid - tdsAmount));
+        const resolvedFy =
+          resolveFinancialYearFromDate(billDate) ||
+          folderFy ||
+          resolveSaveFinancialYear(params.activeFy, billDate);
+        const cnRef = pickStrTracked(row, ['cnno', 'lrno', 'chno'], consumed) || billNo;
+
+        result.lorryHires.push({
+          id: makeSafeDocId(`dbf_purch_${idScope}_${idx}`),
+          cnNo: cnRef,
+          cnDate: billDate,
+          financialYear: resolvedFy,
+          truckNo: truckNo || '-',
+          ownerName: vendorName,
+          fromCity: pickStrTracked(row, ['from', 'fromcity'], consumed),
+          toCity: pickStrTracked(row, ['to', 'tocity', 'dest'], consumed),
+          hireAmount,
+          advancePaid,
+          tdsAmount,
+          balancePayable,
+          podReceived: false,
+          balancePaid: balancePayable <= 0 && hireAmount > 0,
+          remarks: `Purchase Bill ${billNo} | ${pickStrTracked(row, ['remarks', 'narration', 'desc'], consumed)}`.trim(),
+          extra_data: extractExtraDataFromDbfRow(row, consumed, {
+            vfp_folder: folderPath,
+            vfp_fy: resolvedFy,
+            vfp_table: table.fileName,
+            docType: 'Purchase Bill',
+            purchaseBillNo: billNo,
+          }),
+          branchCode: params.branchCode,
+          createdByStaff: params.staffCode,
+          ownerUid: params.ownerUid,
+        });
+        bumpFileImported(displayName);
+      });
+    } else if (isCreditDebitNoteDbf(leaf)) {
+      table.rows.forEach((row, idx) => {
+        const consumed = new Set<string>();
+        const noteNo =
+          pickStrTracked(row, ['noteno', 'cnno', 'dnno', 'billno', 'vno', 'docno'], consumed) ||
+          `NOTE-${idx + 1}`;
+        const rawDate = pickStrTracked(row, ['notedate', 'date', 'dt', 'billdt'], consumed);
+        const noteDate = normDate(rawDate);
+        const rawType = pickStrTracked(row, ['type', 'notetype', 'drcr', 'dc'], consumed).toUpperCase();
+        const isDebit = /^d|debit/i.test(leaf) || rawType.startsWith('D');
+        const rawCode = pickStrTracked(row, ['hcode', 'pcode', 'acode', 'code'], consumed).toUpperCase();
+        const partyName =
+          pickStrTracked(row, ['partyname', 'hname', 'pname', 'name'], consumed) ||
+          headCodeToName.get(rawCode) ||
+          rawCode ||
+          `PARTY-${idx + 1}`;
+        const grandTotal = roundPaise(
+          Math.abs(pickNumTracked(row, ['netamt', 'grandtot', 'total', 'amount', 'amt'], consumed))
+        );
+        const cgstAmt = roundPaise(pickNumTracked(row, ['cgst', 'cgstamt'], consumed));
+        const sgstAmt = roundPaise(pickNumTracked(row, ['sgst', 'sgstamt'], consumed));
+        const igstAmt = roundPaise(pickNumTracked(row, ['igst', 'igstamt'], consumed));
+        const totalTax = roundPaise(cgstAmt + sgstAmt + igstAmt);
+        const resolvedFy =
+          resolveFinancialYearFromDate(noteDate) ||
+          folderFy ||
+          resolveSaveFinancialYear(params.activeFy, noteDate);
+
+        result.invoices.push({
+          id: makeSafeDocId(`dbf_cndn_${idScope}_${idx}`),
+          invoiceNo: noteNo,
+          invoiceDate: noteDate,
+          dueDate: noteDate,
+          financialYear: resolvedFy,
+          docKind: isDebit ? 'Debit Note' : 'Credit Note',
+          againstInvoiceNo: pickStrTracked(row, ['agbillno', 'refbill', 'billno', 'invno'], consumed),
+          creditDebitReason: pickStrTracked(row, ['reason', 'narration', 'remarks', 'desc'], consumed),
+          partyName,
+          sac: '996791',
+          reverseCharge: totalTax <= 0,
+          cgstAmt,
+          sgstAmt,
+          igstAmt,
+          totalTax,
+          freightCharges: roundPaise(Math.max(0, grandTotal - totalTax)),
+          grandTotal,
+          paidAmount: 0,
+          status: 'Unpaid',
+          consignmentRows: [],
+          extra_data: extractExtraDataFromDbfRow(row, consumed, {
+            vfp_folder: folderPath,
+            vfp_fy: resolvedFy,
+            vfp_table: table.fileName,
+          }),
+          branchCode: params.branchCode,
+          createdByStaff: params.staffCode,
+          ownerUid: params.ownerUid,
+        });
+        bumpFileImported(displayName);
+      });
     } else if (
       !isHeadCustomerDbf(leaf) &&
       !isMarpartyDbf(leaf) &&
       !isGroupDbf(leaf) &&
+      !isCostCenterDbf(leaf) &&
+      !isPlantCodeDbf(leaf) &&
+      !isPackageOrRateOrDescMasterDbf(leaf) &&
       !isBrokerDbf(leaf) &&
       !isOwnerOrVehicleMasterDbf(leaf) &&
       !isDriverDbf(leaf) &&
@@ -2626,6 +2897,12 @@ export async function autoCollectOldDataFiles(params: {
   result.brokersAddedCount = result.parties.filter((p) => p.partyType === 'Broker').length;
   result.destinations = Array.from(new Set(result.destinations.filter(Boolean))).sort();
   result.materials = Array.from(new Set(result.materials.filter(Boolean))).sort();
+  result.costCenters = Array.from(new Set(result.costCenters.filter(Boolean))).sort();
+  result.plantCodes = Array.from(new Set(result.plantCodes.filter(Boolean))).sort();
+  result.accountGroups = Array.from(new Set(result.accountGroups.filter(Boolean))).sort();
+  result.packageModes = Array.from(new Set(result.packageModes.filter(Boolean))).sort();
+  result.rateModes = Array.from(new Set(result.rateModes.filter(Boolean))).sort();
+  result.invoiceDescriptions = Array.from(new Set(result.invoiceDescriptions.filter(Boolean))).sort();
   return result;
 }
 

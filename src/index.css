@@ -44,6 +44,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.drc-brand-display {
+  font-family: 'Impact', 'Anton', 'Arial Narrow', 'Arial Black', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 900;
+}
+
+.drc-rounded-box {
+  border-radius: 10px;
+}
+
 @page {
   size: A4 portrait;
   margin: 10mm;
@@ -116,6 +127,12 @@
     min-height: 277mm !important;
     display: flex !important;
     flex-direction: column !important;
+  }
+  .drc-rounded-box,
+  .drc-a4-sheet-footer,
+  tr {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
   }
   table {
     width: 100% !important;

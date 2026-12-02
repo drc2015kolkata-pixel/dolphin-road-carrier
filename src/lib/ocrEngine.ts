@@ -549,13 +549,84 @@ function detectPODShortageKeywords(text: string): { detected: boolean; reason: s
   return { detected: false, reason: '' };
 }
 
+function extractPodFieldsFromText(rawText: string): {
+  cnNo: string;
+  truckNo: string;
+  podDate: string;
+} {
+  const cleanText = String(rawText || '').replace(/\r/g, '\n');
+
+  // 1. Extract CN / LR / Bilty number (explicit label or KOL/DRC/PTL/COUR/LOG prefix)
+  let cnNo = '';
+  const cnLabeled = cleanText.match(
+    /(?:c\/?n|l\.?r\.?|bilty|consignment|docket)\s*(?:no\.?|number|#|:|-)*\s*([a-z0-9][a-z0-9\/\-]{1,22})/i
+  );
+  if (cnLabeled?.[1]) {
+    const candidate = cnLabeled[1].trim().toUpperCase().replace(/[^A-Z0-9\/\-]/g, '');
+    if (candidate && !/^(DATE|NO|COPY|ORIGINAL|DRIVER|TRUCK)$/i.test(candidate)) {
+      cnNo = candidate;
+    }
+  }
+  if (!cnNo) {
+    const drcCn = cleanText.match(/\b((?:KOL|DRC|PTL|COUR|LOG)[\/\-]\d{1,6}(?:[\/\-]\d{2,4})?)\b/i);
+    if (drcCn?.[1]) cnNo = drcCn[1].toUpperCase();
+  }
+
+  // 2. Extract Indian Vehicle / Truck Registration No (e.g., WB23C6597, MH04AB1234)
+  let truckNo = '';
+  const truckMatch = cleanText.match(/\b([A-Z]{2}[\s\-]?\d{1,2}[\s\-]?[A-Z]{1,3}[\s\-]?\d{3,4})\b/i);
+  if (truckMatch?.[1]) {
+    const candidate = truckMatch[1].replace(/[\s\-]+/g, '').toUpperCase();
+    // Avoid mistaking GSTIN prefix or PAN as vehicle reg
+    if (candidate.length >= 7 && candidate.length <= 11 && /\d{3,4}$/.test(candidate)) {
+      truckNo = candidate;
+    }
+  }
+
+  // 3. Extract Delivery / POD Date (DD/MM/YYYY, DD-MM-YYYY, DD.MM.YYYY, or DD/MM/YY)
+  let podDate = '';
+  const d4 = cleanText.match(/\b(\d{2})[\/\-\.](\d{2})[\/\-\.](20\d{2}|19\d{2})\b/);
+  if (d4) {
+    const dd = Number(d4[1]);
+    const mm = Number(d4[2]);
+    if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+      podDate = `${d4[3]}-${d4[2]}-${d4[1]}`;
+    }
+  } else {
+    const d2 = cleanText.match(/\b(\d{2})[\/\-\.](\d{2})[\/\-\.](\d{2})\b/);
+    if (d2) {
+      const dd = Number(d2[1]);
+      const mm = Number(d2[2]);
+      if (dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12) {
+        podDate = `20${d2[3]}-${d2[2]}-${d2[1]}`;
+      }
+    }
+  }
+
+  return { cnNo, truckNo, podDate };
+}
+
 export async function scanPODDocument(
-  file: File,
+  fileOrDataUrl: File | string,
   onStatus?: (msg: string) => void,
   allowOnlineAi = false
 ): Promise<{ result: ScannedPODResult; compressedDataUrl: string }> {
-  onStatus?.('Auto-rotating & compressing signed POD scan...');
-  let { dataUrl, base64, mimeType, appliedRotationDeg } = await autoRotateAndCompressImage(file, 1200, 0.68);
+  let dataUrl = '';
+  let base64 = '';
+  let mimeType = 'image/jpeg';
+  let appliedRotationDeg = 0;
+
+  if (typeof fileOrDataUrl === 'string') {
+    dataUrl = fileOrDataUrl;
+    base64 = dataUrl.split(',')[1] || '';
+  } else {
+    onStatus?.('Auto-rotating & compressing signed POD scan...');
+    const comp = await autoRotateAndCompressImage(fileOrDataUrl, 1200, 0.68);
+    dataUrl = comp.dataUrl;
+    base64 = comp.base64;
+    mimeType = comp.mimeType;
+    appliedRotationDeg = comp.appliedRotationDeg;
+  }
 
   let rawText = '';
   try {
@@ -581,6 +652,8 @@ export async function scanPODDocument(
     rawText = '';
   }
 
+  const parsedLocal = extractPodFieldsFromText(rawText);
+
   if (allowOnlineAi) {
     try {
       onStatus?.('Verifying receiver signature, challan date & shortage/breakage notes...');
@@ -597,9 +670,14 @@ export async function scanPODDocument(
       if (resp.ok) {
         const json = (await resp.json()) as { data?: ScannedPODResult; offlineFallback?: boolean };
         if (json.data) {
-          const shortageCheck = detectPODShortageKeywords(`${json.data.remarks || ''} ${json.data.podRemarks || ''} ${rawText}`);
+          const mergedText = `${json.data.remarks || ''} ${json.data.podRemarks || ''} ${rawText}`;
+          const parsedFromAi = extractPodFieldsFromText(mergedText);
+          const shortageCheck = detectPODShortageKeywords(mergedText);
           const detected = Boolean(json.data.shortageBreakageLeakageDetected || shortageCheck.detected);
           const reason = json.data.shortageBreakageReason || shortageCheck.reason || '';
+          const resolvedCn = String(json.data.cnNo || parsedFromAi.cnNo || parsedLocal.cnNo || '').trim().toUpperCase();
+          const resolvedTruck = String(json.data.truckNo || parsedFromAi.truckNo || parsedLocal.truckNo || '').replace(/[\s\-]+/g, '').toUpperCase();
+          const resolvedDate = String(json.data.podDate || parsedFromAi.podDate || parsedLocal.podDate || '').trim();
           const podRemarks =
             json.data.podRemarks ||
             json.data.remarks ||
@@ -607,10 +685,18 @@ export async function scanPODDocument(
           return {
             result: {
               ...json.data,
+              cnNo: resolvedCn,
+              truckNo: resolvedTruck,
+              podDate: resolvedDate,
               shortageBreakageLeakageDetected: detected,
               shortageBreakageReason: reason,
               podRemarks,
               remarks: podRemarks,
+              missingOrUnclearFields: [
+                ...(!resolvedCn ? ['CN No.'] : []),
+                ...(!resolvedTruck ? ['Vehicle No.'] : []),
+                ...(!resolvedDate ? ['Delivery Date'] : []),
+              ],
               rotatedDataUrl: dataUrl,
               appliedRotationDeg,
               rawTesseractText: rawText,
@@ -627,12 +713,13 @@ export async function scanPODDocument(
     }
   }
 
-  const dateMatch = rawText.match(/(\d{2})[\/\-](\d{2})[\/\-](\d{4})/);
   const shortageCheck = detectPODShortageKeywords(rawText);
   return {
     result: {
       signedDetected: true,
-      podDate: dateMatch ? `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}` : '',
+      cnNo: parsedLocal.cnNo,
+      truckNo: parsedLocal.truckNo,
+      podDate: parsedLocal.podDate,
       shortageBreakageLeakageDetected: shortageCheck.detected,
       shortageBreakageReason: shortageCheck.reason,
       podRemarks: shortageCheck.detected
@@ -641,7 +728,11 @@ export async function scanPODDocument(
       remarks: shortageCheck.detected
         ? `ALERT: ${shortageCheck.reason}`
         : 'Scanned locally (offline mode)',
-      missingOrUnclearFields: !dateMatch ? ['Received Challan Date'] : [],
+      missingOrUnclearFields: [
+        ...(!parsedLocal.cnNo ? ['CN No.'] : []),
+        ...(!parsedLocal.truckNo ? ['Vehicle No.'] : []),
+        ...(!parsedLocal.podDate ? ['Delivery Date'] : []),
+      ],
       rotatedDataUrl: dataUrl,
       appliedRotationDeg,
       rawTesseractText: rawText,

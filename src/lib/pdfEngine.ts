@@ -164,7 +164,7 @@ async function getAssets(company?: CompanySettings): Promise<PdfAssets> {
       }
     );
   }
-  if (!cachedDefaultWatermarkDataUrl && typeof OffscreenCanvas === 'undefined') {
+  if (!cachedDefaultWatermarkDataUrl) {
     cachedDefaultWatermarkDataUrl = createFallbackTwinDolphinWatermarkDataUrl();
   }
 
@@ -349,7 +349,11 @@ async function runPdfTask(
       ? 'l'
       : 'p');
   const chosenCopyCount: BillCopyCount | undefined =
-    task.kind === 'invoice' ? task.copyCount || task.invoice.copyCount || 1 : undefined;
+    task.kind === 'invoice'
+      ? task.copyCount || task.invoice.copyCount || 1
+      : task.kind === 'lr3copy'
+        ? task.copyCount || (task.singleCopyOnly === false ? 4 : 1)
+        : undefined;
 
   const attachRebuild = (base: Omit<GeneratedPdfResult, 'rebuildWithOrientation' | 'rebuildWithCopyCount'>): GeneratedPdfResult => ({
     ...base,
@@ -371,7 +375,18 @@ async function runPdfTask(
             });
           },
         }
-      : {}),
+      : task.kind === 'lr3copy'
+        ? {
+            rebuildWithCopyCount: async (nextCopyCount: BillCopyCount) => {
+              return runPdfTask({
+                ...task,
+                copyCount: nextCopyCount,
+                singleCopyOnly: nextCopyCount === 1,
+                assets: { ...task.assets },
+              });
+            },
+          }
+        : {}),
   });
 
   if (worker) {
@@ -456,8 +471,8 @@ async function runPdfTask(
   if (task.kind !== 'imagePages' && built.blob.size > 350 * 1024) {
     const assetTiers: Array<{ maxW: number; quality: number; dropWatermark: boolean }> = [
       { maxW: 360, quality: 0.72, dropWatermark: false },
-      { maxW: 240, quality: 0.54, dropWatermark: true },
-      { maxW: 160, quality: 0.42, dropWatermark: true },
+      { maxW: 240, quality: 0.54, dropWatermark: false },
+      { maxW: 160, quality: 0.42, dropWatermark: false },
     ];
     for (const tier of assetTiers) {
       if (built.blob.size <= 350 * 1024) break;
@@ -540,15 +555,18 @@ export async function generateLR3CopyPDF(
   company: CompanySettings,
   orientation: PdfOrientation = 'l',
   shareMeta?: PdfShareMeta,
-  singleCopyOnly = true
+  singleCopyOnly = true,
+  copyCount?: BillCopyCount
 ): Promise<GeneratedPdfResult> {
   const assets = await getAssets(company);
+  const resolvedCopyCount: BillCopyCount = copyCount || (singleCopyOnly ? 1 : 4);
   const res = await runPdfTask({
     kind: 'lr3copy',
     cn,
     company,
     orientation,
-    singleCopyOnly,
+    singleCopyOnly: resolvedCopyCount === 1,
+    copyCount: resolvedCopyCount,
     assets: { ...assets },
   }, shareMeta);
   return {

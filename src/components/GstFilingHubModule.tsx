@@ -577,7 +577,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         : `FY_${activeFy.replace(/[^0-9]/g, '')}`;
 
     const payload = {
-      gstin: company.gstin || '19DOTPS3540M1ZZ',
+      gstin: company.gstin || '19DGTPS3540M1ZZ',
       fp: returnPeriod,
       businessScope: selectedBusiness,
       version: 'GST3.1',
@@ -1133,8 +1133,8 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
           orientation: 'p',
           summaryLines: [
             { label: 'Total Certificates', value: String(items.length) },
-            { label: 'Proprietor PAN', value: company.pan || 'DOTPS3540M' },
-            { label: 'GSTIN', value: company.gstin || '19DOTPS3540M1ZZ' },
+            { label: 'Proprietor PAN', value: company.pan || 'DGTPS3540M' },
+            { label: 'GSTIN', value: company.gstin || '19DGTPS3540M1ZZ' },
           ],
           columns: [
             { label: 'DOCUMENT TYPE', widthPct: 30, align: 'left' },

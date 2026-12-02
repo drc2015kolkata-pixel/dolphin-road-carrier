@@ -388,7 +388,7 @@ export function buildNicPartBJson(
   return {
     portalFormat: 'NIC-EWB-PART-B-UPDATE-V1.03',
     generatedBy: company.companyName || 'DOLPHIN ROAD CARRIER',
-    userGstin: company.gstin || '19DOTPS3540M1ZZ',
+    userGstin: company.gstin || '19DGTPS3540M1ZZ',
     division: cn.division || 'FTL',
     ewbUpdates: (ewbs.length > 0 ? ewbs : ['PENDING_EWB_NO']).map((ewbNo) => ({
       ewbNo,

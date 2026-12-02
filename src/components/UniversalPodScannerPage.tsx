@@ -28,7 +28,11 @@ import {
 } from '../types/erp';
 import { formatDateDDMMYYYY, makeSafeDocId, normalizeFyLabel, todayISO } from '../lib/formatters';
 import { validateSafeUploadFile } from '../lib/gstinValidator';
-import { autoRotateAndCompressImage, rotateDataUrlDegrees } from '../lib/ocrEngine';
+import {
+  autoRotateAndCompressImage,
+  rotateDataUrlDegrees,
+  scanPODDocument,
+} from '../lib/ocrEngine';
 import {
   downloadPdfDirect,
   GeneratedPdfResult,
@@ -120,7 +124,119 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
   const [cameraActive, setCameraActive] = useState(false);
   const [scannerFolderWatching, setScannerFolderWatching] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ocrRunning, setOcrRunning] = useState(false);
+  const [ocrScanInfo, setOcrScanInfo] = useState<{
+    mode: 'idle' | 'matched' | 'manual_fallback';
+    detectedCn?: string;
+    detectedTruck?: string;
+    detectedDate?: string;
+    note?: string;
+  }>({ mode: 'idle' });
   const [statusMsg, setStatusMsg] = useState('');
+
+  const runAutoPodOcrDetect = async (imageDataUrl: string) => {
+    if (!imageDataUrl) return;
+    setOcrRunning(true);
+    try {
+      const { result } = await scanPODDocument(imageDataUrl, (msg) => setStatusMsg(msg), false);
+      const detectedCn = (result.cnNo || '').trim().toUpperCase();
+      const detectedTruck = (result.truckNo || '').replace(/[\s\-]+/g, '').toUpperCase();
+      const detectedDate = (result.podDate || '').trim();
+      if (detectedDate) {
+        setPodDate(detectedDate);
+      }
+      if (result.shortageBreakageLeakageDetected && result.podRemarks) {
+        setRemarks(result.podRemarks);
+      }
+
+      // Match against Lorry Hires first, then Consignments
+      let matchedHire: LorryHire | undefined;
+      if (detectedCn) {
+        matchedHire =
+          lorryHires.find((lh) => (lh.cnNo || '').trim().toUpperCase() === detectedCn) ||
+          lorryHires.find((lh) => (lh.cnNo || '').trim().toUpperCase().includes(detectedCn));
+      }
+      if (!matchedHire && detectedTruck) {
+        matchedHire =
+          lorryHires.find(
+            (lh) =>
+              !lh.podReceived &&
+              (lh.truckNo || '').toUpperCase().replace(/[\s\-]+/g, '') === detectedTruck
+          ) ||
+          lorryHires.find(
+            (lh) => (lh.truckNo || '').toUpperCase().replace(/[\s\-]+/g, '') === detectedTruck
+          );
+      }
+
+      const matchedCnObj =
+        (detectedCn &&
+          (consignments.find((c) => (c.cnNo || '').trim().toUpperCase() === detectedCn) ||
+            consignments.find((c) => (c.cnNo || '').trim().toUpperCase().includes(detectedCn)))) ||
+        (matchedHire &&
+          consignments.find(
+            (c) => (c.cnNo || '').trim().toUpperCase() === (matchedHire?.cnNo || '').trim().toUpperCase()
+          )) ||
+        (detectedTruck &&
+          consignments.find(
+            (c) => (c.truckNo || '').toUpperCase().replace(/[\s\-]+/g, '') === detectedTruck
+          )) ||
+        undefined;
+
+      if (matchedHire) {
+        setSelectedHireId(matchedHire.id);
+        setHireSearchText(`${matchedHire.cnNo} · ${matchedHire.truckNo}`);
+        setCnNo(matchedHire.cnNo || detectedCn);
+        setTruckNo(matchedHire.truckNo || detectedTruck);
+        if (matchedCnObj) {
+          setPartyName(matchedCnObj.billingPartyName || matchedCnObj.consignorName || matchedHire.ownerName || '');
+        }
+        playVerifiedBeep();
+        setOcrScanInfo({
+          mode: 'matched',
+          detectedCn: matchedHire.cnNo || detectedCn,
+          detectedTruck: matchedHire.truckNo || detectedTruck,
+          detectedDate,
+          note: `OCR Auto-Matched CN ${matchedHire.cnNo} · Vehicle ${matchedHire.truckNo}${detectedDate ? ` · Delivery ${formatDateDDMMYYYY(detectedDate)}` : ''}. Ready to save!`,
+        });
+        setStatusMsg(`OCR Auto-Matched CN ${matchedHire.cnNo} (${matchedHire.truckNo}). Click Save & Link POD.`);
+      } else if (matchedCnObj) {
+        setSelectedHireId('');
+        setCnNo(matchedCnObj.cnNo || detectedCn);
+        setTruckNo(matchedCnObj.truckNo || detectedTruck);
+        setPartyName(matchedCnObj.billingPartyName || matchedCnObj.consignorName || '');
+        playVerifiedBeep();
+        setOcrScanInfo({
+          mode: 'matched',
+          detectedCn: matchedCnObj.cnNo || detectedCn,
+          detectedTruck: matchedCnObj.truckNo || detectedTruck,
+          detectedDate,
+          note: `OCR Auto-Matched Consignment CN ${matchedCnObj.cnNo} (${matchedCnObj.truckNo || detectedTruck}). Saving will link & create Lorry Hire POD record.`,
+        });
+        setStatusMsg(`OCR Auto-Matched Consignment CN ${matchedCnObj.cnNo}.`);
+      } else {
+        if (detectedCn) setCnNo((prev) => prev || detectedCn);
+        if (detectedTruck) setTruckNo((prev) => prev || detectedTruck);
+        setOcrScanInfo({
+          mode: 'manual_fallback',
+          detectedCn,
+          detectedTruck,
+          detectedDate,
+          note:
+            'Plain paper or unreadable CN/Vehicle in scan — Manual Fallback active. Enter or pick CN No., Vehicle No. & Delivery Date below.',
+        });
+        setStatusMsg(
+          'OCR finished: Plain paper / partial text detected — use Manual Fallback fields (CN No., Vehicle No., Delivery Date) below.'
+        );
+      }
+    } catch {
+      setOcrScanInfo({
+        mode: 'manual_fallback',
+        note: 'OCR could not read CN/Vehicle automatically — enter CN No., Vehicle No. & Delivery Date manually.',
+      });
+    } finally {
+      setOcrRunning(false);
+    }
+  };
 
   // Order unsettled hires first so pending PODs appear at the top
   const sortedHires = useMemo(() => {
@@ -178,7 +294,9 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
       const res = await autoRotateAndCompressImage(file, 1440, 0.85);
       setOriginalImageUrl(res.dataUrl);
       setPodImageUrl(res.dataUrl);
-      setStatusMsg('Captured pasted POD scan image from clipboard.');
+      setGeneratedPdf(null);
+      setStatusMsg('Captured pasted POD scan image — running Smart OCR detection...');
+      void runAutoPodOcrDetect(res.dataUrl);
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
@@ -200,6 +318,7 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
     setPodImageUrl('');
     setOriginalImageUrl('');
     setGeneratedPdf(null);
+    setOcrScanInfo({ mode: 'idle' });
     setStatusMsg('');
   };
 
@@ -376,8 +495,10 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
     const url = canvas.toDataURL('image/jpeg', 0.85);
     setOriginalImageUrl(url);
     setPodImageUrl(url);
+    setGeneratedPdf(null);
     stopCamera();
-    setStatusMsg('Captured POD photo cleanly. Adjust contrast or generate Low-KB PDF.');
+    setStatusMsg('Captured POD photo cleanly — running Smart OCR auto-detection...');
+    void runAutoPodOcrDetect(url);
   };
 
   const handleFileUpload = async (file: File | undefined) => {
@@ -392,7 +513,8 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
     setOriginalImageUrl(res.dataUrl);
     setPodImageUrl(res.dataUrl);
     setGeneratedPdf(null);
-    setStatusMsg(`Loaded ${file.name} (${Math.round(file.size / 1024)} KB source).`);
+    setStatusMsg(`Loaded ${file.name} (${Math.round(file.size / 1024)} KB source) — running Smart OCR...`);
+    void runAutoPodOcrDetect(res.dataUrl);
   };
 
   const handleWatchUsbScannerFolder = async () => {
@@ -489,8 +611,6 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
             podReceiveDate: podDate,
             podFileName: pdf.fileName,
             podImageDataUrl: compressedImg,
-            podScanFileName: pdf.fileName,
-            podScanDataUrl: compressedImg,
             podRemarks: remarks,
             ownerUid,
           },
@@ -519,10 +639,8 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
             podReceiveDate: podDate,
             podFileName: pdf.fileName,
             podImageDataUrl: compressedImg,
-            podScanFileName: pdf.fileName,
-            podScanDataUrl: compressedImg,
             podRemarks: remarks,
-            paid: false,
+            balancePaid: false,
             ownerUid,
           },
           true
@@ -859,34 +977,115 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            {ocrRunning && (
+              <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-300 text-blue-900 font-bold flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 animate-spin text-blue-700 shrink-0" />
+                <span>Smart OCR reading CN No., Vehicle No. &amp; Delivery Date from scan...</span>
+              </div>
+            )}
+
+            {!ocrRunning && ocrScanInfo.mode === 'matched' && (
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-950 font-semibold flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>{ocrScanInfo.note}</span>
+                </div>
+                {podImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void runAutoPodOcrDetect(podImageUrl)}
+                    className="px-2 py-0.5 rounded bg-emerald-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                  >
+                    Re-Scan OCR
+                  </button>
+                )}
+              </div>
+            )}
+
+            {!ocrRunning && ocrScanInfo.mode === 'manual_fallback' && (
+              <div className="p-2.5 rounded-lg bg-amber-50 border-2 border-amber-400 text-amber-950 space-y-1.5">
+                <div className="font-extrabold flex items-center justify-between gap-2">
+                  <span>Manual Fallback Active (Plain Paper / Missing CN or Vehicle)</span>
+                  {podImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void runAutoPodOcrDetect(podImageUrl)}
+                      className="px-2 py-0.5 rounded bg-amber-700 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Re-Run OCR
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px]">{ocrScanInfo.note}</p>
+                {consignments.length > 0 && (
+                  <div className="flex flex-wrap gap-1 pt-0.5">
+                    {consignments.slice(0, 5).map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setCnNo(c.cnNo || '');
+                          setTruckNo(c.truckNo || '');
+                          setPartyName(c.billingPartyName || c.consignorName || '');
+                          const matchingHire = lorryHires.find(
+                            (lh) => (lh.cnNo || '').trim().toUpperCase() === (c.cnNo || '').trim().toUpperCase()
+                          );
+                          if (matchingHire) setSelectedHireId(matchingHire.id);
+                          setOcrScanInfo({
+                            mode: 'matched',
+                            detectedCn: c.cnNo,
+                            detectedTruck: c.truckNo,
+                            note: `Tagged manually to CN ${c.cnNo} (${c.truckNo || 'No Truck'}).`,
+                          });
+                        }}
+                        className="px-2 py-0.5 rounded bg-white border border-amber-400 hover:bg-amber-100 text-[10px] font-mono-num font-bold cursor-pointer"
+                      >
+                        {c.cnNo} {c.truckNo ? `· ${c.truckNo}` : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className={`grid grid-cols-2 gap-2.5 ${ocrScanInfo.mode === 'manual_fallback' ? 'p-2.5 rounded-lg border-2 border-amber-400 bg-amber-50/40' : ''}`}>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">C/N No :</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  C/N No : {ocrScanInfo.mode === 'manual_fallback' && !cnNo && <span className="text-amber-700">(Required)</span>}
+                </label>
                 <input
                   type="text"
                   value={cnNo}
-                  onChange={(e) => setCnNo(e.target.value)}
-                  placeholder="CN-101"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  onChange={(e) => setCnNo(e.target.value.toUpperCase())}
+                  placeholder="CN-101 / KOL/271/25-26"
+                  className={`w-full px-2.5 py-1.5 rounded border font-mono-num bg-white ${
+                    ocrScanInfo.mode === 'manual_fallback' ? 'border-amber-500 ring-1 ring-amber-300' : 'border-slate-300'
+                  }`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Truck No :</label>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Vehicle / Truck No : {ocrScanInfo.mode === 'manual_fallback' && !truckNo && <span className="text-amber-700">(Required)</span>}
+                </label>
                 <input
                   type="text"
                   value={truckNo}
                   onChange={(e) => setTruckNo(e.target.value.toUpperCase())}
                   placeholder="WB23C6597"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
+                  className={`w-full px-2.5 py-1.5 rounded border font-mono-num uppercase bg-white ${
+                    ocrScanInfo.mode === 'manual_fallback' ? 'border-amber-500 ring-1 ring-amber-300' : 'border-slate-300'
+                  }`}
                 />
               </div>
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">POD Date :</label>
+                <label className="block font-semibold text-slate-700 mb-1">Delivery / POD Date :</label>
                 <input
                   type="date"
                   value={podDate}
                   onChange={(e) => setPodDate(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  className={`w-full px-2.5 py-1.5 rounded border font-mono-num bg-white ${
+                    ocrScanInfo.mode === 'manual_fallback' ? 'border-amber-500' : 'border-slate-300'
+                  }`}
                 />
               </div>
               <div>
@@ -896,7 +1095,7 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
                   value={partyName}
                   onChange={(e) => setPartyName(e.target.value)}
                   placeholder="Billing Party / Consignee"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
                 />
               </div>
             </div>
@@ -912,7 +1111,7 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
             </div>
 
             <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-              <div className="font-bold text-slate-800">2. Capture POD Image (Camera / Upload / USB Scanner)</div>
+              <div className="font-bold text-slate-800">2. Capture POD Image (Camera / Android Photo / Upload / USB)</div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -920,8 +1119,22 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer"
                 >
                   <Camera className="w-3.5 h-3.5" />
-                  {cameraActive ? 'Capture Photo' : 'Rear Camera'}
+                  {cameraActive ? 'Capture Photo' : 'Live Camera'}
                 </button>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer">
+                  <Camera className="w-3.5 h-3.5" />
+                  Mobile Camera
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleFileUpload(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
                 <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 font-bold cursor-pointer">
                   <Upload className="w-3.5 h-3.5 text-blue-700" />
                   Upload Scan
@@ -949,7 +1162,7 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Tip: Press <kbd className="px-1 bg-white border rounded">Ctrl+V</kbd> anytime to paste a scanned POD directly.
+                Tip: Auto-OCR reads CN No., Vehicle No. &amp; Delivery Date automatically. On plain paper, fill Manual Fallback fields above.
               </p>
             </div>
 
@@ -1071,7 +1284,8 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
           setOriginalImageUrl(dataUrl);
           setPodImageUrl(dataUrl);
           setGeneratedPdf(null);
-          setStatusMsg('Captured POD scan via Interactive Scan Studio.');
+          setStatusMsg('Captured POD scan via Interactive Scan Studio — running Smart OCR...');
+          void runAutoPodOcrDetect(dataUrl);
         }}
         onQrDecoded={(parsed) => {
           if (parsed.ewbNo) {

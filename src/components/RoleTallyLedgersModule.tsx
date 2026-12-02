@@ -1442,8 +1442,8 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
                     {company.companyName || 'DOLPHIN ROAD CARRIER'}
                   </div>
                   <div className="text-[11px] text-slate-600">
-                    {company.address || '30/1/29, Nobin Chandra Das Road, Kolkata - 700090'} | GSTIN:{' '}
-                    {company.gstin || '19DOTPS3540M1ZZ'} | PAN: {company.pan || 'DOTPS3540M'}
+                    {company.address || '30/1/2B, NOBIN CHANDRA DAS ROAD, KOLKATA - 700090'} | GSTIN:{' '}
+                    {company.gstin || '19DGTPS3540M1ZZ'} | PAN: {company.pan || 'DGTPS3540M'}
                   </div>
                   <div className="mt-1 font-bold text-slate-900">
                     Ledger Account: {statement.accountName}

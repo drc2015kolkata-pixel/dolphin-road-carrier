@@ -62,7 +62,7 @@ export function validateAndNormalizeContact(input: {
     .toUpperCase()
     .replace(/\s+/g, '');
   if (normalizedPan && !/^[A-Z]{5}\d{4}[A-Z]$/.test(normalizedPan)) {
-    warnings.push('PAN should be 10 characters (e.g. DOTPS3540M).');
+    warnings.push('PAN should be 10 characters (e.g. DGTPS3540M).');
   }
 
   return {

@@ -845,7 +845,7 @@ export const BILL_FOOTNOTE_PRESETS: string[] = [
   'Terms: Subject to Kolkata Jurisdiction. Payment due within 15/30 days; 18% p.a. interest on delayed payment.',
   'RCM Note: GST on GTA Service is payable directly by the Recipient under Reverse Charge Notification 13/2017-CT(R).',
   'Export Exemption: International Freight up to Nepal / Bangladesh / Bhutan Border Exempt under SAC 9965/9967.',
-  'TDS Exemption: Sec 194C Non-Deduction Declaration & PAN Copy (DOTPS3540M) attached with this Bill.',
+  'TDS Exemption: Sec 194C Non-Deduction Declaration & PAN Copy (DGTPS3540M) attached with this Bill.',
 ];
 
 export function mergeDropdownOptions(existing: string[], additions: string[]): string[] {
@@ -865,6 +865,55 @@ export function mergeDropdownOptions(existing: string[], additions: string[]): s
   return sortAlphaList(result);
 }
 
+export const DEFAULT_COST_CENTERS: string[] = sortAlphaList([
+  'Admin & Head Office',
+  'Dankuni Hub',
+  'Durgapur Industrial Corridor',
+  'Haldia Port Operations',
+  'Howrah Fleet Yard',
+  'Kolkata HQ Fleet',
+  'Petrapole / Bangladesh Border',
+  'Raxaul / Nepal Border',
+  'Siliguri North Bengal Hub',
+]);
+
+export const DEFAULT_PLANT_CODES: string[] = sortAlphaList([
+  'PLT-01 KOLKATA HQ',
+  'PLT-02 HOWRAH',
+  'PLT-03 DANKUNI',
+  'PLT-04 HALDIA',
+  'PLT-05 DURGAPUR',
+  'PLT-06 SILIGURI',
+  'PLT-07 ASANSOL',
+  'PLT-08 RAXAUL',
+]);
+
+export const DEFAULT_ACCOUNT_GROUPS: string[] = sortAlphaList([
+  'Bank Accounts',
+  'Cash-in-Hand',
+  'Direct Expenses (Lorry Hire / Fuel / Toll)',
+  'Direct Income (Freight & Hire)',
+  'Duties & Taxes (GST / TDS)',
+  'Fixed Assets (Vehicles / Office)',
+  'Indirect Expenses (Office / Admin / Salary)',
+  'Sundry Creditors (Lorry Owners / Brokers)',
+  'Sundry Debtors (Billing Parties)',
+  'Unsecured Loans & Advances',
+]);
+
+export const DEFAULT_INVOICE_DESCRIPTIONS: string[] = sortAlphaList([
+  'Border / Customs Clearance Charges',
+  'Detention / Halting Charges',
+  'Freight Charges',
+  'Full Truck Load Freight Charges',
+  'Fumigation & Packing Charges',
+  'Loading & Unloading Charges (Hamali)',
+  'Multi-Point Delivery Charges',
+  'Part-Load / Parcel Freight Charges',
+  'Surcharge & Statistical Charges',
+  'Transit Insurance Charges',
+]);
+
 export type DropdownCategoryKey =
   | 'goodsTypes'
   | 'packageModes'
@@ -872,6 +921,10 @@ export type DropdownCategoryKey =
   | 'deliveryPlaces'
   | 'driverExpenses'
   | 'invoiceExpenses'
+  | 'invoiceDescriptions'
+  | 'costCenters'
+  | 'plantCodes'
+  | 'accountGroups'
   | 'states'
   | 'bankNames'
   | 'paymentModes'
@@ -884,6 +937,10 @@ const CATEGORY_DEFAULTS: Record<DropdownCategoryKey, string[]> = {
   deliveryPlaces: DEFAULT_DELIVERY_PLACES,
   driverExpenses: DEFAULT_DRIVER_EXPENSES,
   invoiceExpenses: DEFAULT_INVOICE_EXPENSES,
+  invoiceDescriptions: DEFAULT_INVOICE_DESCRIPTIONS,
+  costCenters: DEFAULT_COST_CENTERS,
+  plantCodes: DEFAULT_PLANT_CODES,
+  accountGroups: DEFAULT_ACCOUNT_GROUPS,
   states: ALL_INDIA_STATES_DISTRICTS.map((s) => s.label),
   bankNames: DEFAULT_BANK_NAMES,
   paymentModes: PAYMENT_MODE_OPTIONS,
@@ -903,6 +960,10 @@ export function getEffectiveDropdownList(
       category === 'deliveryPlaces' ||
       category === 'driverExpenses' ||
       category === 'invoiceExpenses' ||
+      category === 'invoiceDescriptions' ||
+      category === 'costCenters' ||
+      category === 'plantCodes' ||
+      category === 'accountGroups' ||
       category === 'paymentModes'
     ) {
       return mergeDropdownOptions(CATEGORY_DEFAULTS[category], custom);
