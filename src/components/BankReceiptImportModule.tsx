@@ -47,7 +47,19 @@ import {
   printPdfDirect,
 } from '../lib/pdfEngine';
 import { sharePdfDirect } from '../lib/shareUtils';
-import { BankReceiptRecord, CompanySettings, Invoice } from '../types/erp';
+import {
+  BankReceiptRecord,
+  CompanySettings,
+  ConsignmentNote,
+  Driver,
+  Invoice,
+  LorryHire,
+  Party,
+  StaffCommissionEntry,
+  TransactionRecord,
+  Vehicle,
+} from '../types/erp';
+import { AutoVoucherReconcilerPanel } from './AutoVoucherReconcilerPanel';
 import { ConfirmModal } from './ConfirmModal';
 import { SearchableSelect } from './SearchableSelect';
 import { PAYMENT_MODE_OPTIONS } from '../lib/dropdownMasterStore';
@@ -55,6 +67,14 @@ import { PAYMENT_MODE_OPTIONS } from '../lib/dropdownMasterStore';
 interface BankReceiptImportModuleProps {
   bankReceipts: BankReceiptRecord[];
   invoices: Invoice[];
+  allInvoices?: Invoice[];
+  transactions?: TransactionRecord[];
+  parties?: Party[];
+  consignments?: ConsignmentNote[];
+  lorryHires?: LorryHire[];
+  staffCommissions?: StaffCommissionEntry[];
+  vehicles?: Vehicle[];
+  drivers?: Driver[];
   company: CompanySettings;
   activeFy: string;
   ownerUid: string;
@@ -414,6 +434,14 @@ export function parseBankCreditAlertText(
 export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = ({
   bankReceipts,
   invoices,
+  allInvoices,
+  transactions = [],
+  parties = [],
+  consignments = [],
+  lorryHires = [],
+  staffCommissions = [],
+  vehicles = [],
+  drivers = [],
   company,
   activeFy,
   ownerUid,
@@ -939,7 +967,30 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
   };
 
   return (
-    <div className="space-y-4">
+    <div className="drc-sheet-ledger p-2 sm:p-3 rounded-2xl space-y-4">
+      <AutoVoucherReconcilerPanel
+        activeFy={activeFy}
+        company={company}
+        allInvoices={allInvoices && allInvoices.length > 0 ? allInvoices : invoices}
+        transactions={transactions}
+        bankReceipts={bankReceipts}
+        parties={parties}
+        consignments={consignments}
+        lorryHires={lorryHires}
+        staffCommissions={staffCommissions}
+        vehicles={vehicles}
+        drivers={drivers}
+        selectedBankAccount={selectedBank}
+        onChangeBankAccount={setSelectedBank}
+        bankAccountOptions={bankNames}
+        ownerUid={ownerUid}
+        currentStaffCode={currentStaffCode}
+        currentBranchCode={currentBranchCode}
+        readOnly={readOnly}
+        onOpenPreview={onOpenPreview}
+        onStatusMessage={(msg) => setStatusMsg(msg)}
+      />
+
       {/* Top 4 KPI Summary Badges */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white rounded-xl border border-blue-200 shadow-sm p-3.5">

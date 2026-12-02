@@ -404,14 +404,25 @@ function getLedgerDatasetIndex(params: {
   const txTdsInvSet = new Set<string>();
   for (const tx of params.transactions) {
     pushBucket(txByParty, normKey(tx.partyName), tx);
+    const invRefs = new Set<string>();
     if (tx.linkedInvoiceNo) {
-      tx.linkedInvoiceNo.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => {
-        txLinkedInvSet.add(invNo);
-        if (Number(tx.tdsAmount || 0) > 0) {
-          txTdsInvSet.add(invNo);
-        }
-      });
+      tx.linkedInvoiceNo.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => invRefs.add(invNo));
     }
+    const extraNos = tx.extra_data?.linkedInvoiceNos;
+    if (Array.isArray(extraNos)) {
+      extraNos.forEach((s) => {
+        const clean = String(s || '').trim();
+        if (clean) invRefs.add(clean);
+      });
+    } else if (typeof extraNos === 'string' && extraNos.trim()) {
+      extraNos.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => invRefs.add(invNo));
+    }
+    invRefs.forEach((invNo) => {
+      txLinkedInvSet.add(invNo);
+      if (Number(tx.tdsAmount || 0) > 0) {
+        txTdsInvSet.add(invNo);
+      }
+    });
   }
 
   const lhByCnNo = new Map<string, LorryHire[]>();

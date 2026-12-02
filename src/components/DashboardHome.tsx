@@ -1068,6 +1068,14 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
               >
                 Office / Trip Expense
               </button>
+              <button
+                type="button"
+                onClick={() => onOpenTab('bankImport')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-300 hover:bg-cyan-200 text-slate-950 text-[11px] font-extrabold transition-colors cursor-pointer"
+              >
+                <Landmark className="w-3.5 h-3.5" />
+                Auto Voucher (PDF / Excel)
+              </button>
               {transactions.length === 0 && (
                 <button
                   type="button"
@@ -1603,7 +1611,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-cyan-50 hover:border-cyan-300 text-slate-800 font-semibold transition-colors cursor-pointer"
               >
                 <Banknote className="w-4 h-4 text-cyan-700 shrink-0" />
-                <span>Smart Bank Credit Reader</span>
+                <span>অটো ভাউচার · Auto Voucher &amp; Bank Reconciler</span>
               </button>
               <button
                 type="button"

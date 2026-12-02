@@ -327,7 +327,7 @@ const TAB_LABELS: Record<SheetTabId, string> = {
   lorryHire: 'Lorry Hire & POD',
   podScanner: 'POD & Low-KB Scanner',
   commission: 'Staff Commission',
-  bankImport: 'Bank & TDS Import',
+  bankImport: 'Auto Voucher & Bank Reconciler',
   accounts: 'Accounts',
   roleLedgers: 'A–Z Role Tally Ledgers',
   reports: 'GST, STATUTORY VAULT & FILING HUB',
@@ -3010,7 +3010,7 @@ export default function App() {
     { id: 'sidebar_quotation', label: 'Quotation (2-Page Legal)', group: '2. Billing, CN/DN & Vouchers', icon: ClipboardList, perm: 'billing' },
     { id: 'sidebar_194c', label: 'Section 194C Declaration', group: '2. Billing, CN/DN & Vouchers', icon: ShieldCheck, perm: 'billing' },
     { id: 'transactions', label: 'Unified Vouchers & Cash/Bank', group: '2. Billing, CN/DN & Vouchers', icon: ArrowLeftRight, perm: 'accounts' },
-    { id: 'bankImport', label: 'Bank Statement Reader & TDS', group: '2. Billing, CN/DN & Vouchers', icon: Landmark, perm: 'bankImport' },
+    { id: 'bankImport', label: 'Auto Voucher & Bank Reconciler', group: '2. Billing, CN/DN & Vouchers', icon: Landmark, perm: 'bankImport' },
 
     // 3. Separate Master Sheets & Relational .DBF Tables
     { id: 'master_parties', label: 'Party Details (PARTY.DBF)', group: '3. Separate Master Sheets', icon: Building2, perm: 'master' },
@@ -4533,6 +4533,14 @@ export default function App() {
               <BankReceiptImportModule
                 bankReceipts={bankReceipts}
                 invoices={visibleInvoices}
+                allInvoices={invoices}
+                transactions={transactions}
+                parties={parties}
+                consignments={consignments}
+                lorryHires={lorryHires}
+                staffCommissions={staffCommissions}
+                vehicles={vehicles}
+                drivers={drivers}
                 company={companySettings}
                 activeFy={activeFy}
                 ownerUid={workspaceUid}
@@ -4746,6 +4754,7 @@ export default function App() {
                     setIosGuideOpen(true);
                   }
                 }}
+                onOpenAutoVoucher={() => openOrSwitchTab('bankImport')}
                 onShowConfirm={handleShowConfirm}
               />
             )}

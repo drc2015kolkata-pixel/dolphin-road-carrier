@@ -260,6 +260,7 @@ interface BackupSettingsModuleProps {
   isInstallable?: boolean;
   isInstalled?: boolean;
   onTriggerInstall?: () => Promise<void> | void;
+  onOpenAutoVoucher?: () => void;
   onShowConfirm: (opts: {
     title: string;
     description: string;
@@ -311,6 +312,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   isInstallable = false,
   isInstalled = false,
   onTriggerInstall,
+  onOpenAutoVoucher,
   onShowConfirm,
 }) => {
   const stampInputRef = useRef<HTMLInputElement | null>(null);
@@ -4163,6 +4165,16 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       <Wrench className="w-3.5 h-3.5 text-amber-300" />
                       {repairingLegacy ? 'Indexing & Repairing...' : 'Housekeeping: Index Data Files'}
                     </button>
+                    {onOpenAutoVoucher && (
+                      <button
+                        type="button"
+                        onClick={onOpenAutoVoucher}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                        Auto Voucher &amp; Bank Reconciler
+                      </button>
+                    )}
                   </div>
                 </div>
 
