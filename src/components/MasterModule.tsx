@@ -2981,7 +2981,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 drc-sheet-master rounded-xl p-2 sm:p-3">
       <input
         ref={kycFileInputRef}
         type="file"
@@ -4063,8 +4063,6 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             </fieldset>
           </form>
 
-          {renderActiveRoleTallyLedgerPanel('Lorry Owner')}
-
           <div ref={savedListRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <PaginatedDataTable
               data={filteredOwners}
@@ -4336,8 +4334,6 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             </div>
             </fieldset>
           </form>
-
-          {renderActiveRoleTallyLedgerPanel('Broker')}
 
           <div ref={savedListRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <PaginatedDataTable
@@ -4616,8 +4612,6 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             </fieldset>
           </form>
 
-          {renderActiveRoleTallyLedgerPanel('Vehicle / Truck')}
-
           <div ref={savedListRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <PaginatedDataTable
               data={filteredVehicles}
@@ -4880,8 +4874,6 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             </div>
             </fieldset>
           </form>
-
-          {renderActiveRoleTallyLedgerPanel('Driver')}
 
           <div ref={savedListRef} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <PaginatedDataTable

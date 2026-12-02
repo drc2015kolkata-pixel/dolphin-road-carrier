@@ -1571,7 +1571,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-slate-900 font-extrabold transition-colors cursor-pointer"
               >
                 <ClipboardList className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>A. Bilty &amp; Lorry Master Sheet</span>
+                <span>Bilty</span>
               </button>
               <button
                 type="button"

@@ -63,15 +63,56 @@
   margin-top: auto;
 }
 
+/* Soft pleasant screen tints for working sheets (strictly white in print/PDF) */
+.drc-sheet-bilty {
+  background: linear-gradient(180deg, #eff6ff 0%, #f8fafc 100%);
+}
+
+.drc-sheet-invoice {
+  background: linear-gradient(180deg, #ecfdf5 0%, #f8fafc 100%);
+}
+
+.drc-sheet-cndn {
+  background: linear-gradient(180deg, #fffbeb 0%, #fff7ed 100%);
+}
+
+.drc-sheet-ledger {
+  background: linear-gradient(180deg, #eef2ff 0%, #f8fafc 100%);
+}
+
+.drc-sheet-master {
+  background: linear-gradient(180deg, #fafaf5 0%, #f8fafc 100%);
+}
+
+.drc-nav-scroll {
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.drc-nav-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 @media print {
-  body {
+  html,
+  body,
+  #root,
+  main,
+  .drc-sheet-bilty,
+  .drc-sheet-invoice,
+  .drc-sheet-cndn,
+  .drc-sheet-ledger,
+  .drc-sheet-master {
     background: #ffffff !important;
+    background-color: #ffffff !important;
+    background-image: none !important;
     color: #000000 !important;
   }
   .no-print {
     display: none !important;
   }
   .drc-a4-sheet {
+    background: #ffffff !important;
     min-height: 277mm !important;
     display: flex !important;
     flex-direction: column !important;

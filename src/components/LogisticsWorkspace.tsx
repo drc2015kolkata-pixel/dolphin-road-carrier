@@ -293,7 +293,7 @@ export const LogisticsWorkspace: React.FC<LogisticsWorkspaceProps> = ({
               >
                 <ClipboardList className="w-6 h-6 text-amber-600 mb-2" />
                 <div className="text-sm font-extrabold text-slate-900">
-                  A. Bilty &amp; Lorry Master Sheet
+                  Bilty
                 </div>
                 <div className="text-xs text-slate-700 mt-0.5">
                   Unified Docket/LR + Lorry Hire + Broker + Staff Chart + Pay 1–12 Tracker

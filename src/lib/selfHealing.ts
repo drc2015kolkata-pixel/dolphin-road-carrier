@@ -9,6 +9,7 @@ import {
   repairAndInspectAppsScriptQueue,
 } from './indestructibleStorage';
 import { dedupeIndexedDbRecordsSafely } from './dedupeAndSort';
+import { getDynamicFinancialYear } from './formatters';
 
 const LAST_90DAY_MAINT_KEY = 'drc_erp_last_90day_autofix_v1';
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;

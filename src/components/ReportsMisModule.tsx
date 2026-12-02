@@ -519,8 +519,8 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     parties.forEach((p) => {
       if (
         p.partyType === 'Broker' ||
-        p.partyType === 'Truck Owner' ||
-        p.partyType === 'Driver'
+        p.partyType === 'TruckOwner' ||
+        p.partyType === 'Vendor'
       ) {
         return;
       }

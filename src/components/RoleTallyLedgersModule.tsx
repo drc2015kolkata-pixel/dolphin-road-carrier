@@ -620,7 +620,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
           id: txId,
           txCode,
           txDate: todayISO(),
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, todayISO()),
           txType: isDrClosing ? 'Income' : 'Expense',
           ledgerAccount: 'Rebate / Round-off / Write-Off',
           partyName: statement.accountName,
@@ -864,7 +864,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 drc-sheet-ledger rounded-xl p-2 sm:p-3">
       {/* 6-Role Tally Tabs */}
       <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -895,7 +895,7 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap drc-nav-scroll pb-0.5">
           {ROLE_TABS.map((rt) => (
             <button
               key={rt.id}
@@ -1069,8 +1069,11 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div className="bg-gradient-to-r from-[#0D47A1] to-[#1565C0] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="text-xs font-semibold text-blue-100 uppercase tracking-wider">
-                  {currentRoleDef.label} · Statement of Account
+                <div className="text-xs font-semibold text-blue-100 uppercase tracking-wider flex items-center gap-2">
+                  <span>{currentRoleDef.label} · Statement of Account</span>
+                  <span className="px-1.5 py-0.5 rounded bg-white/15 text-[10px] font-bold text-amber-200">
+                    {activeRole === 'party' ? 'View / Print / Direct Entry' : 'View / Print Ledger'}
+                  </span>
                 </div>
                 <h3 className="text-base font-extrabold">
                   {selectedName || 'Select an Account'}

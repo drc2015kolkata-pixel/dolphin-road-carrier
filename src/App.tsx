@@ -318,7 +318,7 @@ interface SheetTabDef {
 
 const TAB_LABELS: Record<SheetTabId, string> = {
   dashboard: 'Dashboard',
-  allInOne: 'BILTY & LORRY MASTER SHEET',
+  allInOne: 'Bilty',
   master: 'MASTERS & LEDGERS',
   partyDirectory: '1,000-Party Master Directory',
   lr: 'Consignment / LR',
@@ -2983,7 +2983,7 @@ export default function App() {
   }> = [
     // 1. Operations & Entries (Single Unified Dashboard + Bilty + Lorry Hire + POD Scanner)
     { id: 'dashboard', label: 'Dashboard (Clean Home)', group: '1. Operations & Entries', icon: LayoutDashboard, perm: 'dashboard' },
-    { id: 'allInOne', label: 'A. Bilty & Lorry Master Sheet', group: '1. Operations & Entries', icon: ClipboardList, perm: 'allInOne' },
+    { id: 'allInOne', label: 'Bilty', group: '1. Operations & Entries', icon: ClipboardList, perm: 'allInOne' },
     { id: 'lr', label: 'Consignment Note (LR/CN)', group: '1. Operations & Entries', icon: ScanLine, perm: 'lr' },
     { id: 'lorryHire', label: 'Lorry Hire & POD Statement', group: '1. Operations & Entries', icon: Truck, perm: 'lorryHire' },
     { id: 'podScanner', label: 'POD & Low-KB Scanner', group: '1. Operations & Entries', icon: PackageCheck, perm: 'lorryHire' },
@@ -3161,15 +3161,15 @@ export default function App() {
           </button>
         </div>
       )}
-      {/* Slim 36px 1-Line Sticky Bar when ANY Form is Open | Full Compact 2-Row Header on Dashboard */}
+      {/* Clean 1-Line Sticky Bar when Form Focused | Compact 2-Line Header on Dashboard */}
       {isFormFocused && !bannerExpanded ? (
-        <header className="sticky top-0 z-30 w-full min-h-[36px] bg-[#0B3B8C] text-white border-b border-blue-900 px-2 sm:px-3 py-0.5 flex flex-wrap items-center justify-between gap-1.5 shadow-sm no-print">
-          <div className="flex items-center gap-1.5 min-w-0">
+        <header className="sticky top-0 z-30 w-full min-h-[38px] bg-[#0B3B8C] text-white border-b border-blue-900 px-2 sm:px-3 py-1 flex items-center justify-between gap-1.5 shadow-sm no-print touch-manipulation">
+          <div className="flex items-center gap-1.5 min-w-0 shrink-0">
             {businessMode === 'FTL' && (
               <button
                 type="button"
                 onClick={() => setSidebarOpen((v) => !v)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
                 aria-expanded={sidebarOpen}
                 aria-label="Toggle Menu Sidebar"
                 title={sidebarOpen ? 'Hide DRC Menu' : 'Open DRC Menu'}
@@ -3181,20 +3181,20 @@ export default function App() {
             <button
               type="button"
               onClick={handleReturnToCurrentBusinessDashboard}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-              title={`← Back strictly to ${activeBusinessMeta.shortLabel} Dashboard`}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
+              title={`Back strictly to ${activeBusinessMeta.shortLabel} Dashboard`}
             >
               <ArrowLeft className="w-3.5 h-3.5 text-slate-950 shrink-0" />
-              <span>← Back</span>
+              <span>Back</span>
             </button>
             <button
               type="button"
               onClick={() => setBannerExpanded(true)}
-              className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold text-blue-100 cursor-pointer shrink-0"
-              title="Expand Dashboard Header"
+              className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-1 rounded bg-white/15 hover:bg-white/25 text-[10px] font-bold text-blue-100 cursor-pointer"
+              title="Expand Top Navigation Bar"
             >
               <ChevronDown className="w-3 h-3" />
-              <span>Header</span>
+              <span>Nav</span>
             </button>
           </div>
 
@@ -3207,75 +3207,23 @@ export default function App() {
             </h1>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0 flex-wrap">
-            <button
-              type="button"
-              onClick={() => isEffectiveMasterAdmin && requestProtectedTab('backup')}
-              className={`hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold whitespace-nowrap cursor-pointer ${
-                autoBackupInfo.status === 'error'
-                  ? 'bg-red-500 text-white'
-                  : autoBackupInfo.status === 'syncing'
-                  ? 'bg-amber-400 text-slate-950'
-                  : 'bg-emerald-500/25 border border-emerald-300/60 text-emerald-100'
-              }`}
-              title={
-                autoBackupInfo.message ||
-                `Live 3s Auto-Backup Active (${BACKUP_ISOLATED_DRIVE_EMAIL})`
-              }
-            >
-              <ShieldCheck className="w-3 h-3 shrink-0" />
-              <span>
-                {autoBackupInfo.status === 'syncing'
-                  ? 'Syncing Backup...'
-                  : 'Live Auto-Backup Active'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={handleVoiceSpeakClick}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
-                voiceListening
-                  ? 'bg-rose-500 text-white animate-pulse'
-                  : isEffectiveMasterAdmin && voicePinUnlocked
-                  ? 'bg-emerald-400 text-slate-950'
-                  : 'bg-white/20 hover:bg-white/30 text-white'
-              }`}
-              title={
-                isEffectiveMasterAdmin
-                  ? 'Admin DOLPHIN AI (Draft Fill & Navigation only)'
-                  : 'Read-only Staff DOLPHIN AI Hints'
-              }
-            >
-              {voiceListening ? <Mic className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
-              <span>🎙️ বলুন / Speak</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleCycleVoiceLang}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
-              title="Toggle DOLPHIN AI Language: বাংলা | English | OFF"
-            >
-              <span>
-                🎙️ DOLPHIN AI:{' '}
-                {voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'}
-              </span>
-            </button>
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => void handleToggleRotateScreen()}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-extrabold cursor-pointer whitespace-nowrap ${
                 rotateMode === 'landscape'
                   ? 'bg-amber-300 text-slate-950'
                   : 'bg-white/15 hover:bg-white/25 text-white'
               }`}
-              title="Rotate Landscape / Portrait View (with 90-deg fallback)"
+              title="Rotate Landscape / Portrait View"
             >
-              <span>🔄 ঘোরান / Rotate</span>
+              <span>Rotate</span>
             </button>
             <button
               type="button"
               onClick={() => void handleToggleFullscreen()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
               title="Toggle Fullscreen Mode"
             >
               {isFullscreen ? (
@@ -3283,12 +3231,11 @@ export default function App() {
               ) : (
                 <Maximize2 className="w-3 h-3 text-amber-200" />
               )}
-              <span>⛶ বড় স্ক্রিন / Fullscreen</span>
             </button>
             <button
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent('drc:form-save'))}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
               title="Save active form entry"
             >
               <CheckCircle2 className="w-3.5 h-3.5 text-slate-950 shrink-0" />
@@ -3297,10 +3244,9 @@ export default function App() {
           </div>
         </header>
       ) : (
-      <header className="sticky top-0 z-30 w-full max-w-full bg-white border-b border-slate-300 px-2 sm:px-3 md:px-4 py-1.5 shadow-sm no-print space-y-1.5">
-        {/* Row 1: Left Controls & Brand | Switchers, Health, FY, Rotate, Lock, Switch Off | Top-Right Sacred Frames (Windows & Android) */}
+      <header className="sticky top-0 z-30 w-full max-w-full bg-white border-b border-slate-300 px-2 sm:px-3 md:px-4 py-1.5 shadow-sm no-print space-y-1.5 touch-manipulation">
+        {/* Line 1: DRC Menu, Brand, Quick Mode Switchers, FY, Branch, Alerts, Sync, Lock & Sacred Frames */}
         <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
-          {/* Left: Sidebar Toggle, Back Button, & DRC Brand */}
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             {businessMode === 'FTL' && (
               <button
@@ -3309,7 +3255,7 @@ export default function App() {
                 className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#0D47A1] hover:bg-[#0A3882] text-white text-xs font-extrabold shadow-sm cursor-pointer shrink-0"
                 aria-expanded={sidebarOpen}
                 aria-label="Toggle Menu Sidebar"
-                title={sidebarOpen ? 'Hide Navigation Sidebar' : 'Open Navigation Sidebar'}
+                title={sidebarOpen ? 'Hide DRC Menu' : 'Open DRC Menu'}
               >
                 {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
                 <span className="hidden sm:inline whitespace-nowrap">Menu</span>
@@ -3319,19 +3265,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleReturnToCurrentBusinessDashboard}
-                className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border-2 border-amber-400 bg-amber-300 hover:bg-amber-200 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-                title={`Return strictly to ${activeBusinessMeta.shortLabel} Dashboard`}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-amber-400 bg-amber-300 hover:bg-amber-200 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                title={`Back to ${activeBusinessMeta.shortLabel} Dashboard`}
               >
                 <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>← Back</span>
+                <span>Back</span>
               </button>
             )}
-            <DrcTriangleLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 transition-all" />
+            <DrcTriangleLogo className="w-8 h-8 shrink-0" />
             <div className="min-w-0">
-              <h1 className="text-xs sm:text-base font-extrabold tracking-tight text-[#0B3B8C] leading-none truncate">
+              <h1 className="text-xs sm:text-sm md:text-base font-extrabold tracking-tight text-[#0B3B8C] leading-none truncate">
                 DOLPHIN ROAD CARRIERS
               </h1>
-              <p className="text-[10px] font-bold italic text-[#1565C0] mt-0.5 truncate max-w-[180px] sm:max-w-xs">
+              <p className="text-[10px] font-semibold italic text-[#1565C0] mt-0.5 truncate max-w-[150px] sm:max-w-xs">
                 {businessMode === 'FTL'
                   ? companySettings.tagline || 'Fast · Safe · Reliable'
                   : activeBusinessMeta.subtitle}
@@ -3342,19 +3288,18 @@ export default function App() {
                 type="button"
                 onClick={() => setBannerExpanded(false)}
                 className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-300 bg-slate-100 hover:bg-slate-200 text-[10px] font-bold text-slate-700 cursor-pointer shrink-0"
-                title="Collapse back to 36px Slim Form Bar"
+                title="Collapse back to compact bar"
               >
                 <ChevronUp className="w-3 h-3" />
-                <span>Slim Bar</span>
+                <span>Slim</span>
               </button>
             )}
           </div>
 
-          {/* Right Utility Strip + Dual Top-Right Sacred Deities Photos (Always Visible on Windows AND Android) */}
-          <div className="flex flex-wrap items-center justify-end gap-1 sm:gap-1.5 min-w-0 max-w-full">
-            {/* 4 Single-Click Business Switchers with Active Checkmarks */}
+          <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 max-w-full overflow-x-auto flex-nowrap sm:flex-wrap drc-nav-scroll py-0.5">
+            {/* Quick Division Mode Switches */}
             <div
-              className="inline-flex flex-wrap items-center rounded-lg bg-slate-900 border-2 border-[#0D47A1] p-0.5 shadow-sm gap-0.5 max-w-full"
+              className="inline-flex items-center rounded-lg bg-slate-900 border border-[#0D47A1] p-0.5 shadow-sm gap-0.5 shrink-0"
               role="group"
               aria-label="Business Division Switcher"
             >
@@ -3388,75 +3333,28 @@ export default function App() {
                     }}
                     aria-pressed={isSelected}
                     title={modeMeta.fullName}
-                    className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-[11px] font-extrabold tracking-wide transition-all cursor-pointer whitespace-nowrap ${
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] sm:text-[11px] font-extrabold tracking-wide transition-all cursor-pointer whitespace-nowrap ${
                       isSelected
                         ? mode === 'FTL'
                           ? 'bg-[#1565C0] text-white shadow-sm ring-1 ring-amber-300'
                           : mode === 'LOGISTICS'
-                          ? 'bg-gradient-to-r from-[#0F766E] to-[#0D9488] text-amber-100 shadow-sm ring-1 ring-amber-300'
+                          ? 'bg-teal-600 text-amber-100 shadow-sm ring-1 ring-amber-300'
                           : mode === 'PTL'
-                          ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-amber-300'
-                          : 'bg-gradient-to-r from-amber-600 to-orange-600 text-white shadow-sm ring-1 ring-white'
+                          ? 'bg-indigo-600 text-white shadow-sm ring-1 ring-amber-300'
+                          : 'bg-orange-600 text-white shadow-sm ring-1 ring-white'
                         : 'text-slate-300 hover:text-white hover:bg-slate-800'
                     }`}
                   >
                     <IconComp className="w-3 h-3 shrink-0" />
-                    <span>{isSelected ? `✓ ${modeMeta.shortLabel}` : modeMeta.shortLabel}</span>
+                    <span>{modeMeta.shortLabel}</span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Startup & Monthly Auto-Formula Health Guard + Anti-Tamper Badge */}
-            <button
-              type="button"
-              onClick={() => setFormulaHealthModalOpen(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-emerald-900 text-[10px] sm:text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
-              title="Click to inspect Startup & Monthly Formula Health Guard + Anti-Tamper Security Shield"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-              <span className="hidden xl:inline">
-                {formulaHealthReport?.badgeLabel || 'System Health: 100% Error-Free'}
-              </span>
-              <span className="xl:hidden">100% Health</span>
-            </button>
-
-            {/* Silent 3-Second SHA-256 Google Drive Live Auto-Backup Active Badge */}
-            <button
-              type="button"
-              onClick={() => isEffectiveMasterAdmin && requestProtectedTab('backup')}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[10px] sm:text-[11px] font-extrabold whitespace-nowrap shrink-0 cursor-pointer ${
-                autoBackupInfo.status === 'error'
-                  ? 'bg-red-50 border-red-300 text-red-900'
-                  : autoBackupInfo.status === 'syncing'
-                  ? 'bg-amber-50 border-amber-300 text-amber-900'
-                  : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-900'
-              }`}
-              title={`${
-                autoBackupInfo.message ||
-                `Silent 3-second SHA-256 Auto-Backup Active (${BACKUP_ISOLATED_DRIVE_EMAIL})`
-              }${autoBackupInfo.sha256 ? ` · SHA-256: ${autoBackupInfo.sha256.slice(0, 14)}...` : ''}`}
-            >
-              <CheckCircle2
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  autoBackupInfo.status === 'error'
-                    ? 'text-red-700'
-                    : autoBackupInfo.status === 'syncing'
-                    ? 'text-amber-700 animate-spin'
-                    : 'text-emerald-700'
-                }`}
-              />
-              <span className="hidden xl:inline">
-                {autoBackupInfo.status === 'syncing'
-                  ? 'Auto-Backup Syncing...'
-                  : 'Live Auto-Backup Active'}
-              </span>
-              <span className="xl:hidden">Live Auto-Backup Active</span>
-            </button>
-
-            {/* High-Contrast Active Financial Year Badge */}
+            {/* Active Financial Year Selector */}
             <div
-              className="inline-flex items-center gap-1 rounded-lg bg-[#0B3B8C] border-2 border-amber-400 px-2 py-0.5 text-white shadow-sm shrink-0"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0B3B8C] border border-amber-400 px-2 py-0.5 text-white shadow-sm shrink-0"
               role="group"
               aria-label="Active Financial Year Control"
             >
@@ -3475,10 +3373,7 @@ export default function App() {
                       setFyLocked(true);
                     }}
                     options={[
-                      {
-                        value: ALL_FY_VALUE,
-                        label: 'ALL FYs (Combined)',
-                      },
+                      { value: ALL_FY_VALUE, label: 'ALL FYs (Combined)' },
                       ...fyChoices.map((fy) => ({
                         value: fy,
                         label: fy.replace(/^FY\s+/i, ''),
@@ -3493,7 +3388,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setFyLocked((prev) => !prev)}
-                className={`inline-flex items-center gap-1 px-1 py-0.5 rounded text-[10px] font-extrabold transition-colors cursor-pointer shrink-0 ${
+                className={`inline-flex items-center px-1 py-0.5 rounded text-[10px] font-extrabold cursor-pointer shrink-0 ${
                   fyLocked
                     ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
                     : 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
@@ -3510,7 +3405,7 @@ export default function App() {
               {isBranchLocked ? (
                 <span className="whitespace-nowrap px-1">{effectiveBranchFilter}</span>
               ) : (
-                <div className="w-28 sm:w-32">
+                <div className="w-24 sm:w-28">
                   <SearchableSelect
                     ariaLabel="Filter Branch View"
                     value={branchFilter}
@@ -3527,23 +3422,34 @@ export default function App() {
               )}
             </div>
 
-            {/* Background Phone Alarm Toggle + Notification Bell (Includes GST 7/8/15th + KYC 10/5/2d + E-Way 8h Alerts) */}
-            <button
-              type="button"
-              onClick={() => void handleTogglePhoneAlarm()}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-bold cursor-pointer shrink-0 ${
-                phoneAlarmPermission === 'granted'
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-              }`}
-              title="Enable Android/Desktop background phone alarm notifications for GST, KYC & 8h E-Way Bill countdown"
-            >
-              <Bell className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden lg:inline">
-                {phoneAlarmPermission === 'granted' ? '🔔 Alarm ON' : '🔔 Phone Alarm'}
+            {/* Sync / Connection Pill */}
+            {!isOnline ? (
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-600 text-white text-[11px] font-bold whitespace-nowrap shrink-0">
+                <WifiOff className="w-3 h-3" />
+                <span>Offline ({offlineSyncStatus.pendingCount})</span>
               </span>
-            </button>
+            ) : offlineSyncStatus.pendingCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => void flushOfflineSyncQueue()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>Sync ({offlineSyncStatus.pendingCount})</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => isEffectiveMasterAdmin && requestProtectedTab('backup')}
+                className="hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold whitespace-nowrap cursor-pointer shrink-0"
+                title={autoBackupInfo.message || 'Cloud Synced & Auto-Backup Active'}
+              >
+                <Cloud className="w-3 h-3 text-emerald-700" />
+                <span>Synced</span>
+              </button>
+            )}
 
+            {/* Alert Bell (Houses EWB 8h, GST/KYC Alarms, Vehicle/DL/Overdue, Device Alert & Phone Alarm) */}
             <div className="relative shrink-0">
               <button
                 type="button"
@@ -3560,19 +3466,81 @@ export default function App() {
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-slate-200 shadow-xl z-40 overflow-hidden text-xs">
-                  <div className="bg-[#0D47A1] text-white px-3.5 py-2.5 flex items-center justify-between font-bold">
-                    <span>Alert Center ({alerts.totalCount})</span>
-                    <button
-                      type="button"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-blue-100 hover:text-white cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                <div className="absolute right-0 mt-2 w-80 bg-white rounded-xl border border-slate-200 shadow-2xl z-50 overflow-hidden text-xs">
+                  <div className="bg-[#0D47A1] text-white px-3.5 py-2 flex items-center justify-between gap-2 font-bold">
+                    <span>Alert Center ({alerts.totalCount + eway8hAlarms.length})</span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleTogglePhoneAlarm()}
+                        className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                          phoneAlarmPermission === 'granted'
+                            ? 'bg-emerald-400 text-slate-950'
+                            : 'bg-amber-300 text-slate-950'
+                        }`}
+                      >
+                        {phoneAlarmPermission === 'granted' ? 'Alarm ON' : 'Enable Alarm'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        className="text-blue-100 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
-                    {alerts.totalCount === 0 ? (
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                    {deviceTrust?.isNewDevice && !newDeviceBannerDismissed && (
+                      <div className="px-3.5 py-2.5 bg-amber-50 flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-slate-900">
+                            New Device: {deviceTrust.deviceLabel}
+                          </p>
+                          <p className="text-[11px] text-amber-900">
+                            Verify authorized access for {activeOperatorLabel}.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAcknowledgeNewDevice}
+                          className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                        >
+                          Trust
+                        </button>
+                      </div>
+                    )}
+                    {legacyRepairBanner && (
+                      <div className="px-3.5 py-2 bg-emerald-50 text-emerald-900 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold">{legacyRepairBanner}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLegacyRepairBanner(null)}
+                          className="text-emerald-700 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    {eway8hAlarms.map((ea, idx) => (
+                      <button
+                        key={`eway8h-${ea.cnId}-${idx}`}
+                        type="button"
+                        onClick={() => {
+                          setNotifOpen(false);
+                          setEway8hBannerDismissed(true);
+                          openOrSwitchTab('allInOne');
+                        }}
+                        className="w-full text-left px-3.5 py-2.5 hover:bg-red-50 flex items-start gap-2 cursor-pointer"
+                      >
+                        <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-bold text-red-900">{ea.title}</p>
+                          <p className="text-[11px] text-red-700">{ea.message}</p>
+                        </div>
+                      </button>
+                    ))}
+                    {alerts.totalCount === 0 && eway8hAlarms.length === 0 ? (
                       <p className="p-4 text-center text-slate-500">
                         All vehicle papers, driver licenses, GST dates &amp; KYC docs are up to date.
                       </p>
@@ -3584,6 +3552,7 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setNotifOpen(false);
+                              setAlarmPopupDismissed(true);
                               setReportInitialTab('gstFilingHub');
                               setReportFocusNonce((n) => n + 1);
                               openOrSwitchTab('reports');
@@ -3603,6 +3572,7 @@ export default function App() {
                             type="button"
                             onClick={() => {
                               setNotifOpen(false);
+                              setAlarmPopupDismissed(true);
                               setReportInitialTab('gstFilingHub');
                               setReportFocusNonce((n) => n + 1);
                               openOrSwitchTab('reports');
@@ -3726,67 +3696,23 @@ export default function App() {
               )}
             </div>
 
-            {/* Admin PIN-Locked DOLPHIN AI: Speak + Language Toggle */}
+            {/* Voice Speak (Compact Icon), Lock & Install */}
             <button
               type="button"
               onClick={handleVoiceSpeakClick}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer shrink-0 ${
+              className={`p-1.5 rounded-lg border text-xs font-bold cursor-pointer shrink-0 ${
                 voiceListening
                   ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
                   : isEffectiveMasterAdmin && voicePinUnlocked
                   ? 'border-emerald-400 bg-emerald-50 text-emerald-900'
-                  : 'border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900'
+                  : 'border-slate-200 bg-white hover:bg-slate-100 text-indigo-800'
               }`}
-              title={
-                isEffectiveMasterAdmin
-                  ? 'Admin DOLPHIN AI (Speak to open screen & fill draft fields)'
-                  : 'Staff Read-Only DOLPHIN AI Hints'
-              }
+              title={`Voice Command (${voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'})`}
+              aria-label="Voice Command"
             >
-              {voiceListening ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
-              <span>🎙️ বলুন / Speak</span>
+              {voiceListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
             </button>
 
-            <button
-              type="button"
-              onClick={handleCycleVoiceLang}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-[11px] font-extrabold cursor-pointer shrink-0"
-              title="Toggle DOLPHIN AI Language: বাংলা | English | OFF"
-            >
-              <span>
-                🎙️ DOLPHIN AI:{' '}
-                {voiceLang === 'bn' ? 'বাংলা' : voiceLang === 'en' ? 'English' : 'OFF'}
-              </span>
-            </button>
-
-            {/* Labeled Rotate Screen & Fullscreen Pills (Android/Tablet/Desktop) */}
-            <button
-              type="button"
-              onClick={() => void handleToggleRotateScreen()}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer shrink-0 ${
-                rotateMode === 'landscape'
-                  ? 'border-indigo-500 bg-indigo-100 text-indigo-950'
-                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-800'
-              }`}
-              title="Rotate Landscape / Portrait View (with 90-deg fallback)"
-            >
-              <span>🔄 ঘোরান / Rotate</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleToggleFullscreen()}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-extrabold cursor-pointer shrink-0 ${
-                isFullscreen
-                  ? 'border-blue-500 bg-blue-50 text-blue-900'
-                  : 'border-slate-300 bg-white hover:bg-slate-100 text-slate-800'
-              }`}
-              title="Toggle Fullscreen Display"
-            >
-              <span>⛶ বড় স্ক্রিন / Fullscreen</span>
-            </button>
-
-            {/* Manual Screen Lock */}
             <button
               type="button"
               onClick={() => {
@@ -3794,24 +3720,13 @@ export default function App() {
                 setUnlockError(null);
                 setIsScreenLocked(true);
               }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer shrink-0"
-              title="Lock Session Screen Immediately"
+              className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+              title="Lock Screen Immediately"
+              aria-label="Lock Screen"
             >
-              <Lock className="w-3.5 h-3.5 text-amber-700" />
-              <span className="hidden xl:inline">Lock</span>
+              <Lock className="w-4 h-4 text-amber-700" />
             </button>
 
-            {/* Refresh App Button */}
-            <button
-              type="button"
-              onClick={handleRefreshApp}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer shrink-0"
-              title="Refresh App & Sync Latest PWA Build"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-blue-700" />
-            </button>
-
-            {/* Install App PWA Button */}
             {!isInstalled && (
               <button
                 type="button"
@@ -3824,14 +3739,14 @@ export default function App() {
                   }
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                title="Install Dolphin Road Carriers ERP on Android or Windows PC"
+                title="Install DRC ERP App"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Install</span>
+                <span className="hidden lg:inline">Install</span>
               </button>
             )}
 
-            {/* Top-Right Sacred Frames: Bhole Baba & Khatu Shyam Ji (Visible on BOTH Windows AND Android) */}
+            {/* Sacred Frames: Bhole Baba & Khatu Shyam Ji */}
             <div
               className="flex items-center gap-1.5 pl-1 border-l border-slate-200 shrink-0"
               aria-label="Sacred Blessing Frames"
@@ -3839,7 +3754,7 @@ export default function App() {
               <div className="flex flex-col items-center">
                 <div className="p-0.5 rounded-md bg-gradient-to-b from-amber-300 via-yellow-500 to-amber-700 shadow-sm">
                   {bholeImgFailed ? (
-                    <div className="w-7 h-7 sm:w-9 sm:h-9 rounded bg-amber-50 flex items-center justify-center text-amber-800 font-extrabold text-[8px]">
+                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded bg-amber-50 flex items-center justify-center text-amber-800 font-extrabold text-[8px]">
                       ॐ शिव
                     </div>
                   ) : (
@@ -3848,7 +3763,7 @@ export default function App() {
                       alt="Bhole Baba"
                       referrerPolicy="no-referrer"
                       onError={() => setBholeImgFailed(true)}
-                      className="w-7 h-7 sm:w-9 sm:h-9 rounded object-cover bg-amber-50 block"
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded object-cover bg-amber-50 block"
                     />
                   )}
                 </div>
@@ -3860,7 +3775,7 @@ export default function App() {
               <div className="flex flex-col items-center">
                 <div className="p-0.5 rounded-md bg-gradient-to-b from-amber-300 via-yellow-500 to-amber-700 shadow-sm">
                   {shyamImgFailed ? (
-                    <div className="w-7 h-7 sm:w-9 sm:h-9 rounded bg-amber-50 flex items-center justify-center text-amber-800 font-extrabold text-[8px]">
+                    <div className="w-7 h-7 sm:w-8 sm:h-8 rounded bg-amber-50 flex items-center justify-center text-amber-800 font-extrabold text-[8px]">
                       श्याम
                     </div>
                   ) : (
@@ -3869,7 +3784,7 @@ export default function App() {
                       alt="Khatu Shyam Ji"
                       referrerPolicy="no-referrer"
                       onError={() => setShyamImgFailed(true)}
-                      className="w-7 h-7 sm:w-9 sm:h-9 rounded object-cover bg-amber-50 block"
+                      className="w-7 h-7 sm:w-8 sm:h-8 rounded object-cover bg-amber-50 block"
                     />
                   )}
                 </div>
@@ -3881,395 +3796,191 @@ export default function App() {
           </div>
         </div>
 
-        {/* Row 2: FTL Universal Search + 4 Unified Pillar Buttons + Live Alerts (No Staff Access button here — moved to Sidebar bottom above About) */}
+        {/* Line 2: Clean Touch-Scrollable Quick Navigation Strip (FTL) */}
         {businessMode === 'FTL' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] font-bold">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {/* Compact Universal Search (Ctrl+K) */}
-            <div className="relative w-48 sm:w-64">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
-                <input
-                  ref={globalSearchInputRef}
-                  type="text"
-                  value={globalSearch}
-                  onFocus={() => setSearchDropdownOpen(true)}
-                  onBlur={() => setTimeout(() => setSearchDropdownOpen(false), 180)}
-                  onChange={(e) => {
-                    setGlobalSearch(e.target.value);
-                    setSearchDropdownOpen(true);
-                  }}
-                  placeholder="Find CN, Bill, Party (Ctrl+K)..."
-                  className="w-full pl-8 pr-10 py-1 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                />
-                {globalSearch && (
-                  <button
-                    type="button"
-                    onClick={() => setGlobalSearch('')}
-                    className="absolute right-2 top-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
-                    aria-label="Clear search"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100 text-[11px] font-bold">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto flex-nowrap drc-nav-scroll py-0.5">
+              {/* Compact Universal Search (Ctrl+K) */}
+              <div className="relative w-44 sm:w-60 shrink-0">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1.5" />
+                  <input
+                    ref={globalSearchInputRef}
+                    type="text"
+                    value={globalSearch}
+                    onFocus={() => setSearchDropdownOpen(true)}
+                    onBlur={() => setTimeout(() => setSearchDropdownOpen(false), 180)}
+                    onChange={(e) => {
+                      setGlobalSearch(e.target.value);
+                      setSearchDropdownOpen(true);
+                    }}
+                    placeholder="Find CN, Bill, Party (Ctrl+K)..."
+                    className="w-full pl-8 pr-7 py-1 rounded-lg border border-slate-300 bg-slate-50 focus:bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  />
+                  {globalSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setGlobalSearch('')}
+                      className="absolute right-2 top-1.5 text-slate-500 hover:text-slate-800 cursor-pointer"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {searchDropdownOpen && globalSearch.trim().length > 0 && (
+                  <div className="fixed sm:absolute left-2 right-2 sm:left-0 sm:right-auto sm:w-80 mt-1.5 bg-white rounded-xl border border-slate-300 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100">
+                    {universalSearchResults.length === 0 ? (
+                      <p className="p-3.5 text-xs text-slate-500 text-center">
+                        No matching Bills, CNs, Quotations, Vehicles, or Screens for &ldquo;{globalSearch}&rdquo;.
+                      </p>
+                    ) : (
+                      universalSearchResults.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setSearchDropdownOpen(false);
+                            setGlobalSearch('');
+                            void item.onSelect();
+                          }}
+                          className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
+                            <p className="text-[11px] text-slate-600 truncate">{item.subtitle}</p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-[#0D47A1] text-white text-[10px] font-extrabold shrink-0">
+                            {item.badge}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
                 )}
               </div>
 
-              {searchDropdownOpen && globalSearch.trim().length > 0 && (
-                <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl border border-slate-300 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100">
-                  {universalSearchResults.length === 0 ? (
-                    <p className="p-3.5 text-xs text-slate-500 text-center">
-                      No matching Bills, CNs, Quotations, Vehicles, or Screens for &ldquo;{globalSearch}&rdquo;.
-                    </p>
-                  ) : (
-                    universalSearchResults.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setSearchDropdownOpen(false);
-                          setGlobalSearch('');
-                          void item.onSelect();
-                        }}
-                        className="w-full text-left px-3.5 py-2.5 hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
-                      >
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-slate-900 truncate">{item.title}</p>
-                          <p className="text-[11px] text-slate-600 truncate">{item.subtitle}</p>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-[#0D47A1] text-white text-[10px] font-extrabold shrink-0">
-                          {item.badge}
-                        </span>
-                      </button>
-                    ))
-                  )}
-                </div>
+              {hasPermission('accounts') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setF2JumpQuery('');
+                    setF2HighlightIdx(0);
+                    setF2JumpModalOpen(true);
+                    window.setTimeout(() => f2SearchInputRef.current?.focus(), 20);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                  title="Press F2 anywhere to jump to any Party, Owner, Broker, Lorry, Driver or Staff Ledger"
+                >
+                  <Search className="w-3 h-3" />
+                  <span>F2 Ledger</span>
+                </button>
               )}
+
+              {hasPermission('allInOne') && (
+                <button
+                  type="button"
+                  onClick={() => openOrSwitchTab('allInOne')}
+                  className={`inline-flex items-center gap-1 px-3 py-1 rounded cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeTab === 'allInOne'
+                      ? 'bg-[#0D47A1] text-amber-200 ring-1 ring-amber-300'
+                      : 'bg-[#0D47A1] hover:bg-[#0A3882] text-white'
+                  }`}
+                >
+                  <ClipboardList className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Bilty</span>
+                </button>
+              )}
+              {hasPermission('billing') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBillingInitialSubTab('invoice');
+                    setBillingFocusNonce((n) => n + 1);
+                    openOrSwitchTab('billing');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span>Tax Invoice</span>
+                </button>
+              )}
+              {hasPermission('master') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMasterInitialTab('parties');
+                    setMasterDedicatedSheet(false);
+                    setMasterFocusNonce((n) => n + 1);
+                    openOrSwitchTab('master');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#0D47A1] cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Users className="w-3.5 h-3.5 text-blue-700" />
+                  <span>Masters</span>
+                </button>
+              )}
+              {hasPermission('bankImport') && (
+                <button
+                  type="button"
+                  onClick={() => openOrSwitchTab('bankImport')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Landmark className="w-3.5 h-3.5 text-teal-700" />
+                  <span>Bank Reader</span>
+                </button>
+              )}
+              {hasPermission('reports') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReportInitialTab('gstFilingHub');
+                    setReportFocusNonce((n) => n + 1);
+                    openOrSwitchTab('reports');
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileBarChart2 className="w-3.5 h-3.5 text-amber-200" />
+                  <span>Reports &amp; GST</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setF1HelpModalOpen(true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-900 text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                title="Keyboard Shortcuts (F1)"
+              >
+                <span>F1 Keys</span>
+              </button>
             </div>
 
-            {hasPermission('accounts') && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isMasterAdmin && activeStaffSession && (
+                <button
+                  type="button"
+                  onClick={() => setActiveStaffSession(null)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                  title="Restore Admin controls"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  setF2JumpQuery('');
-                  setF2HighlightIdx(0);
-                  setF2JumpModalOpen(true);
-                  window.setTimeout(() => f2SearchInputRef.current?.focus(), 20);
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
-                title="Press F2 anywhere to jump to any Party, Owner, Broker, Lorry, Driver or Staff Ledger"
+                onClick={() => setLiveMonitorOpen((v) => !v)}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                title="Live active branch staff"
               >
-                <Search className="w-3 h-3" />
-                <span>F2 Ledger</span>
+                <Radio className="w-3 h-3 text-emerald-600 animate-pulse" />
+                <span>Online: {Math.max(1, activeOnlineStaff.length)}</span>
               </button>
-            )}
-
-            {hasPermission('allInOne') && (
-              <button
-                type="button"
-                onClick={() => openOrSwitchTab('allInOne')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-[#0A3882] text-amber-200 cursor-pointer whitespace-nowrap"
-              >
-                <ClipboardList className="w-3.5 h-3.5 text-amber-300" />
-                <span>A. BILTY &amp; LORRY MASTER SHEET</span>
-              </button>
-            )}
-            {hasPermission('billing') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setBillingInitialSubTab('invoice');
-                  setBillingFocusNonce((n) => n + 1);
-                  openOrSwitchTab('billing');
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 cursor-pointer whitespace-nowrap"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                <span>B. PARTY TAX INVOICE</span>
-              </button>
-            )}
-            {hasPermission('master') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMasterInitialTab('parties');
-                  setMasterDedicatedSheet(false);
-                  setMasterFocusNonce((n) => n + 1);
-                  openOrSwitchTab('master');
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#0D47A1] cursor-pointer whitespace-nowrap"
-              >
-                <Users className="w-3.5 h-3.5 text-blue-700" />
-                <span>C. MASTERS &amp; LEDGERS</span>
-              </button>
-            )}
-            {hasPermission('bankImport') && (
-              <button
-                type="button"
-                onClick={() => openOrSwitchTab('bankImport')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 cursor-pointer whitespace-nowrap"
-              >
-                <Landmark className="w-3.5 h-3.5 text-teal-700" />
-                <span>Bank Reader</span>
-              </button>
-            )}
-            {hasPermission('reports') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setReportInitialTab('gstFilingHub');
-                  setReportFocusNonce((n) => n + 1);
-                  openOrSwitchTab('reports');
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer whitespace-nowrap"
-              >
-                <FileBarChart2 className="w-3.5 h-3.5 text-amber-200" />
-                <span>D. GST &amp; KYC VAULT</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setF1HelpModalOpen(true)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-900 text-amber-200 cursor-pointer whitespace-nowrap"
-              title="View Classic FoxPro Keyboard Shortcuts (F1)"
-            >
-              <span>F1 Keys</span>
-            </button>
+            </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            {isMasterAdmin && activeStaffSession && (
-              <button
-                type="button"
-                onClick={() => setActiveStaffSession(null)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                title="Exit Staff Preview and restore Master Admin controls"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Restore Admin</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setLiveMonitorOpen((v) => !v)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-              title="View live online branch staff & real-time activity feed"
-            >
-              <Radio className="w-3 h-3 text-emerald-600 animate-pulse" />
-              <span>Online: {Math.max(1, activeOnlineStaff.length)}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMasterInitialTab('vehicles');
-                setMasterFocusNonce((n) => n + 1);
-                openOrSwitchTab('master');
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                alerts.failedVehicles.length > 0
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-              title="Vehicles with expired Fitness, Insurance, Permit or PUC"
-            >
-              <AlertTriangle className="w-3 h-3" />
-              Vehicles: {alerts.failedVehicles.length}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setMasterInitialTab('drivers');
-                setMasterFocusNonce((n) => n + 1);
-                openOrSwitchTab('master');
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                alerts.failedDrivers.length > 0
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-              title="Drivers with expired Driving Licenses"
-            >
-              <UserX className="w-3 h-3" />
-              D/L: {alerts.failedDrivers.length}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setReportInitialTab('aging');
-                setReportFocusNonce((n) => n + 1);
-                openOrSwitchTab('reports');
-              }}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                alerts.overdueInvoices.length > 0
-                  ? 'bg-red-600 text-white hover:bg-red-700'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-              title="Party bills overdue beyond 7 days"
-            >
-              <ShieldAlert className="w-3 h-3" />
-              Overdue: {alerts.overdueInvoices.length}
-            </button>
-
-            {!isOnline ? (
-              <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-600 text-white text-[11px] font-bold whitespace-nowrap">
-                <WifiOff className="w-3 h-3" />
-                Offline ({offlineSyncStatus.pendingCount})
-              </span>
-            ) : offlineSyncStatus.pendingCount > 0 ? (
-              <button
-                type="button"
-                onClick={() => void flushOfflineSyncQueue()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
-              >
-                <RefreshCw className="w-3 h-3 animate-spin" />
-                Syncing ({offlineSyncStatus.pendingCount})
-              </button>
-            ) : (
-              <span className="hidden xl:inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-100 text-emerald-900 text-[11px] font-bold whitespace-nowrap">
-                <Cloud className="w-3 h-3 text-emerald-700" />
-                Synced
-              </span>
-            )}
-
-            <button
-              type="button"
-              disabled={repairingLegacyData}
-              onClick={() => void handleRepairAndSyncLegacyData()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#0D47A1] hover:bg-[#0A3882] text-white text-[11px] font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
-              title="Scan all legacy keys & pending sync queue, re-index FY counters, and recalculate party ledgers"
-            >
-              <Wrench className={`w-3 h-3 text-amber-300 ${repairingLegacyData ? 'animate-spin' : ''}`} />
-              <span>{repairingLegacyData ? 'Repairing...' : 'Repair & Sync Legacy Data Now'}</span>
-            </button>
-          </div>
-        </div>
         )}
       </header>
-      )}
-
-      {legacyRepairBanner && (
-        <div className="bg-gradient-to-r from-emerald-800 to-teal-700 text-white px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold shadow no-print">
-          <div className="flex items-center gap-2 min-w-0">
-            <CheckCircle2 className="w-4 h-4 text-emerald-200 shrink-0" />
-            <span className="truncate">{legacyRepairBanner}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setLegacyRepairBanner(null)}
-            className="p-1 rounded hover:bg-white/15 cursor-pointer"
-            aria-label="Dismiss legacy data repair message"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* E-Way Bill 8h -> 1h Countdown Alarm Banner (Stops automatically when Unloading Date / POD Delivered is saved) */}
-      {!eway8hBannerDismissed && eway8hAlarms.length > 0 && (
-        <div className="bg-gradient-to-r from-red-700 via-orange-600 to-amber-600 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow no-print">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-amber-200 animate-pulse shrink-0" />
-            <span className="truncate">
-              {eway8hAlarms[0].title} ({eway8hAlarms.length} urgent):{' '}
-              <span className="font-normal text-amber-100">
-                {eway8hAlarms[0].message}
-              </span>
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setBusinessMode('FTL');
-                openOrSwitchTab('allInOne');
-                setEway8hBannerDismissed(true);
-              }}
-              className="px-2.5 py-1 rounded bg-white hover:bg-amber-100 text-red-900 font-extrabold cursor-pointer"
-            >
-              Update Unloading / Extend EWB &rarr;
-            </button>
-            <button
-              type="button"
-              onClick={() => setEway8hBannerDismissed(true)}
-              className="p-1 rounded hover:bg-white/15 cursor-pointer"
-              aria-label="Dismiss E-Way 8h countdown banner"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Monthly GST (7/8/15th) & Master KYC (10/5/2-Day) Popup Alarm Banner */}
-      {!alarmPopupDismissed && (alerts.gstAlarms.length > 0 || alerts.kycAlarms.length > 0) && (
-        <div className="bg-gradient-to-r from-amber-600 via-red-600 to-indigo-700 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow no-print">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Bell className="w-4 h-4 text-amber-200 animate-bounce shrink-0" />
-            <span className="truncate">
-              {alerts.gstAlarms[0]?.title || alerts.kycAlarms[0]?.title}:{' '}
-              <span className="font-normal text-amber-100">
-                {alerts.gstAlarms[0]?.message || alerts.kycAlarms[0]?.message}
-              </span>
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setBusinessMode('FTL');
-                setReportInitialTab('gstFilingHub');
-                setReportFocusNonce((n) => n + 1);
-                openOrSwitchTab('reports');
-                setAlarmPopupDismissed(true);
-              }}
-              className="px-2.5 py-1 rounded bg-amber-300 hover:bg-amber-200 text-slate-950 font-extrabold cursor-pointer"
-            >
-              Open GST &amp; KYC Vault &rarr;
-            </button>
-            <button
-              type="button"
-              onClick={() => setAlarmPopupDismissed(true)}
-              className="p-1 rounded hover:bg-white/15 cursor-pointer"
-              aria-label="Dismiss compliance alarm"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* New-Device Login Security Alert Shield */}
-      {deviceTrust?.isNewDevice && !newDeviceBannerDismissed && (
-        <div className="bg-gradient-to-r from-slate-950 via-red-900 to-amber-900 text-white px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow no-print">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <ShieldAlert className="w-4 h-4 text-amber-300 animate-pulse shrink-0" />
-            <span className="truncate">
-              New-Device Security Alert: {deviceTrust.deviceLabel} [{deviceTrust.deviceId}] detected for{' '}
-              {activeOperatorLabel}. Verify authorized access or change Admin PIN immediately.
-            </span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleAcknowledgeNewDevice}
-              className="px-2.5 py-1 rounded bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold cursor-pointer whitespace-nowrap"
-            >
-              Trust This Device
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewDeviceBannerDismissed(true)}
-              className="p-1 rounded hover:bg-white/15 cursor-pointer"
-              aria-label="Dismiss new device alert"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
       )}
 
       {/* Main Body: Isolated Division Workspace (LOGISTICS / PTL / COURIER) OR FTL Sidebar + Multi-Tab Workspace */}
@@ -4426,8 +4137,43 @@ export default function App() {
             })}
           </div>
 
-          {/* Single Red Switch Off Button Fixed at Bottom of Sidebar */}
-          <div className="p-2.5 border-t border-white/15 bg-[#0A347A]">
+          {/* Utility Strip + Single Red Switch Off Button Fixed at Bottom of Sidebar */}
+          <div className="p-2.5 border-t border-white/15 bg-[#0A347A] space-y-2">
+            <div className="grid grid-cols-2 gap-1 text-[10px] font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setFormulaHealthModalOpen(true);
+                }}
+                className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-emerald-200 cursor-pointer truncate"
+                title={formulaHealthReport?.badgeLabel || 'System Health'}
+              >
+                Health Check
+              </button>
+              <button
+                type="button"
+                disabled={repairingLegacyData}
+                onClick={() => void handleRepairAndSyncLegacyData()}
+                className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-amber-200 cursor-pointer truncate disabled:opacity-50"
+              >
+                {repairingLegacyData ? 'Repairing...' : 'Repair Sync'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCycleVoiceLang}
+                className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-blue-100 cursor-pointer truncate"
+              >
+                Voice: {voiceLang === 'bn' ? 'BN' : voiceLang === 'en' ? 'EN' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={handleRefreshApp}
+                className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-blue-100 cursor-pointer truncate"
+              >
+                Refresh App
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => void handleSwitchOffExitApp()}
@@ -4507,8 +4253,8 @@ export default function App() {
             })}
           </div>
 
-          {/* Live Last Saved No Status Badge Strip (Visible at top of every page) */}
-          <div className="bg-white border-b border-slate-200 px-3 py-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-700 no-print">
+          {/* Live Last Saved No Status Badge Strip (Single scrollable row on Mobile, clean strip on Desktop) */}
+          <div className="bg-white border-b border-slate-200 px-3 py-1 flex items-center gap-x-4 flex-nowrap overflow-x-auto whitespace-nowrap drc-nav-scroll text-[11px] text-slate-700 no-print">
             <span>
               <strong className="text-blue-800">Last CN:</strong>{' '}
               <span className="font-mono-num font-bold text-slate-900">{liveLastSavedNos.cnNo}</span> ({liveLastSavedNos.cnParty})

@@ -3744,7 +3744,13 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div
+      className={`space-y-4 rounded-xl p-2 sm:p-3 ${
+        subTab === 'invoice' && (docKind === 'Credit Note' || docKind === 'Debit Note')
+          ? 'drc-sheet-cndn'
+          : 'drc-sheet-invoice'
+      }`}
+    >
       <input
         ref={lrScanRef}
         type="file"

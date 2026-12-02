@@ -2628,7 +2628,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   );
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 drc-sheet-bilty rounded-xl p-2 sm:p-3">
       {/* Hidden File & Rear-Camera Inputs */}
       <input
         ref={cameraInputRef}

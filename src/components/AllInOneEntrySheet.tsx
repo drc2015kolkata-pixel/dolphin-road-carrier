@@ -1932,7 +1932,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             onPreviewPdf(pdf, 'Docket_LR');
           }
           resetFormToBlank();
-          setStatusToast('Bilty & Lorry Master Sheet saved & LR PDF opened.');
+          setStatusToast('Bilty saved & LR PDF opened.');
         } else if (afterAction === 'stay') {
           setStatusToast(`Saved ${docNo.trim()} & linked Lorry Hire / Staff records cleanly.`);
         } else {
@@ -2983,17 +2983,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
   };
 
   return (
-    <div ref={topFormRef} className="space-y-4">
+    <div ref={topFormRef} className="space-y-4 drc-sheet-bilty rounded-xl p-2 sm:p-3">
       {/* TOP MASTER STICKY BAR + FIND CN/LR */}
       <div className="bg-gradient-to-r from-[#0B3B8C] via-[#0D47A1] to-[#1565C0] text-white rounded-xl p-3.5 shadow-md flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5 min-w-0">
           <ClipboardList className="w-6 h-6 text-amber-300 shrink-0" />
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold tracking-tight truncate">
-              A. BILTY &amp; LORRY MASTER SHEET ({divisionMeta.shortLabel} · {activeFy})
+              Bilty ({divisionMeta.shortLabel} · {activeFy})
             </h2>
             <p className="text-[11px] text-blue-100 truncate">
-              FoxPro Bilty Entry + Multi [Y/N] Extensions → Band 1 Lorry Hire/Broker → Band 2 Staff Chart → Band 3 Pay 1–12
+              1. Bilty (CN / LR) → 2. Lorry Hire / Broker → 3. Staff Details → 4. Payment
             </p>
           </div>
         </div>
@@ -3153,7 +3153,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
           <div className="flex items-center gap-2 text-xs font-extrabold tracking-wide">
             <Layers className="w-4 h-4 text-amber-300" />
             <span>
-              CLASSIC FOXPRO — {isFtl ? 'BILTY RECORDS ENTRY (CN / LR)' : `${divisionMeta.shortLabel} DOCKET / LR ENTRY`}
+              1. BILTY — {isFtl ? 'CONSIGNMENT NOTE (CN / LR)' : `${divisionMeta.shortLabel} DOCKET / LR ENTRY`}
               {(editingCnId || editingDocketId) && ' [EDITING]'}
             </span>
             <span className="px-2 py-0.5 rounded bg-white/15 text-[10px] font-mono-num">
@@ -4710,7 +4710,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         <div className="bg-gradient-to-r from-amber-700 to-orange-600 text-white px-4 py-2 rounded-t-xl flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold">
             <Truck className="w-4 h-4 text-amber-200" />
-            <span>BAND 1 — Lorry Hire, Broker, DETN FROM/TO (2-Day Free) &amp; Multi ADV [Y/N]</span>
+            <span>2. LORRY HIRE / BROKER — DETN FROM/TO (2-Day Free) &amp; Multi ADV [Y/N]</span>
           </div>
           <label className="inline-flex items-center gap-1.5 text-xs font-extrabold cursor-pointer">
             <input
@@ -5314,7 +5314,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         <div className="bg-gradient-to-r from-indigo-700 to-blue-700 text-white px-4 py-2 rounded-t-xl flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold">
             <Users className="w-4 h-4 text-amber-300" />
-            <span>BAND 2 — Staff Details, Editable Wheel Rates, Paid Stamp &amp; Live Chart</span>
+            <span>3. STAFF DETAILS — Editable Wheel Rates, Paid Stamp &amp; Live Chart</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -5635,7 +5635,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         <div className="bg-gradient-to-r from-emerald-800 to-teal-700 text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-extrabold">
             <Wallet className="w-4 h-4 text-amber-300" />
-            <span>BAND 3 — Dynamic Payment Installments ({payInstallments.length}), Auto Receipt Vouchers &amp; SAVE [Y/N]</span>
+            <span>4. PAYMENT — Dynamic Installments ({payInstallments.length}), Auto Receipt Vouchers &amp; SAVE [Y/N]</span>
           </div>
           <button
             type="button"
@@ -5795,7 +5795,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
                 className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D47A1] hover:bg-[#0A3882] text-white text-xs font-extrabold shadow-sm cursor-pointer disabled:opacity-50"
               >
                 <CheckCircle2 className="w-4 h-4 text-emerald-300" />
-                <span>Save Bilty &amp; Lorry Sheet</span>
+                <span>Save Bilty</span>
               </button>
             </div>
           </div>
