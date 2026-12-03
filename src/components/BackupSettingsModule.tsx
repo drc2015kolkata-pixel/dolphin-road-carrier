@@ -24,6 +24,7 @@ import {
   Lock,
   MonitorDown,
   Plus,
+  Power,
   RefreshCw,
   RotateCcw,
   Save,
@@ -140,8 +141,10 @@ import {
   restoreErpBackupBundle,
   restoreLogisticsBackupBundle,
   saveSettingsDocument,
+  setMasterSystemEnabled,
   updateMasterAdminCredentials,
   upsertDocument,
+  WIPEABLE_ERP_COLLECTIONS,
 } from '../lib/firestoreStore';
 import { runLegacyDataRepairAndMigration } from '../lib/legacyDataMigration';
 import {
@@ -475,14 +478,19 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const [aiFallbackMsg, setAiFallbackMsg] = useState<string | null>(null);
   const [aiFallbackErr, setAiFallbackErr] = useState<string | null>(null);
 
-  // Phase 1 Clean Slate Reset & Legacy Data Repair State
+  // Phase 1 Clean Slate Reset & Selective Deep Storage Wipe State
   const [repairingLegacy, setRepairingLegacy] = useState(false);
   const [cleanSlatePwd, setCleanSlatePwd] = useState('');
   const [cleanSlateConfirmText, setCleanSlateConfirmText] = useState('');
   const [cleanDriveAlso, setCleanDriveAlso] = useState(true);
+  const [selectiveCols, setSelectiveCols] = useState<string[]>([...WIPEABLE_ERP_COLLECTIONS]);
+  const [wipeIdbRawOpt, setWipeIdbRawOpt] = useState(true);
+  const [wipeLocalCacheOpt, setWipeLocalCacheOpt] = useState(true);
+  const [wipeCacheStorageOpt, setWipeCacheStorageOpt] = useState(true);
   const [cleanSlateBusy, setCleanSlateBusy] = useState(false);
   const [cleanSlateMsg, setCleanSlateMsg] = useState<string | null>(null);
   const [cleanSlateErr, setCleanSlateErr] = useState<string | null>(null);
+  const [masterKillSwitchBusy, setMasterKillSwitchBusy] = useState(false);
   const [exportingAppVault, setExportingAppVault] = useState(false);
 
   const fyChoices = useMemo(() => {
@@ -1187,17 +1195,27 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     }
   };
 
-  const handleExecuteCleanSlateReset = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const executeWipeFlow = async (modeType: 'deep_all' | 'selective') => {
     setCleanSlateErr(null);
     setCleanSlateMsg(null);
     if (!isMasterAdmin || activeStaffSession) {
-      setCleanSlateErr('Only Master Admin can perform Clean Old & Junk Data reset.');
+      setCleanSlateErr('Only Master Admin can perform Deep Storage Wipe or Selective Delete.');
       return;
     }
     if (cleanSlateConfirmText.trim().toUpperCase() !== 'CLEAR ALL') {
       playAlertBeep();
       setCleanSlateErr('Please type CLEAR ALL in the confirmation box before wiping.');
+      return;
+    }
+    if (
+      modeType === 'selective' &&
+      selectiveCols.length === 0 &&
+      !wipeIdbRawOpt &&
+      !wipeLocalCacheOpt &&
+      !wipeCacheStorageOpt &&
+      !cleanDriveAlso
+    ) {
+      setCleanSlateErr('Select at least one data table or storage layer to delete.');
       return;
     }
     setCleanSlateBusy(true);
@@ -1206,6 +1224,12 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       const res = await clearAllErpDataCleanSlate({
         session,
         adminPassword: cleanSlatePwd,
+        selectedCollections:
+          modeType === 'deep_all' ? [...WIPEABLE_ERP_COLLECTIONS] : selectiveCols,
+        wipeIdbRawDbf: modeType === 'deep_all' ? true : wipeIdbRawOpt,
+        wipeLocalStorageCaches: modeType === 'deep_all' ? true : wipeLocalCacheOpt,
+        wipeCacheStorage: modeType === 'deep_all' ? true : wipeCacheStorageOpt,
+        wipeFirestore: true,
       });
 
       let driveCleanMsg = '';
@@ -1228,13 +1252,45 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       setDbfVerification(null);
       setAutoCollectResult(null);
       setCleanSlateMsg(
-        `Clean Old & Junk Data complete: wiped ${res.wipedDocs} record(s) across ${res.wipedCollections} local/Firestore ERP tables.${driveCleanMsg} Ready for fresh VFP .DBF import.`
+        `${modeType === 'deep_all' ? 'Deep Storage Wipe' : 'Selective Delete'} complete: wiped ${res.wipedDocs} record(s) across ${res.wipedCollections} collection(s) & ${res.clearedCaches} CacheStorage bucket(s).${driveCleanMsg}`
       );
     } catch (err) {
       playAlertBeep();
-      setCleanSlateErr(err instanceof Error ? err.message : 'Clean Old & Junk Data reset failed.');
+      setCleanSlateErr(err instanceof Error ? err.message : 'Storage wipe failed.');
     } finally {
       setCleanSlateBusy(false);
+    }
+  };
+
+  const handleExecuteCleanSlateReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeWipeFlow('deep_all');
+  };
+
+  const handleToggleMasterSystemSwitch = async (nextEnabled: boolean) => {
+    if (!isMasterAdmin || activeStaffSession) return;
+    setMasterKillSwitchBusy(true);
+    setMasterSystemEnabled(nextEnabled);
+    setCompState((prev) => ({ ...prev, masterSystemEnabled: nextEnabled }));
+    try {
+      await saveSettingsDocument(
+        'company',
+        {
+          ...compState,
+          masterSystemEnabled: nextEnabled,
+          ownerUid,
+        },
+        hasCustomSettings
+      );
+      if (nextEnabled) {
+        playVerifiedBeep();
+        setDriveStatus('Master System Switch turned ON — Background syncs, auto-backup, and staff access resumed.');
+      } else {
+        playAlertBeep();
+        setDriveStatus('Master System Switch turned OFF — All background tasks/syncs halted and non-Admin staff screens locked.');
+      }
+    } finally {
+      setMasterKillSwitchBusy(false);
     }
   };
 
@@ -1704,6 +1760,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         driveRootFolder: (compState.driveRootFolder || 'Dolphin_Road_Carriers_ERP').trim(),
         defaultVoiceLang: compState.defaultVoiceLang || 'en',
         backgroundAiEnabled: Boolean(compState.backgroundAiEnabled),
+        masterSystemEnabled: compState.masterSystemEnabled !== false,
         lastSavedNoLock: compState.lastSavedNoLock !== false,
         autoLockMasterBlocks: Boolean(compState.autoLockMasterBlocks),
         taxSlabs:
@@ -4210,7 +4267,57 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   </div>
                 )}
 
-                {/* 2) Password-Protected One-Click Clean Old & Junk Data (App + Google Drive) */}
+                {/* 2) Master Kill-Switch & Deep Storage Wipe + Selective Delete Checklist */}
+                <div
+                  className={`p-3.5 rounded-lg border-2 flex flex-wrap items-center justify-between gap-3 ${
+                    compState.masterSystemEnabled !== false
+                      ? 'bg-emerald-50/80 border-emerald-300'
+                      : 'bg-red-100 border-red-400'
+                  }`}
+                >
+                  <div className="space-y-0.5 max-w-2xl">
+                    <div className="font-extrabold text-sm flex items-center gap-2 text-slate-900">
+                      <Power
+                        className={`w-4 h-4 ${
+                          compState.masterSystemEnabled !== false ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      />
+                      <span>
+                        Master System Switch (ON / OFF):{' '}
+                        <span
+                          className={
+                            compState.masterSystemEnabled !== false ? 'text-emerald-800' : 'text-red-800'
+                          }
+                        >
+                          {compState.masterSystemEnabled !== false ? 'SYSTEM ONLINE (ON)' : 'HALTED & LOCKED (OFF)'}
+                        </span>
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-700">
+                      Switching OFF immediately halts all background syncs, watchdogs, AI scans, scheduled Drive timers, Voice AI, and locks non-Admin staff screens. Admin retains access here to turn it back ON.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={masterKillSwitchBusy}
+                    onClick={() => void handleToggleMasterSystemSwitch(compState.masterSystemEnabled === false)}
+                    className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-extrabold cursor-pointer shadow-sm disabled:opacity-60 ${
+                      compState.masterSystemEnabled !== false
+                        ? 'bg-red-700 hover:bg-red-800 text-white'
+                        : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                    }`}
+                  >
+                    <Power className="w-4 h-4" />
+                    <span>
+                      {masterKillSwitchBusy
+                        ? 'Applying...'
+                        : compState.masterSystemEnabled !== false
+                        ? 'Turn Master System OFF'
+                        : 'Turn Master System ON'}
+                    </span>
+                  </button>
+                </div>
+
                 <form
                   onSubmit={handleExecuteCleanSlateReset}
                   className="p-3.5 rounded-lg bg-red-50/70 border border-red-200 space-y-3"
@@ -4218,12 +4325,100 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   <div>
                     <div className="font-extrabold text-red-950 flex items-center gap-1.5">
                       <Trash2 className="w-4 h-4 text-red-600" />
-                      <span>Clean Old &amp; Junk Data (App LocalStorage / IndexedDB + Google Drive)</span>
+                      <span>Data Management · Deep Storage Wipe &amp; Selective Delete Checklist</span>
                     </div>
                     <p className="text-[11px] text-red-900 mt-0.5">
-                      Safely wipes old test/junk transactions and master records from LocalStorage, IndexedDB, FoxPro archive, sync queues, and Firestore mirror—and optionally moves redundant/old backup files in Google Drive to Trash—before importing fresh FoxPro <code className="font-mono-num">.DBF</code> files. Admin login, Staff accounts, and Company settings remain intact.
+                      Wipes selected or ALL old/sample/corrupt records across IndexedDB, LocalStorage, CacheStorage, sync queues, and Firestore mirror—keeping Master Admin credentials, Staff accounts, and Company settings intact.
                     </p>
                   </div>
+
+                  {/* Selective Delete Checklist */}
+                  <div className="p-2.5 rounded-lg bg-white/90 border border-red-200 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-extrabold text-red-950">
+                        Selective Delete Checklist ({selectiveCols.length}/{WIPEABLE_ERP_COLLECTIONS.length} tables checked)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectiveCols([...WIPEABLE_ERP_COLLECTIONS]);
+                            setWipeIdbRawOpt(true);
+                            setWipeLocalCacheOpt(true);
+                            setWipeCacheStorageOpt(true);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold cursor-pointer"
+                        >
+                          Select All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectiveCols([]);
+                            setWipeIdbRawOpt(false);
+                            setWipeLocalCacheOpt(false);
+                            setWipeCacheStorageOpt(false);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold cursor-pointer"
+                        >
+                          Clear All Checks
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-1.5 text-[10px] font-semibold text-slate-800">
+                      {WIPEABLE_ERP_COLLECTIONS.map((col) => {
+                        const checked = selectiveCols.includes(col);
+                        return (
+                          <label
+                            key={col}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border cursor-pointer ${
+                              checked ? 'bg-red-50 border-red-300 text-red-950' : 'bg-white border-slate-200'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setSelectiveCols((prev) =>
+                                  e.target.checked
+                                    ? Array.from(new Set([...prev, col]))
+                                    : prev.filter((c) => c !== col)
+                                )
+                              }
+                            />
+                            <span className="truncate font-mono-num">{col}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1 text-[10px] font-bold text-slate-800">
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 border border-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wipeIdbRawOpt}
+                          onChange={(e) => setWipeIdbRawOpt(e.target.checked)}
+                        />
+                        <span>IndexedDB Raw DBF Archive &amp; Queues</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 border border-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wipeLocalCacheOpt}
+                          onChange={(e) => setWipeLocalCacheOpt(e.target.checked)}
+                        />
+                        <span>LocalStorage Drafts &amp; Caches</span>
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-50 border border-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={wipeCacheStorageOpt}
+                          onChange={(e) => setWipeCacheStorageOpt(e.target.checked)}
+                        />
+                        <span>Browser CacheStorage</span>
+                      </label>
+                    </div>
+                  </div>
+
                   <label className="inline-flex items-center gap-2 text-[11px] font-bold text-red-950 bg-white/80 border border-red-200 rounded px-2.5 py-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -4239,7 +4434,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       )
                     </span>
                   </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
                     <div>
                       <label className="block text-[11px] font-bold text-red-950 mb-1">
                         Master Admin Password
@@ -4269,12 +4464,23 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     </div>
                     <div>
                       <button
-                        type="submit"
+                        type="button"
                         disabled={cleanSlateBusy}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold cursor-pointer disabled:opacity-60 h-[34px]"
+                        onClick={() => void executeWipeFlow('selective')}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer disabled:opacity-60 h-[34px]"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{cleanSlateBusy ? 'Cleaning Old & Junk Data...' : 'Clean Old & Junk Data'}</span>
+                        <span>{cleanSlateBusy ? 'Wiping...' : 'Delete Selected Only'}</span>
+                      </button>
+                    </div>
+                    <div>
+                      <button
+                        type="submit"
+                        disabled={cleanSlateBusy}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold cursor-pointer disabled:opacity-60 h-[34px]"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{cleanSlateBusy ? 'Wiping...' : 'Deep Storage Wipe'}</span>
                       </button>
                     </div>
                   </div>

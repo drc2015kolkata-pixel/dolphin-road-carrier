@@ -532,6 +532,14 @@ export interface Invoice {
   branchOfficeId?: string;
   branchCode?: string;
   createdByStaff?: string;
+  billReceivedStatus?: 'Pending Acknowledgement' | 'Received (Signed)' | string;
+  billReceivedDate?: string;
+  billReceivedStampText?: string;
+  billReceivedFileName?: string;
+  billReceivedDriveFileId?: string;
+  billReceivedImageDataUrl?: string;
+  billReceivedSource?: string;
+  billReceivedUpdatedAt?: string;
   extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
@@ -1031,6 +1039,7 @@ export interface CompanySettings {
   autoLockMinutes?: number;
   lockSourceInspection?: boolean;
   last90DayAutoFixAt?: number;
+  masterSystemEnabled?: boolean;
   ownerUid: string;
   updatedAt?: unknown;
 }
@@ -1042,6 +1051,7 @@ export type SheetTabId =
   | 'partyDirectory'
   | 'lr'
   | 'billing'
+  | 'billReceivedLedger'
   | 'lorryHire'
   | 'podScanner'
   | 'commission'
@@ -1079,7 +1089,7 @@ export const BUSINESS_MODE_META: Record<
     shortLabel: 'FTL',
     fullName: 'FTL Business (Full Truck Load)',
     title: 'FTL Business (Full Truck Load)',
-    subtitle: 'Full-Truck Consignments, 4-Copy LR, Tax Invoices, Lorry Hire & Financial Books',
+    subtitle: 'Full-Truck Consignments, 5-Copy LR, Tax Invoices, Lorry Hire & Financial Books',
     docPrefix: 'KOL',
     idPrefix: '',
     driveTag: 'DRC_FTL_BUSINESS',
@@ -1420,6 +1430,7 @@ export const DEFAULT_COMPANY_SETTINGS: Omit<CompanySettings, 'ownerUid' | 'updat
   autoLockMinutes: 5,
   lockSourceInspection: true,
   backgroundAiEnabled: false,
+  masterSystemEnabled: true,
 };
 
 export const SCHEMA_LIMITS = {

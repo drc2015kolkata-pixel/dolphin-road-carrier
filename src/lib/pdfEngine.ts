@@ -352,7 +352,7 @@ async function runPdfTask(
     task.kind === 'invoice'
       ? task.copyCount || task.invoice.copyCount || 1
       : task.kind === 'lr3copy'
-        ? task.copyCount || (task.singleCopyOnly === false ? 4 : 1)
+        ? task.copyCount || (task.singleCopyOnly === false ? 5 : 1)
         : undefined;
 
   const attachRebuild = (base: Omit<GeneratedPdfResult, 'rebuildWithOrientation' | 'rebuildWithCopyCount'>): GeneratedPdfResult => ({
@@ -559,7 +559,7 @@ export async function generateLR3CopyPDF(
   copyCount?: BillCopyCount
 ): Promise<GeneratedPdfResult> {
   const assets = await getAssets(company);
-  const resolvedCopyCount: BillCopyCount = copyCount || (singleCopyOnly ? 1 : 4);
+  const resolvedCopyCount: BillCopyCount = copyCount || (singleCopyOnly ? 1 : 5);
   const res = await runPdfTask({
     kind: 'lr3copy',
     cn,

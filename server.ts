@@ -1512,7 +1512,10 @@ function isMasterAdminAuthorized(req: Request, bodyAdminPassword?: unknown): boo
 }
 
 app.post('/api/erp/wipe', async (req, res) => {
-  const { adminPassword } = (req.body || {}) as { adminPassword?: string };
+  const { adminPassword, collections: requestedCols } = (req.body || {}) as {
+    adminPassword?: string;
+    collections?: string[];
+  };
   if (!isMasterAdminAuthorized(req, adminPassword)) {
     res.status(401).json({
       erpAuth: true,
@@ -1521,7 +1524,7 @@ app.post('/api/erp/wipe', async (req, res) => {
     return;
   }
 
-  const wipeCols: CollectionKey[] = [
+  const allWipeCols: CollectionKey[] = [
     'parties',
     'vehicles',
     'drivers',
@@ -1544,6 +1547,10 @@ app.post('/api/erp/wipe', async (req, res) => {
     'logistics_invoices',
     'logistics_ledgers',
   ];
+  const wipeCols: CollectionKey[] =
+    Array.isArray(requestedCols) && requestedCols.length > 0
+      ? allWipeCols.filter((c) => requestedCols.includes(c))
+      : allWipeCols;
 
   let clearedDocs = 0;
   await runAtomicMutation(async () => {

@@ -2557,4 +2557,74 @@ export async function exportWindowsAndAndroidAppPackagesToDrive(params: {
   };
 }
 
+export interface DriveCloudMediaItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  modifiedTime?: string;
+  size?: string;
+  thumbnailLink?: string;
+  webViewLink?: string;
+}
+
+export async function listDriveCloudMediaFiles(
+  accessToken: string,
+  searchQuery = ''
+): Promise<DriveCloudMediaItem[]> {
+  const cleanSearch = searchQuery.trim().replace(/'/g, "\\'");
+  const qParts = [
+    `(mimeType contains 'image/' or mimeType = 'application/pdf')`,
+    `trashed = false`,
+  ];
+  if (cleanSearch) {
+    qParts.push(`name contains '${cleanSearch}'`);
+  }
+  const q = encodeURIComponent(qParts.join(' and '));
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=modifiedTime desc&pageSize=40&fields=files(id,name,mimeType,modifiedTime,size,thumbnailLink,webViewLink)`,
+    accessToken
+  );
+  const json = (await res.json()) as { files?: DriveCloudMediaItem[] };
+  return json.files || [];
+}
+
+export async function downloadDriveMediaBlob(
+  accessToken: string,
+  fileId: string
+): Promise<Blob> {
+  const res = await driveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    accessToken
+  );
+  return await res.blob();
+}
+
+export async function uploadBillReceivedCopyToDrive(params: {
+  accessToken: string;
+  fy: string;
+  partyName: string;
+  invoiceNo: string;
+  dataUrl: string;
+  fileName: string;
+  connectedEmail?: string | null;
+}): Promise<{ id: string; name: string; webViewLink?: string }> {
+  const { accessToken, invoiceNo, dataUrl, fileName, connectedEmail } = params;
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  const safeName =
+    fileName && /\.(jpe?g|png|webp|pdf)$/i.test(fileName)
+      ? fileName
+      : `${String(invoiceNo || 'BILL').replace(/[^a-z0-9_-]+/gi, '_')}_RECEIVED.jpg`;
+  return uploadBlobToDriveFolder({
+    accessToken,
+    folderName: 'POD_Scans',
+    fileName: safeName,
+    blob,
+    mimeType: blob.type || 'image/jpeg',
+    overwriteIfExists: true,
+    connectedEmail,
+  });
+}
+
+
 

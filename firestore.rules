@@ -425,6 +425,14 @@ service cloud.firestore {
         isValidOptStr(data, 'branchOfficeId', 80) &&
         isValidOptStr(data, 'branchCode', 32) &&
         isValidOptStr(data, 'createdByStaff', 64) &&
+        isValidOptStr(data, 'billReceivedStatus', 40) &&
+        isValidOptStr(data, 'billReceivedDate', 20) &&
+        isValidOptStr(data, 'billReceivedStampText', 300) &&
+        isValidOptStr(data, 'billReceivedFileName', 160) &&
+        isValidOptStr(data, 'billReceivedDriveFileId', 160) &&
+        isValidOptStr(data, 'billReceivedImageDataUrl', 450000) &&
+        isValidOptStr(data, 'billReceivedSource', 40) &&
+        isValidOptStr(data, 'billReceivedUpdatedAt', 40) &&
         isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -443,7 +451,10 @@ service cloud.firestore {
           'tdsRatePct', 'tdsAmount', 'netReceivableAfterTds',
           'grandTotal', 'manualTotalOverride', 'creditDebitReason',
           'paidAmount', 'status', 'remarks', 'billFootnote', 'additionalNotes', 'copyCount', 'consignmentRows', 'annexureLorries',
-          'selectedBankId', 'branchOfficeId', 'branchCode', 'createdByStaff', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
+          'selectedBankId', 'branchOfficeId', 'branchCode', 'createdByStaff',
+          'billReceivedStatus', 'billReceivedDate', 'billReceivedStampText', 'billReceivedFileName',
+          'billReceivedDriveFileId', 'billReceivedImageDataUrl', 'billReceivedSource', 'billReceivedUpdatedAt',
+          'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidInvoicePartA(data) &&
         isValidInvoicePartB(data);
@@ -788,7 +799,7 @@ service cloud.firestore {
           'bankAccounts', 'branches', 'whatsappCloud', 'bankApiConfig', 'kycVault', 'kycVaultPinEnabled',
           'currentFy', 'availableFys', 'fyOpeningBalances', 'dropdownMaster',
           'customStampDataUrl', 'panCardPhotoDataUrl', 'bholeBabaPhotoDataUrl', 'khatuShyamPhotoDataUrl',
-          'autoLockMinutes', 'lockSourceInspection', 'last90DayAutoFixAt',
+          'autoLockMinutes', 'lockSourceInspection', 'last90DayAutoFixAt', 'masterSystemEnabled',
           'ownerUid', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
@@ -824,6 +835,7 @@ service cloud.firestore {
         isValidOptNum(data, 'autoLockMinutes') &&
         isValidOptBool(data, 'lockSourceInspection') &&
         isValidOptNum(data, 'last90DayAutoFixAt') &&
+        isValidOptBool(data, 'masterSystemEnabled') &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.updatedAt is timestamp;
     }

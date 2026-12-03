@@ -608,7 +608,7 @@ export function buildPdfArrayBuffer(task: PdfTaskPayload): {
   }
   if (task.kind === 'lr3copy') {
     const resolvedLrCopies: BillCopyCount =
-      task.copyCount || (task.singleCopyOnly === false ? 4 : 1);
+      task.copyCount || (task.singleCopyOnly === false ? 5 : 1);
     return buildLR3CopyDoc(
       task.cn,
       task.company,
@@ -781,7 +781,7 @@ function appendInvoicePagesToDoc(
     const badgeW = 45;
     const badgeX = M + cw - badgeW - 21;
     const badgeY = M + 2.5;
-    doc.setFillColor(241, 245, 249);
+    doc.setFillColor(255, 255, 255);
     doc.setDrawColor(30, 64, 175);
     doc.setLineWidth(0.35);
     doc.roundedRect(badgeX, badgeY, badgeW, 5.5, 1.5, 1.5, 'FD');
@@ -885,9 +885,9 @@ function appendInvoicePagesToDoc(
 
   const drawTableHeader = (startY: number) => {
     const hdrH = 7;
-    doc.setFillColor(241, 245, 249);
+    doc.setFillColor(255, 255, 255);
     doc.setDrawColor(15, 23, 42);
-    doc.setLineWidth(0.3);
+    doc.setLineWidth(0.35);
     doc.rect(M, startY, cw, hdrH, 'FD');
     for (let i = 1; i < colEdges.length - 1; i++) {
       doc.line(colX(i), startY, colX(i), startY + hdrH);
@@ -923,10 +923,6 @@ function appendInvoicePagesToDoc(
         curY = drawTableHeader(curY);
       }
 
-      if (idx % 2 === 1) {
-        doc.setFillColor(248, 250, 252);
-        doc.rect(M, curY, cw, rowH, 'F');
-      }
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.line(M, curY + rowH, M + cw, curY + rowH);
@@ -1279,7 +1275,8 @@ function appendInvoicePagesToDoc(
         doc.line(M, M + 23, M + cw, M + 23);
 
         let ay = M + 28;
-        doc.setFillColor(241, 245, 249);
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(15, 23, 42);
         doc.rect(M + 2, ay, cw - 4, 6.5, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
@@ -1404,17 +1401,17 @@ function buildLR3CopyDoc(
   const ch = ph - SAFE_MARGIN * 2 - 4;
 
   const resolvedCopies: BillCopyCount =
-    typeof copyCountOrSingle === 'boolean' ? (copyCountOrSingle ? 1 : 4) : copyCountOrSingle;
+    typeof copyCountOrSingle === 'boolean' ? (copyCountOrSingle ? 1 : 5) : copyCountOrSingle;
 
   const allLrCopies = [
-    'CONSIGNOR COPY',
-    'CONSIGNEE COPY',
-    'DRIVER / LORRY COPY',
-    'OFFICE / EXTRA COPY',
-    'ACCOUNTS / POD COPY',
+    '1. CONSIGNOR COPY',
+    '2. CONSIGNEE COPY',
+    '3. LORRY / DRIVER COPY',
+    '4. TRANSPORTER / OFFICE COPY',
+    '5. POD / EXTRA COPY',
   ] as const;
   const copiesToRender = allLrCopies.slice(0, resolvedCopies);
-  const checkboxCopies = resolvedCopies === 5 ? allLrCopies : allLrCopies.slice(0, 4);
+  const checkboxCopies = resolvedCopies === 4 ? allLrCopies.slice(0, 4) : allLrCopies;
 
   const allVehicles = Array.from(
     new Set(
@@ -1753,29 +1750,30 @@ function buildLR3CopyDoc(
     const legalWrap = doc.splitTextToSize(`Notice: ${LEGAL_SHIELD_NOTICE}`, cw - 64);
     doc.text(legalWrap.slice(0, 2), x0 + 2.5, footY + 1.8);
 
-    const cbY = footY + 7.8;
+    const cbY = footY + 6.4;
     if (orientation === 'l') {
-      let cx = x0 + 2.5;
-      const cbSpacing = checkboxCopies.length > 4 ? 42 : 52;
-      checkboxCopies.forEach((lbl) => {
+      checkboxCopies.forEach((lbl, cIdx) => {
+        const col = cIdx % 3;
+        const row = Math.floor(cIdx / 3);
+        const cx = x0 + 2.5 + col * 64;
+        const cy = cbY + row * 5.0;
         const checked = lbl === copyLabel;
         doc.setDrawColor(15, 23, 42);
-        doc.roundedRect(cx, cbY, 3.4, 3.4, 0.7, 0.7);
+        doc.roundedRect(cx, cy, 3.2, 3.2, 0.6, 0.6);
         if (checked) {
           doc.setFont('helvetica', 'bold');
-          doc.setFontSize(7.2);
-          doc.text('X', cx + 0.7, cbY + 2.8);
+          doc.setFontSize(7.0);
+          doc.text('X', cx + 0.65, cy + 2.6);
         }
         doc.setFont('helvetica', checked ? 'bold' : 'normal');
-        doc.setFontSize(checkboxCopies.length > 4 ? 6.0 : 6.6);
-        doc.text(lbl, cx + 4.3, cbY + 2.8);
-        cx += cbSpacing;
+        doc.setFontSize(6.1);
+        doc.text(lbl, cx + 4.1, cy + 2.6);
       });
     } else {
       checkboxCopies.forEach((lbl, cIdx) => {
         const col = cIdx % 2;
         const row = Math.floor(cIdx / 2);
-        const cx = x0 + 2.5 + col * 58;
+        const cx = x0 + 2.5 + col * 62;
         const cy = cbY + row * 4.5;
         const checked = lbl === copyLabel;
         doc.setDrawColor(15, 23, 42);
@@ -1786,8 +1784,8 @@ function buildLR3CopyDoc(
           doc.text('X', cx + 0.6, cy + 2.6);
         }
         doc.setFont('helvetica', checked ? 'bold' : 'normal');
-        doc.setFontSize(6.2);
-        doc.text(lbl, cx + 4.2, cy + 2.6);
+        doc.setFontSize(6.0);
+        doc.text(lbl, cx + 4.1, cy + 2.6);
       });
     }
 
@@ -1795,8 +1793,8 @@ function buildLR3CopyDoc(
     drawBottomRightStampAndSign(doc, assets, x0 + cw - 2, y0 + ch - 24, 27, 15.5);
 
     // EXACT BOTTOM-CENTER FOOTER BORDER LABEL IN BOLD UPPERCASE
-    const pillW = 62;
-    const pillH = 6;
+    const pillW = 74;
+    const pillH = 6.2;
     const pillX = x0 + cw / 2 - pillW / 2;
     const pillY = y0 + ch - pillH / 2;
     doc.setFillColor(255, 255, 255);
@@ -1804,7 +1802,7 @@ function buildLR3CopyDoc(
     doc.setLineWidth(0.45);
     doc.roundedRect(pillX, pillY, pillW, pillH, 1.5, 1.5, 'FD');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.8);
+    doc.setFontSize(8.2);
     doc.setTextColor(140, 24, 24);
     doc.text(copyLabel, x0 + cw / 2, pillY + 4.3, { align: 'center' });
     doc.setTextColor(15, 23, 42);
@@ -1999,11 +1997,13 @@ function buildQuotationDoc(
   let ty = SAFE_MARGIN + 79;
   // Dynamic Multi-Row Route & Vehicle Rate Schedule
   const rHdrH = orientation === 'p' ? 6.8 : 6.2;
-  doc.setFillColor(13, 71, 161);
-  doc.rect(qInX, ty, qInnerW, rHdrH, 'F');
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(13, 71, 161);
+  doc.setLineWidth(0.45);
+  doc.rect(qInX, ty, qInnerW, rHdrH, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.1);
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(13, 71, 161);
   const rcCols = [0, 0.06, 0.31, 0.48, 0.61, 0.74, 0.88, 1.0];
   const rcX = (i: number) => qInX + qInnerW * rcCols[i];
   doc.text('SL', rcX(0) + 1.5, ty + 4.5);
@@ -2163,7 +2163,7 @@ function buildQuotationDoc(
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.4);
   doc.rect(qInX, accY, qInnerW, accH);
-  doc.setFillColor(241, 245, 249);
+  doc.setFillColor(255, 255, 255);
   doc.rect(qInX, accY, qInnerW, 6.4, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.1);
@@ -2235,11 +2235,13 @@ function buildQuotationDoc(
 
   drawTopLeftLogo(doc, assets, SAFE_MARGIN + 3, SAFE_MARGIN + 3, 20, 20);
 
-  doc.setFillColor(13, 71, 161);
-  doc.rect(SAFE_MARGIN + 26, SAFE_MARGIN + 3.5, cw - 29, 10, 'F');
+  doc.setFillColor(255, 255, 255);
+  doc.setDrawColor(13, 71, 161);
+  doc.setLineWidth(0.45);
+  doc.rect(SAFE_MARGIN + 26, SAFE_MARGIN + 3.5, cw - 29, 10, 'FD');
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
-  doc.setTextColor(255, 255, 255);
+  doc.setTextColor(13, 71, 161);
   doc.text('IRREVOCABLE PAYMENT GUARANTEE & LEGAL UNDERTAKING BOND', SAFE_MARGIN + 26 + (cw - 29) / 2, SAFE_MARGIN + 10, {
     align: 'center',
   });
@@ -2444,7 +2446,7 @@ function buildDeclaration194CDoc(
     { align: 'center' }
   );
 
-  doc.setFillColor(248, 250, 252);
+  doc.setFillColor(255, 255, 255);
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.3);
   doc.rect(dInX, SAFE_MARGIN + 43.5, dInnerW, 25, 'FD');
@@ -2548,13 +2550,12 @@ function buildDeclaration194CDoc(
     doc.text(`PAN: ${company.pan}`, panBoxX + 3, panBoxY + 23);
   }
 
-  // Bottom-Right Declarant Details + Proprietor Signature & Round Seal
+  // Bottom-Right Declarant Details ONLY (NO bottom stamp on 194C Declaration; ONLY top-left Logo)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.text('DECLARANT DETAILS', pw - dInX - 28, footerY, { align: 'center' });
   doc.text('SUBHAJIT SAHA (Proprietor)', pw - dInX - 28, footerY + 5.8, { align: 'center' });
   doc.text(`PAN NO : ${company.pan}`, pw - dInX - 28, footerY + 11.4, { align: 'center' });
-  drawBottomRightStampAndSign(doc, assets, pw - dInX, footerY + 18.5, 34, 21);
 
   stampAllPageNumbers(doc);
 

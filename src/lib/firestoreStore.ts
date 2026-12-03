@@ -1507,17 +1507,54 @@ export const WIPEABLE_ERP_COLLECTIONS = [
   'logistics_ledgers',
 ] as const;
 
-/**
- * Password-protected Clean Slate Reset:
- * Wipes all historical/dummy transactional & master tables across Express backend,
- * IndexedDB, localStorage, sync queues, and Firestore mirror while preserving
- * Master Admin credentials, Staff accounts, and Company configuration.
- */
-export async function clearAllErpDataCleanSlate(params: {
+export const MASTER_SYSTEM_ENABLED_KEY = 'drc_master_system_enabled_v1';
+
+export function getMasterSystemEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem(MASTER_SYSTEM_ENABLED_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // Ignore storage access errors
+  }
+  return true;
+}
+
+export function setMasterSystemEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(MASTER_SYSTEM_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface CleanSlateOptions {
   session: CustomAuthSession | null;
   adminPassword: string;
-}): Promise<{ wipedDocs: number; wipedCollections: number }> {
-  const { session, adminPassword } = params;
+  selectedCollections?: string[];
+  wipeIdbRawDbf?: boolean;
+  wipeLocalStorageCaches?: boolean;
+  wipeCacheStorage?: boolean;
+  wipeFirestore?: boolean;
+}
+
+/**
+ * Password-protected Deep Storage Wipe & Selective Delete:
+ * Wipes selected or all historical/dummy transactional & master tables across Express backend,
+ * IndexedDB, localStorage, CacheStorage, sync queues, and Firestore mirror while preserving
+ * Master Admin credentials, Staff accounts, and Company configuration.
+ */
+export async function clearAllErpDataCleanSlate(
+  params: CleanSlateOptions
+): Promise<{ wipedDocs: number; wipedCollections: number; clearedCaches: number }> {
+  const {
+    session,
+    adminPassword,
+    selectedCollections,
+    wipeIdbRawDbf = true,
+    wipeLocalStorageCaches = true,
+    wipeCacheStorage = true,
+    wipeFirestore = true,
+  } = params;
   const pwd = String(adminPassword || '').trim();
   if (!session || !session.isMasterAdmin) {
     throw new Error('Only Master Admin can perform a Clean Slate data reset.');
@@ -1526,10 +1563,15 @@ export async function clearAllErpDataCleanSlate(params: {
     throw new Error('Please enter your Master Admin password to proceed.');
   }
 
+  const targetCollections =
+    Array.isArray(selectedCollections)
+      ? WIPEABLE_ERP_COLLECTIONS.filter((c) => selectedCollections.includes(c))
+      : [...WIPEABLE_ERP_COLLECTIONS];
+
   let serverVerified = false;
   let totalCleared = 0;
 
-  // 1) Try backend /api/erp/wipe when Express server is running
+  // 1) Try backend /api/erp/wipe when Express server is running (only if collections selected or auth verify)
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (session.adminToken) {
@@ -1538,7 +1580,10 @@ export async function clearAllErpDataCleanSlate(params: {
     const res = await fetch('/api/erp/wipe', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ adminPassword: pwd }),
+      body: JSON.stringify({
+        adminPassword: pwd,
+        collections: targetCollections,
+      }),
     });
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json')) {
@@ -1569,8 +1614,8 @@ export async function clearAllErpDataCleanSlate(params: {
     throw new Error('Incorrect Master Admin password.');
   }
 
-  // 2) Clear all wipeable in-memory, localStorage cache, and IndexedDB collections
-  for (const col of WIPEABLE_ERP_COLLECTIONS) {
+  // 2) Clear selected wipeable in-memory, localStorage cache, and IndexedDB collections
+  for (const col of targetCollections) {
     const existing = collectionState.get(col) || [];
     if (!serverVerified) {
       totalCleared += existing.length;
@@ -1579,36 +1624,70 @@ export async function clearAllErpDataCleanSlate(params: {
   }
 
   // 3) Clear Raw DBF archive & Indestructible journal/queues + Offline sync queue
-  await deleteIdbObject('drc_raw_dbf_archive_v1').catch(() => {});
-  await wipeIndestructibleJournalAndQueue().catch(() => {});
-  clearOfflineSyncQueue();
-
-  // 4) Clear counters, drafts, migration flags & DBF verification caches in localStorage
-  try {
-    const keysToRemove: string[] = [];
-    for (let i = 0; i < localStorage.length; i += 1) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      if (
-        k.startsWith('drc_local_counter_') ||
-        k === 'drc_bilty_unsaved_tabs_v1' ||
-        k === 'drc_last_dbf_verify_v1' ||
-        k.startsWith('drc_legacy_migration_') ||
-        k.startsWith('drc_part1_dbf_autosort_')
-      ) {
-        keysToRemove.push(k);
-      }
-    }
-    keysToRemove.forEach((k) => localStorage.removeItem(k));
-  } catch {
-    // Ignore storage quota / security restriction
+  if (wipeIdbRawDbf) {
+    await deleteIdbObject('drc_raw_dbf_archive_v1').catch(() => {});
+    await wipeIndestructibleJournalAndQueue().catch(() => {});
+    clearOfflineSyncQueue();
   }
 
-  // 5) Optional Firestore mirror cleanup if verified Google account is signed in
-  if (auth.currentUser?.emailVerified) {
+  // 4) Clear CacheStorage (PWA offline asset/data caches)
+  let clearedCaches = 0;
+  if (wipeCacheStorage && typeof window !== 'undefined' && 'caches' in window) {
+    try {
+      const cacheNames = await window.caches.keys();
+      for (const name of cacheNames) {
+        const deleted = await window.caches.delete(name);
+        if (deleted) clearedCaches += 1;
+      }
+    } catch {
+      // Ignore CacheStorage errors on unsupported contexts
+    }
+  }
+
+  // 5) Clear counters, drafts, migration flags & DBF verification caches in localStorage (preserve Admin auth & kill-switch)
+  if (wipeLocalStorageCaches) {
+    const preservedKeys = new Set<string>([
+      'drc_erp_custom_session_v1',
+      'drc_master_admin_pin_v1',
+      MASTER_SYSTEM_ENABLED_KEY,
+      'drc_trusted_devices_v1',
+      'drc_connected_gmail_v1',
+      'drc_voice_pilot_enabled_v1',
+      'drc_voice_pilot_lang_v1',
+    ]);
+    try {
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k || preservedKeys.has(k)) continue;
+        if (
+          k.startsWith('drc_local_counter_') ||
+          k === 'drc_bilty_unsaved_tabs_v1' ||
+          k === 'drc_last_dbf_verify_v1' ||
+          k.startsWith('drc_legacy_migration_') ||
+          k.startsWith('drc_part1_dbf_autosort_') ||
+          k.startsWith('drc_cache_') ||
+          k.startsWith('drc_sealed_backup_') ||
+          k.startsWith('drc_ai_doctor_') ||
+          k === 'drc_formula_health_v1' ||
+          k === 'drc_last_drive_cleanup_day' ||
+          k === 'drc_last_90day_fix_at' ||
+          (targetCollections.length === WIPEABLE_ERP_COLLECTIONS.length && k.startsWith('drc_col_'))
+        ) {
+          keysToRemove.push(k);
+        }
+      }
+      keysToRemove.forEach((k) => localStorage.removeItem(k));
+    } catch {
+      // Ignore storage quota / security restriction
+    }
+  }
+
+  // 6) Optional Firestore mirror cleanup if verified Google account is signed in
+  if (wipeFirestore && auth.currentUser?.emailVerified) {
     const uid = auth.currentUser.uid;
     const isMasterEmail = auth.currentUser.email === MASTER_ADMIN_EMAIL;
-    for (const col of WIPEABLE_ERP_COLLECTIONS) {
+    for (const col of targetCollections) {
       try {
         const colRef = collection(db, col);
         const q = isMasterEmail ? query(colRef) : query(colRef, where('ownerUid', '==', uid));
@@ -1632,8 +1711,10 @@ export async function clearAllErpDataCleanSlate(params: {
   emitErpDataSavedEvent('wipe', 'clean-slate-reset');
   return {
     wipedDocs: totalCleared,
-    wipedCollections: WIPEABLE_ERP_COLLECTIONS.length,
+    wipedCollections: targetCollections.length,
+    clearedCaches,
   };
 }
+
 
 

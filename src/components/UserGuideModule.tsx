@@ -100,8 +100,8 @@ const OPERATING_BOOK_PARTS: OperatingBookPart[] = [
         bn: 'স্বাক্ষরিত POD ছবি, প্রাপ্তির তারিখ এবং ডেলিভার্ড প্যাকেজ যাচাই না হওয়া পর্যন্ত লরির ব্যালেন্স পেমেন্ট নিরাপদভাবে লক থাকে; মাল শর্ট বা ভাঙা থাকলে অ্যালার্ট বিপ বাজে।',
       },
       {
-        en: 'Save any sheet with Verified Beep feedback and export clean low-KB A4 4-Copy LR PDFs (DRC Triangle Logo, Verification QR, and Proprietor Stamp) directly from the Entry Register below.',
-        bn: 'যেকোনো এন্ট্রি সেভ করলেই ভেরিফাইড বিপ শোনা যাবে এবং নিচের Entry Register থেকে সরাসরি কম-MB-র A4 ৪-কপি LR PDF প্রিন্ট বা প্রিভিউ করা যাবে।',
+        en: 'Save any sheet with Verified Beep feedback and export clean low-KB A4 5-Copy LR PDFs (DRC Triangle Logo, Verification QR, and Proprietor Stamp) directly from the Entry Register below.',
+        bn: 'যেকোনো এন্ট্রি সেভ করলেই ভেরিফাইড বিপ শোনা যাবে এবং নিচের Entry Register থেকে সরাসরি কম-MB-র A4 ৫-কপি LR PDF প্রিন্ট বা প্রিভিউ করা যাবে।',
       },
     ],
   },

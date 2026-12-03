@@ -2547,14 +2547,14 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const pdf = await generateLR3CopyPDF(cn, company, lrOrientation);
+                  const pdf = await generateLR3CopyPDF(cn, company, lrOrientation, undefined, false, 5);
                   onPreviewPdf(pdf, 'LR Copy');
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-semibold cursor-pointer"
-                title="Print Combined 4-Copy LR (Consignor, Consignee, Driver/Lorry, Office)"
+                title="Print Simultaneous 5-Copy LR (1. Consignor, 2. Consignee, 3. Lorry/Driver, 4. Transporter/Office, 5. POD/Extra)"
               >
                 <Printer className="w-3 h-3" />
-                4-Copy
+                5-Copy
               </button>
               <button
                 type="button"
@@ -2754,7 +2754,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
       {readOnly && (
         <div className="px-4 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
           <Lock className="w-4 h-4 text-amber-700 shrink-0" />
-          <span>VIEW-ONLY ACCESS: You can search and Print/Download 4-Copy LR PDFs, while Create/Edit/Delete are restricted by Admin.</span>
+          <span>VIEW-ONLY ACCESS: You can search and Print/Download 5-Copy LR PDFs, while Create/Edit/Delete are restricted by Admin.</span>
         </div>
       )}
 
@@ -2847,9 +2847,10 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
               type="button"
               onClick={handlePrint4CopyCurrent}
               className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              title="Preview Simultaneous 5-Copy LR PDF"
             >
               <Printer className="w-3.5 h-3.5" />
-              Preview 4-Copy LR
+              Preview 5-Copy LR
             </button>
           </div>
         </div>

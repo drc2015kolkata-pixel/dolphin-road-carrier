@@ -24,15 +24,16 @@ import {
   Split,
   Trash2,
   Truck,
+  Upload,
 } from 'lucide-react';
 import {
+  AnyDriveFolderName,
   BillCopyCount,
   BusinessMode,
   CompanySettings,
   ConsignmentNote,
   Declaration194C,
   Driver,
-  DriveFolderName,
   Invoice,
   InvoiceConsignmentRow,
   LorryHire,
@@ -135,6 +136,9 @@ import {
 import { formatFoxProCreditDebitNo } from '../lib/foxproRelationalEngine';
 import { OrientationToggle } from './OrientationToggle';
 import { PrintOrientation } from '../lib/printOrientation';
+import { BillReceivedUploadModal } from './BillReceivedUploadModal';
+import { BillReceivedLedgerModule } from './BillReceivedLedgerModule';
+import { computeBillAcknowledgementMetrics } from '../lib/billReceivedEngine';
 
 interface BillingQuotesModuleProps {
   ownerUid: string;
@@ -146,7 +150,7 @@ interface BillingQuotesModuleProps {
   readOnly?: boolean;
   quotationsAccess?: 'edit' | 'view' | 'blocked';
   declarationsAccess?: 'edit' | 'view' | 'blocked';
-  initialSubTab?: 'invoice' | 'quotation' | '194c';
+  initialSubTab?: 'invoice' | 'quotation' | '194c' | 'billReceivedLedger';
   initialDocKind?: 'Tax Invoice' | 'Credit Note' | 'Debit Note';
   invoices: Invoice[];
   quotations: Quotation[];
@@ -156,9 +160,12 @@ interface BillingQuotesModuleProps {
   drivers?: Driver[];
   lorryHires?: LorryHire[];
   company: CompanySettings;
+  driveAccessToken?: string | null;
+  connectedEmail?: string | null;
+  onConnectDrive?: () => Promise<void>;
   pendingCnForInvoice: ConsignmentNote | null;
   onClearPendingCn: () => void;
-  onPreviewPdf: (pdf: GeneratedPdfResult, folder: DriveFolderName) => void;
+  onPreviewPdf: (pdf: GeneratedPdfResult, folder: AnyDriveFolderName) => void;
   onAutoUploadPdfToDrive?: (
     pdf: GeneratedPdfResult,
     category: 'Bills_Invoices' | 'Quotations' | 'Declarations',
@@ -209,17 +216,21 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   drivers = [],
   lorryHires = [],
   company,
+  driveAccessToken = null,
+  connectedEmail = null,
+  onConnectDrive,
   pendingCnForInvoice,
   onClearPendingCn,
   onPreviewPdf,
   onAutoUploadPdfToDrive,
   onShowConfirm,
 }) => {
-  const [subTab, setSubTab] = useState<'invoice' | 'quotation' | '194c'>(() => {
+  const [subTab, setSubTab] = useState<'invoice' | 'quotation' | '194c' | 'billReceivedLedger'>(() => {
     if (initialSubTab === 'quotation' && quotationsAccess === 'blocked') return 'invoice';
     if (initialSubTab === '194c' && declarationsAccess === 'blocked') return 'invoice';
     return initialSubTab;
   });
+  const [billReceivedTargetInv, setBillReceivedTargetInv] = useState<Invoice | null>(null);
   useEffect(() => {
     if (!initialSubTab) return;
     if (initialSubTab === 'quotation' && quotationsAccess === 'blocked') {
@@ -3280,6 +3291,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
               >
                 {inv.status}
               </span>
+              {(!inv.docKind || inv.docKind === 'Tax Invoice') && (() => {
+                const ack = computeBillAcknowledgementMetrics(inv);
+                return ack.isReceivedSigned ? (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 text-[10px] font-bold">
+                    Received (Signed{ack.receivedDate ? ` · ${formatDateDDMMYYYY(ack.receivedDate)}` : ''})
+                  </span>
+                ) : (
+                  <span className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-300 text-orange-800 text-[10px] font-bold">
+                    Pending Ack
+                  </span>
+                );
+              })()}
               {inv.status !== 'Paid' && pendingDays >= 30 && (
                 <span className="px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-extrabold">
                   30d+ Due ({pendingDays}d)
@@ -3305,8 +3328,24 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
           const partyRec = parties.find(
             (p) => p.name.trim().toLowerCase() === (inv.partyName || '').trim().toLowerCase()
           );
+          const ackMetrics = computeBillAcknowledgementMetrics(inv);
           return (
             <>
+              {(!inv.docKind || inv.docKind === 'Tax Invoice') && !readOnly && (
+                <button
+                  type="button"
+                  title="Upload Received Copy / POD (Camera, Gallery/PDF, Google Drive + OCR Date)"
+                  onClick={() => setBillReceivedTargetInv(inv)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
+                    ackMetrics.isReceivedSigned
+                      ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300'
+                      : 'bg-teal-600 hover:bg-teal-700 text-white'
+                  }`}
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>{ackMetrics.isReceivedSigned ? 'Received Copy' : 'Upload Received Copy / POD'}</span>
+                </button>
+              )}
               <button
                 type="button"
                 title="Preview / Low-MB PDF"
@@ -3807,6 +3846,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
             Section 194C Declaration
           </button>
         )}
+        <button
+          type="button"
+          onClick={() => setSubTab('billReceivedLedger')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'billReceivedLedger'
+              ? 'bg-emerald-700 text-white'
+              : 'bg-emerald-50 text-emerald-900 border border-emerald-200 hover:bg-emerald-100'
+          }`}
+        >
+          <ScanLine className="w-4 h-4" />
+          Bill Received Register / POD Ledger
+        </button>
       </div>
 
       {scanMsg && subTab !== 'invoice' && (
@@ -7260,6 +7311,40 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {subTab === 'billReceivedLedger' && (
+        <BillReceivedLedgerModule
+          invoices={invoices}
+          parties={parties}
+          company={company}
+          activeFy={activeFy}
+          readOnly={readOnly}
+          driveAccessToken={driveAccessToken}
+          connectedEmail={connectedEmail}
+          onConnectDrive={onConnectDrive}
+          onPreviewPdf={onPreviewPdf}
+          onShowConfirm={onShowConfirm}
+        />
+      )}
+
+      {billReceivedTargetInv && (
+        <BillReceivedUploadModal
+          invoice={billReceivedTargetInv}
+          company={company}
+          driveAccessToken={driveAccessToken}
+          connectedEmail={connectedEmail}
+          activeFy={activeFy}
+          onConnectDrive={onConnectDrive}
+          onClose={() => setBillReceivedTargetInv(null)}
+          onSaved={(updated) => {
+            setScanMsg(
+              `Bill Received Copy saved for ${updated.invoiceNo} (Stamped Date: ${formatDateDDMMYYYY(
+                updated.billReceivedDate
+              )} · Credit Due: ${formatDateDDMMYYYY(updated.dueDate)}).`
+            );
+          }}
+        />
       )}
 
       <CameraPodQrScannerModal

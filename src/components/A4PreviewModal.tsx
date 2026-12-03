@@ -207,11 +207,11 @@ export const A4PreviewModal: React.FC<A4PreviewModalProps> = ({
                   onChange={(val) => void handleCopyCountChange(Number(val) as BillCopyCount)}
                   sortAlphabetically={false}
                   options={[
-                    { value: '1', label: '1 Copy (Original)' },
+                    { value: '1', label: '1 Copy (Original / Consignor)' },
                     { value: '2', label: '2 Copies (Orig + Office)' },
                     ...(pdf.copyCount === 3 ? [{ value: '3', label: '3 Copies (Orig + Transp + Office)' }] : []),
-                    { value: '4', label: '4 Copies (All Copies)' },
-                    { value: '5', label: '5 Copies (All + Accounts/POD)' },
+                    { value: '4', label: '4 Copies' },
+                    { value: '5', label: '5 Copies (All 5 LR / Bill Copies)' },
                   ]}
                   buttonClassName="!py-1.5 !bg-white !text-[#0D47A1] !text-[11px] !font-bold !border-blue-200"
                 />

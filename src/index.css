@@ -113,10 +113,27 @@
 }
 
 @media print {
+  * {
+    -webkit-print-color-adjust: economy !important;
+    print-color-adjust: economy !important;
+  }
   html,
   body,
   #root,
   main,
+  section,
+  article,
+  header,
+  footer,
+  aside,
+  div,
+  table,
+  thead,
+  tbody,
+  tr,
+  th,
+  td,
+  [class*="bg-"],
   .drc-sheet-bilty,
   .drc-sheet-invoice,
   .drc-sheet-cndn,
@@ -127,6 +144,13 @@
     background: #ffffff !important;
     background-color: #ffffff !important;
     background-image: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+  html,
+  body,
+  #root,
+  main {
     color: #000000 !important;
   }
   .no-print {

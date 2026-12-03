@@ -98,10 +98,12 @@ import {
   clearErpSession,
   CustomAuthSession,
   forceTwoWaySyncAndMerge,
+  getMasterSystemEnabled,
   getStaffSheetAccess,
   loadSavedErpSession,
   loginWithCredentials,
   resetAdminToDefaultAndLogin,
+  setMasterSystemEnabled,
   subscribeCollection,
   upsertDocument,
   upsertStaffPresence,
@@ -243,6 +245,11 @@ const ConsignmentModule = lazy(() =>
 const BillingQuotesModule = lazy(() =>
   import('./components/BillingQuotesModule').then((m) => ({ default: m.BillingQuotesModule }))
 );
+const BillReceivedLedgerModule = lazy(() =>
+  import('./components/BillReceivedLedgerModule').then((m) => ({
+    default: m.BillReceivedLedgerModule,
+  }))
+);
 const LorryHirePodModule = lazy(() =>
   import('./components/LorryHirePodModule').then((m) => ({ default: m.LorryHirePodModule }))
 );
@@ -325,6 +332,7 @@ const TAB_LABELS: Record<SheetTabId, string> = {
   partyDirectory: '1,000-Party Master Directory',
   lr: 'Consignment / LR',
   billing: 'PARTY TAX INVOICE (BILLING)',
+  billReceivedLedger: 'Bill Received Ledger',
   lorryHire: 'Lorry Hire & POD',
   podScanner: 'POD & Low-KB Scanner',
   commission: 'Staff Commission',
@@ -549,7 +557,9 @@ export default function App() {
   const [masterDedicatedSheet, setMasterDedicatedSheet] = useState(false);
   const [masterFocusNonce, setMasterFocusNonce] = useState(0);
   const [f1HelpModalOpen, setF1HelpModalOpen] = useState(false);
-  const [billingInitialSubTab, setBillingInitialSubTab] = useState<'invoice' | 'quotation' | '194c'>('invoice');
+  const [billingInitialSubTab, setBillingInitialSubTab] = useState<
+    'invoice' | 'quotation' | '194c' | 'billReceivedLedger'
+  >('invoice');
   const [billingInitialDocKind, setBillingInitialDocKind] = useState<'Tax Invoice' | 'Credit Note' | 'Debit Note'>('Tax Invoice');
   const [billingFocusNonce, setBillingFocusNonce] = useState(0);
   const [reportInitialTab, setReportInitialTab] = useState<ReportTab>('invoiceRegister');
@@ -611,16 +621,31 @@ export default function App() {
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
+  const isMasterSystemEnabled = useMemo(() => {
+    const companyDoc = settingsDocs.find((d) => d.id === 'company') || settingsDocs[0];
+    if (companyDoc && typeof companyDoc.masterSystemEnabled === 'boolean') {
+      return companyDoc.masterSystemEnabled;
+    }
+    return getMasterSystemEnabled();
+  }, [settingsDocs]);
+
+  useEffect(() => {
+    const companyDoc = settingsDocs.find((d) => d.id === 'company');
+    if (companyDoc && typeof companyDoc.masterSystemEnabled === 'boolean') {
+      setMasterSystemEnabled(companyDoc.masterSystemEnabled);
+    }
+  }, [settingsDocs]);
+
   useEffect(() => {
     const unsub = subscribeOfflineSyncStatus(setOfflineSyncStatus);
     return () => unsub();
   }, []);
 
   useEffect(() => {
-    if (isOnline && erpSession) {
+    if (isOnline && erpSession && isMasterSystemEnabled) {
       void flushOfflineSyncQueue();
     }
-  }, [isOnline, erpSession]);
+  }, [isOnline, erpSession, isMasterSystemEnabled]);
 
   // Silent 60-Second Self-Healing Watchdog (repairs stuck IndexedDB/sync queues, NaN records & UI freezes)
   const watchdogBusyRef = useRef(false);
@@ -643,7 +668,7 @@ export default function App() {
   }, [selectedFy, consignments, lorryHires, invoices, transactions]);
 
   useEffect(() => {
-    if (!erpSession) return;
+    if (!erpSession || !isMasterSystemEnabled) return;
     const executeWatchdog = async () => {
       if (watchdogBusyRef.current) return;
       watchdogBusyRef.current = true;
@@ -679,7 +704,7 @@ export default function App() {
       window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
     };
-  }, [erpSession]);
+  }, [erpSession, isMasterSystemEnabled]);
 
   const runFormulaGuardScan = useCallback(
     (manual = false) => {
@@ -841,7 +866,7 @@ export default function App() {
 
   // Daily 8-File Google Drive auto-cleanup once per day when Drive token is active
   useEffect(() => {
-    if (!erpSession || !driveAccessToken) return;
+    if (!erpSession || !driveAccessToken || !isMasterSystemEnabled) return;
     const todayKey = new Date().toISOString().slice(0, 10);
     try {
       if (localStorage.getItem('drc_last_drive_cleanup_day') === todayKey) return;
@@ -855,7 +880,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [erpSession, driveAccessToken]);
+  }, [erpSession, driveAccessToken, isMasterSystemEnabled]);
 
   // Passive listener for Google Drive OAuth connection (strictly locked to drc.2015kolkata@gmail.com)
   useEffect(() => {
@@ -1010,7 +1035,7 @@ export default function App() {
 
   // Real-time Staff Presence Broadcast (Immediate + 45s heartbeat)
   useEffect(() => {
-    if (!erpSession) return;
+    if (!erpSession || !isMasterSystemEnabled) return;
     const deviceType = detectDeviceType();
     const pushPresence = (status: 'online' | 'offline') => {
       upsertStaffPresence({
@@ -1030,6 +1055,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [
     erpSession,
+    isMasterSystemEnabled,
     workspaceUid,
     activeStaffCode,
     activeStaffName,
@@ -1067,7 +1093,7 @@ export default function App() {
 
   const part1AutoSortRunningRef = useRef(false);
   useEffect(() => {
-    if (!erpSession || part1AutoSortRunningRef.current) return;
+    if (!erpSession || !isMasterSystemEnabled || part1AutoSortRunningRef.current) return;
     const totalRecords =
       parties.length +
       vehicles.length +
@@ -1117,6 +1143,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [
     erpSession,
+    isMasterSystemEnabled,
     workspaceUid,
     activeFy,
     activeOperationalBranch,
@@ -1153,7 +1180,7 @@ export default function App() {
 
   // Automatic one-time Data Migration & Field Mapper on load (rescues legacy keys & stuck offline sync queue)
   useEffect(() => {
-    if (!erpSession || legacyAutoMigrateRef.current) return;
+    if (!erpSession || !isMasterSystemEnabled || legacyAutoMigrateRef.current) return;
     const flagKey = `drc_legacy_migration_v2_${workspaceUid}`;
     try {
       if (localStorage.getItem(flagKey)) return;
@@ -1186,7 +1213,7 @@ export default function App() {
     }, 1800);
 
     return () => window.clearTimeout(timer);
-  }, [erpSession, workspaceUid, activeOperationalBranch, activeStaffCode, activeFy]);
+  }, [erpSession, isMasterSystemEnabled, workspaceUid, activeOperationalBranch, activeStaffCode, activeFy]);
 
   useEffect(() => {
     setBholeImgFailed(false);
@@ -1282,7 +1309,7 @@ export default function App() {
 
   // Automatic Startup / 15-Day / 30-Day Embedded Gemini AI System Doctor
   useEffect(() => {
-    if (!erpSession || aiDoctorStartupRanRef.current) return;
+    if (!erpSession || !isMasterSystemEnabled || aiDoctorStartupRanRef.current) return;
     if (consignments.length + lorryHires.length + invoices.length + parties.length === 0) return;
     aiDoctorStartupRanRef.current = true;
     const dueTrigger: AiDoctorTrigger = isDueFor30DayDoctor()
@@ -1294,7 +1321,7 @@ export default function App() {
       void triggerAiDoctor(dueTrigger);
     }, 1500);
     return () => window.clearTimeout(t);
-  }, [erpSession, consignments.length, lorryHires.length, invoices.length, parties.length, triggerAiDoctor]);
+  }, [erpSession, isMasterSystemEnabled, consignments.length, lorryHires.length, invoices.length, parties.length, triggerAiDoctor]);
 
   const buildCompleteVaultBundle = useCallback(
     (): Record<string, unknown> => ({
@@ -1495,7 +1522,13 @@ export default function App() {
 
   // Silent 3-Second Auto-Backup after every ERP save ('drc:data-saved')
   useEffect(() => {
-    if (!erpSession) return;
+    if (!erpSession || !isMasterSystemEnabled) {
+      if (autoBackupTimerRef.current !== null) {
+        window.clearTimeout(autoBackupTimerRef.current);
+        autoBackupTimerRef.current = null;
+      }
+      return;
+    }
     const handleDataSaved = () => {
       setAutoBackupInfo((prev) => ({
         ...prev,
@@ -1518,7 +1551,7 @@ export default function App() {
         autoBackupTimerRef.current = null;
       }
     };
-  }, [erpSession]);
+  }, [erpSession, isMasterSystemEnabled]);
 
   // Scoped datasets based on branch isolation / Master Admin branch filter + Active Financial Year
   const filterByBranch = useCallback(
@@ -1732,7 +1765,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!erpSession || alarmBeepedRef.current) return;
+    if (!erpSession || !isMasterSystemEnabled || alarmBeepedRef.current) return;
     if (alerts.gstAlarms.length > 0 || alerts.kycAlarms.length > 0) {
       alarmBeepedRef.current = true;
       const topAlarm = alerts.gstAlarms[0] || alerts.kycAlarms[0];
@@ -1747,11 +1780,11 @@ export default function App() {
       const timer = setTimeout(() => playAlertBeep(), 600);
       return () => clearTimeout(timer);
     }
-  }, [erpSession, alerts.gstAlarms, alerts.kycAlarms]);
+  }, [erpSession, isMasterSystemEnabled, alerts.gstAlarms, alerts.kycAlarms]);
 
   // Continuous 8h -> 1h E-Way Bill Countdown Alarm (stops once Unloading Date or Delivered POD is saved)
   useEffect(() => {
-    if (!erpSession || eway8hAlarms.length === 0) return;
+    if (!erpSession || !isMasterSystemEnabled || eway8hAlarms.length === 0) return;
     const triggerCountdownAlarm = () => {
       const top = eway8hAlarms[0];
       if (!top) return;
@@ -1769,7 +1802,7 @@ export default function App() {
     triggerCountdownAlarm();
     const interval = window.setInterval(triggerCountdownAlarm, 10 * 60_000);
     return () => window.clearInterval(interval);
-  }, [erpSession, eway8hAlarms]);
+  }, [erpSession, isMasterSystemEnabled, eway8hAlarms]);
 
   // Anti-Screenshot & Screen-Capture Privacy Shield across Windows, Tablet & Android
   useEffect(() => {
@@ -1923,6 +1956,7 @@ export default function App() {
         master: 'master',
         lr: 'lr',
         billing: 'billing',
+        billReceivedLedger: 'billing',
         lorryHire: 'lorryHire',
         commission: 'commission',
         bankImport: 'bankImport',
@@ -2563,6 +2597,13 @@ export default function App() {
         },
       },
       {
+        id: 'pg-bill-received',
+        title: 'Bill Received Register / Acknowledgement Ledger',
+        keywords: 'bill received pod acknowledgement stamped register credit due ageing',
+        allowed: hasPermission('billing'),
+        action: () => openOrSwitchTab('billReceivedLedger'),
+      },
+      {
         id: 'pg-qtn',
         title: 'Proforma Rate Quotation (10-Sec Auto-Fill)',
         keywords: 'quotation quote rate proforma',
@@ -2695,7 +2736,7 @@ export default function App() {
             id: `cn-${cn.id}`,
             badge: 'CN/LR',
             title: `${cn.cnNo} · ${cn.truckNo}`,
-            subtitle: `${cn.billingPartyName || cn.consignorName} · ${cn.fromCity}→${cn.toCity} · Preview 4-Copy LR`,
+            subtitle: `${cn.billingPartyName || cn.consignorName} · ${cn.fromCity}→${cn.toCity} · Preview 5-Copy LR`,
             onSelect: async () => {
               const pdf = await generateLR3CopyPDF(cn, companySettings);
               handlePreviewPdf(pdf, 'LR Copy');
@@ -3023,6 +3064,7 @@ export default function App() {
 
     // 2. Billing, CN/DN & Vouchers (Unified Tax Invoice + Credit/Debit Notes + Quotations + 194C + Unified Vouchers)
     { id: 'billing', label: 'Tax Invoice & Credit/Debit Notes', group: '2. Billing, CN/DN & Vouchers', icon: FileSpreadsheet, perm: 'billing' },
+    { id: 'billReceivedLedger', label: 'Bill Received & POD Ledger', group: '2. Billing, CN/DN & Vouchers', icon: PackageCheck, perm: 'billing' },
     { id: 'sidebar_quotation', label: 'Quotation (2-Page Legal)', group: '2. Billing, CN/DN & Vouchers', icon: ClipboardList, perm: 'billing' },
     { id: 'sidebar_194c', label: 'Section 194C Declaration', group: '2. Billing, CN/DN & Vouchers', icon: ShieldCheck, perm: 'billing' },
     { id: 'transactions', label: 'Unified Vouchers & Cash/Bank', group: '2. Billing, CN/DN & Vouchers', icon: ArrowLeftRight, perm: 'accounts' },
@@ -3148,7 +3190,7 @@ export default function App() {
       } else if (intent.targetTab === 'billing') {
         if (intent.targetSubTab) {
           setBillingInitialSubTab(
-            intent.targetSubTab as 'invoice' | 'quotation' | '194c'
+            intent.targetSubTab as 'invoice' | 'quotation' | '194c' | 'billReceivedLedger'
           );
         }
         if (intent.targetDocKind) {
@@ -3173,7 +3215,7 @@ export default function App() {
 
   // Auto-Start Dolphin Voice AI on App Load when Voice is ON (Default ON)
   useEffect(() => {
-    if (!erpSession || !voiceEnabled) {
+    if (!erpSession || !voiceEnabled || !isMasterSystemEnabled) {
       if (voiceStopRef.current) {
         voiceStopRef.current();
         voiceStopRef.current = null;
@@ -3219,11 +3261,11 @@ export default function App() {
       voiceStopRef.current = null;
       setVoiceListening(false);
     };
-  }, [erpSession, voiceEnabled, voiceLangChoice]);
+  }, [erpSession, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
 
   // Spoken Confirmation on Save / Yes / No clicks across all forms when Voice AI is ON
   useEffect(() => {
-    if (!erpSession || !voiceEnabled) return;
+    if (!erpSession || !voiceEnabled || !isMasterSystemEnabled) return;
 
     const onGlobalClick = (ev: MouseEvent) => {
       const target = ev.target as HTMLElement | null;
@@ -3258,7 +3300,54 @@ export default function App() {
       document.removeEventListener('click', onGlobalClick, true);
       window.removeEventListener('drc:form-save', onSaveShortcutEvent);
     };
-  }, [erpSession, voiceEnabled, voiceLangChoice]);
+  }, [erpSession, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
+
+  if (!isMasterSystemEnabled && !isEffectiveMasterAdmin) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
+        <div className="w-full max-w-md bg-white rounded-2xl border-2 border-red-400 shadow-2xl p-6 text-center space-y-4">
+          <DrcTriangleLogo className="w-16 h-16 mx-auto" />
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-100 border border-red-300 text-red-900 text-xs font-extrabold">
+            <Power className="w-4 h-4 text-red-700 shrink-0" />
+            <span>Master System Switch: OFF</span>
+          </div>
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900">
+              System Locked by Master Administrator
+            </h2>
+            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+              Dolphin Road Carriers ERP background tasks, syncs, and staff operations are paused by Admin{' '}
+              (<strong>{activeOperatorLabel}</strong>). Contact Master Admin to switch the system back ON.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            {isMasterAdmin && activeStaffSession && (
+              <button
+                type="button"
+                onClick={() => setActiveStaffSession(null)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0D47A1] hover:bg-[#0A3882] text-white text-xs font-extrabold cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Restore Admin Controls</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                clearErpSession();
+                setIsScreenLocked(false);
+                setErpSession(null);
+                setActiveStaffSession(null);
+              }}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+            >
+              Sign Out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <ErrorBoundary>
@@ -3269,6 +3358,23 @@ export default function App() {
             : 'overflow-x-clip'
         }`}
       >
+      {!isMasterSystemEnabled && isEffectiveMasterAdmin && (
+        <div className="bg-red-700 text-white px-3 py-1.5 text-[11px] font-extrabold flex items-center justify-between gap-2 no-print border-b border-red-900">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Power className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>
+              MASTER SYSTEM SWITCH IS OFF — Background tasks &amp; syncs paused; all non-Admin staff screens are locked.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => openOrSwitchTab('settings')}
+            className="px-2.5 py-0.5 rounded bg-amber-300 hover:bg-amber-200 text-slate-950 font-extrabold cursor-pointer shrink-0"
+          >
+            Open Settings to Turn ON
+          </button>
+        </div>
+      )}
       {voiceFeedbackMsg && (
         <div className="bg-slate-900 text-amber-200 px-3 py-1 text-[11px] font-bold flex items-center justify-between gap-2 no-print border-b border-amber-500/40">
           <span className="truncate">🎙️ {voiceFeedbackMsg}</span>
@@ -4053,18 +4159,32 @@ export default function App() {
                 </button>
               )}
               {hasPermission('billing') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBillingInitialSubTab('invoice');
-                    setBillingFocusNonce((n) => n + 1);
-                    openOrSwitchTab('billing');
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Tax Invoice</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillingInitialSubTab('invoice');
+                      setBillingFocusNonce((n) => n + 1);
+                      openOrSwitchTab('billing');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>Tax Invoice</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openOrSwitchTab('billReceivedLedger')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border cursor-pointer whitespace-nowrap shrink-0 ${
+                      activeTab === 'billReceivedLedger'
+                        ? 'bg-emerald-700 text-white border-emerald-800'
+                        : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-900'
+                    }`}
+                  >
+                    <PackageCheck className="w-3.5 h-3.5" />
+                    <span>Bill Received</span>
+                  </button>
+                </>
               )}
               {hasPermission('master') && (
                 <button
@@ -4621,8 +4741,26 @@ export default function App() {
                 drivers={drivers}
                 lorryHires={visibleLorryHires}
                 company={companySettings}
+                driveAccessToken={driveAccessToken}
+                connectedEmail={connectedEmail}
+                onConnectDrive={() => handleGoogleDriveConnect(true)}
                 pendingCnForInvoice={pendingCnForInvoice}
                 onClearPendingCn={() => setPendingCnForInvoice(null)}
+                onPreviewPdf={handlePreviewPdf}
+                onShowConfirm={handleShowConfirm}
+              />
+            )}
+
+            {activeTab === 'billReceivedLedger' && (
+              <BillReceivedLedgerModule
+                invoices={visibleInvoices}
+                parties={parties}
+                company={companySettings}
+                activeFy={activeFy}
+                readOnly={getSheetAccess('billing') === 'view'}
+                driveAccessToken={driveAccessToken}
+                connectedEmail={connectedEmail}
+                onConnectDrive={() => handleGoogleDriveConnect(true)}
                 onPreviewPdf={handlePreviewPdf}
                 onShowConfirm={handleShowConfirm}
               />
