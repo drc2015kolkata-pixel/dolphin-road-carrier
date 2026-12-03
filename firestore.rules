@@ -93,15 +93,16 @@ service cloud.firestore {
     function isValidParty(data) {
       return data.keys().hasAll(['name', 'partyType', 'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'name', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
+          'id', 'name', 'transportName', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
           'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
           'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
           'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
           'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners', 'additionalBrokers',
-          'openingBalance', 'currentBalance', 'balanceType', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
+          'openingBalance', 'currentBalance', 'balanceType', 'financialYear', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        isValidOptStr(data, 'transportName', 180) &&
         isValidOptStr(data, 'partyCode', 40) &&
         data.partyType in ['Customer', 'Consignor', 'Consignee', 'TruckOwner', 'Broker', 'Vendor'] &&
         isValidOptStr(data, 'roleMode', 4) &&
@@ -134,6 +135,7 @@ service cloud.firestore {
         (data.openingBalance is int || data.openingBalance is float) &&
         (data.currentBalance is int || data.currentBalance is float) &&
         data.balanceType in ['Dr', 'Cr'] &&
+        isValidOptStr(data, 'financialYear', 16) &&
         isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -142,7 +144,7 @@ service cloud.firestore {
 
     function isValidVehicle(data) {
       return data.keys().hasAll(['truckNo', 'ownerName', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'engineNo', 'chassisNo', 'fitnessExpiry', 'insuranceExpiry', 'permitExpiry', 'roadTaxExpiry', 'pucExpiry', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'engineNo', 'chassisNo', 'fitnessExpiry', 'insuranceExpiry', 'permitExpiry', 'nationalPermitExpiry', 'rcExpiry', 'roadTaxExpiry', 'pucExpiry', 'financialYear', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt']) &&
         isValidOptStr(data, 'id', 128) &&
         data.truckNo is string && data.truckNo.size() >= 4 && data.truckNo.size() <= 24 &&
         isValidOptStr(data, 'vehicleType', 80) &&
@@ -156,8 +158,11 @@ service cloud.firestore {
         isValidOptStr(data, 'fitnessExpiry', 20) &&
         isValidOptStr(data, 'insuranceExpiry', 20) &&
         isValidOptStr(data, 'permitExpiry', 20) &&
+        isValidOptStr(data, 'nationalPermitExpiry', 20) &&
+        isValidOptStr(data, 'rcExpiry', 20) &&
         isValidOptStr(data, 'roadTaxExpiry', 20) &&
         isValidOptStr(data, 'pucExpiry', 20) &&
+        isValidOptStr(data, 'financialYear', 16) &&
         isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -166,13 +171,16 @@ service cloud.firestore {
 
     function isValidDriver(data) {
       return data.keys().hasAll(['name', 'dlNo', 'dlExpiry', 'ownerUid', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'fatherName', 'dlNo', 'dlExpiry', 'phone', 'address', 'pinCode', 'country', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'financialYear', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt']) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        isValidOptStr(data, 'fatherName', 140) &&
         data.dlNo is string && data.dlNo.size() >= 4 && data.dlNo.size() <= 40 &&
         data.dlExpiry is string && data.dlExpiry.size() <= 20 &&
         isValidOptStr(data, 'phone', 30) &&
         isValidOptStr(data, 'address', 300) &&
+        isValidOptStr(data, 'pinCode', 20) &&
+        isValidOptStr(data, 'country', 40) &&
         isValidOptStr(data, 'aadhaarNo', 24) &&
         isValidOptStr(data, 'panNo', 15) &&
         isValidOptStr(data, 'bankName', 120) &&
@@ -181,6 +189,7 @@ service cloud.firestore {
         isValidOptStr(data, 'roleMode', 4) &&
         isValidOptNum(data, 'tdsRatePct') &&
         isValidOptList(data, 'additionalDrivers', 20) &&
+        isValidOptStr(data, 'financialYear', 16) &&
         isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
@@ -883,21 +892,38 @@ service cloud.firestore {
     function isValidLogisticsParty(data) {
       return data.keys().hasAll(['name', 'partyType', 'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'name', 'partyType', 'address', 'gstin', 'pan', 'phone', 'email', 'branchCode',
-          'openingBalance', 'currentBalance', 'balanceType', 'ownerUid', 'createdAt', 'updatedAt'
+          'id', 'name', 'transportName', 'partyType', 'address', 'city', 'pinCode', 'country',
+          'stateCode', 'stateName', 'gstStateCode', 'gstStateName',
+          'gstin', 'pan', 'aadhaarNo', 'bankName', 'bankAccountNo', 'bankIfsc',
+          'phone', 'email', 'branchCode', 'financialYear',
+          'openingBalance', 'currentBalance', 'balanceType', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 180 &&
+        isValidOptStr(data, 'transportName', 180) &&
         data.partyType in ['Customer', 'Consignor', 'Consignee', 'Broker', 'DeliveryAgent', 'Vendor'] &&
         isValidOptStr(data, 'address', 400) &&
+        isValidOptStr(data, 'city', 100) &&
+        isValidOptStr(data, 'pinCode', 20) &&
+        isValidOptStr(data, 'country', 40) &&
+        isValidOptStr(data, 'stateCode', 10) &&
+        isValidOptStr(data, 'stateName', 80) &&
+        isValidOptStr(data, 'gstStateCode', 10) &&
+        isValidOptStr(data, 'gstStateName', 80) &&
         isValidOptStr(data, 'gstin', 20) &&
         isValidOptStr(data, 'pan', 15) &&
+        isValidOptStr(data, 'aadhaarNo', 24) &&
+        isValidOptStr(data, 'bankName', 120) &&
+        isValidOptStr(data, 'bankAccountNo', 40) &&
+        isValidOptStr(data, 'bankIfsc', 20) &&
         isValidOptStr(data, 'phone', 30) &&
         isValidOptStr(data, 'email', 160) &&
         isValidOptStr(data, 'branchCode', 32) &&
+        isValidOptStr(data, 'financialYear', 16) &&
         (data.openingBalance is int || data.openingBalance is float) &&
         (data.currentBalance is int || data.currentBalance is float) &&
         data.balanceType in ['Dr', 'Cr'] &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -906,8 +932,10 @@ service cloud.firestore {
     function isValidLogisticsVehicle(data) {
       return data.keys().hasAll(['truckNo', 'ownerName', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'fitnessExpiry',
-          'insuranceExpiry', 'permitExpiry', 'roadTaxExpiry', 'pucExpiry', 'branchCode',
+          'id', 'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone',
+          'engineNo', 'chassisNo', 'fitnessExpiry',
+          'insuranceExpiry', 'permitExpiry', 'nationalPermitExpiry', 'rcExpiry', 'roadTaxExpiry', 'pucExpiry',
+          'branchCode', 'financialYear', 'extra_data',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
@@ -918,12 +946,18 @@ service cloud.firestore {
         isValidOptStr(data, 'vehicleColor', 60) &&
         data.ownerName is string && data.ownerName.size() <= 140 &&
         isValidOptStr(data, 'ownerPhone', 30) &&
+        isValidOptStr(data, 'engineNo', 40) &&
+        isValidOptStr(data, 'chassisNo', 40) &&
         isValidOptStr(data, 'fitnessExpiry', 20) &&
         isValidOptStr(data, 'insuranceExpiry', 20) &&
         isValidOptStr(data, 'permitExpiry', 20) &&
+        isValidOptStr(data, 'nationalPermitExpiry', 20) &&
+        isValidOptStr(data, 'rcExpiry', 20) &&
         isValidOptStr(data, 'roadTaxExpiry', 20) &&
         isValidOptStr(data, 'pucExpiry', 20) &&
         isValidOptStr(data, 'branchCode', 32) &&
+        isValidOptStr(data, 'financialYear', 16) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -932,16 +966,28 @@ service cloud.firestore {
     function isValidLogisticsDriver(data) {
       return data.keys().hasAll(['name', 'dlNo', 'dlExpiry', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'name', 'dlNo', 'dlExpiry', 'phone', 'address', 'branchCode',
+          'id', 'name', 'fatherName', 'dlNo', 'dlExpiry', 'phone', 'address', 'pinCode', 'country',
+          'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc',
+          'branchCode', 'financialYear', 'extra_data',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        isValidOptStr(data, 'fatherName', 140) &&
         data.dlNo is string && data.dlNo.size() >= 4 && data.dlNo.size() <= 40 &&
         data.dlExpiry is string && data.dlExpiry.size() <= 20 &&
         isValidOptStr(data, 'phone', 30) &&
         isValidOptStr(data, 'address', 300) &&
+        isValidOptStr(data, 'pinCode', 20) &&
+        isValidOptStr(data, 'country', 40) &&
+        isValidOptStr(data, 'aadhaarNo', 24) &&
+        isValidOptStr(data, 'panNo', 15) &&
+        isValidOptStr(data, 'bankName', 120) &&
+        isValidOptStr(data, 'bankAccountNo', 40) &&
+        isValidOptStr(data, 'bankIfsc', 20) &&
         isValidOptStr(data, 'branchCode', 32) &&
+        isValidOptStr(data, 'financialYear', 16) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -950,29 +996,40 @@ service cloud.firestore {
     function isValidLogisticsDocket(data) {
       return data.keys().hasAll(['docketNo', 'docketDate', 'originBranch', 'destBranch', 'payMode', 'consignorName', 'consigneeName', 'totalAmount', 'stockStage', 'billed', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'docketNo', 'docketDate', 'financialYear', 'originBranch', 'destBranch',
-          'deliveryMode', 'payMode', 'consignorName', 'consignorAddress', 'consignorGstin',
-          'consigneeName', 'consigneeAddress', 'consigneeGstin', 'billingPartyName',
+          'id', 'division', 'docketNo', 'docketDate', 'financialYear', 'billedAtBranch',
+          'originBranch', 'originPinCode', 'originCountry', 'destBranch', 'destPinCode', 'destCountry',
+          'deliveryMode', 'payMode', 'consignorName', 'consignorAddress', 'consignorPinCode', 'consignorCountry', 'consignorGstin',
+          'consigneeName', 'consigneeAddress', 'consigneePinCode', 'consigneeCountry', 'consigneeGstin', 'billingPartyName',
           'packages', 'packingType', 'goodsDesc', 'actualWeightKg', 'chargedWeightKg',
           'rateBasis', 'ratePerUnit', 'baseFreight', 'fovCharge', 'docketCharge', 'hamaliCharge', 'doorCharge',
           'gstRate', 'cgstAmt', 'sgstAmt', 'igstAmt', 'reverseCharge', 'totalAmount',
-          'ewayBillNo', 'ewayBillValidUpto', 'valueOfGoods', 'stockStage', 'godownRack', 'godownBranch',
+          'ewayBillNo', 'ewayBillValidUpto', 'ewayPlace', 'ewayPinCode', 'valueOfGoods', 'stockStage', 'godownRack', 'godownBranch',
           'manifestId', 'manifestNo', 'invoiceId', 'billed', 'podImageDataUrl', 'podDate', 'remarks',
-          'branchCode', 'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
+          'branchCode', 'createdByStaff', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
+        isValidOptStr(data, 'division', 20) &&
         data.docketNo is string && data.docketNo.size() >= 2 && data.docketNo.size() <= 40 &&
         data.docketDate is string && data.docketDate.size() >= 8 && data.docketDate.size() <= 20 &&
         isValidOptStr(data, 'financialYear', 16) &&
+        isValidOptStr(data, 'billedAtBranch', 80) &&
         data.originBranch is string && data.originBranch.size() <= 32 &&
+        isValidOptStr(data, 'originPinCode', 20) &&
+        isValidOptStr(data, 'originCountry', 40) &&
         data.destBranch is string && data.destBranch.size() <= 32 &&
+        isValidOptStr(data, 'destPinCode', 20) &&
+        isValidOptStr(data, 'destCountry', 40) &&
         isValidOptStr(data, 'deliveryMode', 30) &&
         data.payMode in ['Paid', 'To-Pay', 'TBB'] &&
         data.consignorName is string && data.consignorName.size() <= 180 &&
         isValidOptStr(data, 'consignorAddress', 350) &&
+        isValidOptStr(data, 'consignorPinCode', 20) &&
+        isValidOptStr(data, 'consignorCountry', 40) &&
         isValidOptStr(data, 'consignorGstin', 24) &&
         data.consigneeName is string && data.consigneeName.size() <= 180 &&
         isValidOptStr(data, 'consigneeAddress', 350) &&
+        isValidOptStr(data, 'consigneePinCode', 20) &&
+        isValidOptStr(data, 'consigneeCountry', 40) &&
         isValidOptStr(data, 'consigneeGstin', 24) &&
         isValidOptStr(data, 'billingPartyName', 180) &&
         isValidOptNum(data, 'packages') &&
@@ -995,6 +1052,8 @@ service cloud.firestore {
         (data.totalAmount is int || data.totalAmount is float) &&
         isValidOptStr(data, 'ewayBillNo', 60) &&
         isValidOptStr(data, 'ewayBillValidUpto', 30) &&
+        isValidOptStr(data, 'ewayPlace', 120) &&
+        isValidOptStr(data, 'ewayPinCode', 20) &&
         isValidOptNum(data, 'valueOfGoods') &&
         data.stockStage in ['Origin Godown', 'Manifested / In Transit', 'Destination Godown', 'Out for Delivery', 'Delivered'] &&
         isValidOptStr(data, 'godownRack', 40) &&
@@ -1008,6 +1067,7 @@ service cloud.firestore {
         isValidOptStr(data, 'remarks', 500) &&
         isValidOptStr(data, 'branchCode', 32) &&
         isValidOptStr(data, 'createdByStaff', 64) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1016,13 +1076,14 @@ service cloud.firestore {
     function isValidLogisticsManifest(data) {
       return data.keys().hasAll(['manifestNo', 'manifestDate', 'fromBranch', 'toBranch', 'truckNo', 'docketIds', 'status', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'manifestNo', 'manifestDate', 'financialYear', 'fromBranch', 'toBranch',
+          'id', 'division', 'manifestNo', 'manifestDate', 'financialYear', 'fromBranch', 'toBranch',
           'truckNo', 'driverName', 'driverPhone', 'brokerName', 'docketIds', 'docketNos',
           'totalPkgs', 'totalWeightKg', 'totalTopayAmount', 'hireAmount', 'advancePaid',
-          'balancePayable', 'status', 'arrivalDate', 'remarks', 'branchCode', 'createdByStaff',
+          'balancePayable', 'status', 'arrivalDate', 'remarks', 'branchCode', 'createdByStaff', 'extra_data',
           'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
+        isValidOptStr(data, 'division', 20) &&
         data.manifestNo is string && data.manifestNo.size() >= 2 && data.manifestNo.size() <= 40 &&
         data.manifestDate is string && data.manifestDate.size() >= 8 && data.manifestDate.size() <= 20 &&
         isValidOptStr(data, 'financialYear', 16) &&
@@ -1045,6 +1106,7 @@ service cloud.firestore {
         isValidOptStr(data, 'remarks', 500) &&
         isValidOptStr(data, 'branchCode', 32) &&
         isValidOptStr(data, 'createdByStaff', 64) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1053,13 +1115,14 @@ service cloud.firestore {
     function isValidLogisticsInvoice(data) {
       return data.keys().hasAll(['docType', 'docNo', 'docDate', 'partyName', 'grandTotal', 'paidAmount', 'status', 'docketRows', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'docType', 'docNo', 'docDate', 'financialYear', 'linkedDocNo', 'partyName',
+          'id', 'division', 'docType', 'docNo', 'docDate', 'financialYear', 'linkedDocNo', 'partyName',
           'partyAddress', 'partyGstin', 'partyPan', 'sac', 'reverseCharge', 'interstate',
           'gstRate', 'taxableAmount', 'cgstAmt', 'sgstAmt', 'igstAmt', 'grandTotal',
           'paidAmount', 'status', 'docketRows', 'selectedBankId', 'remarks', 'branchCode',
-          'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
+          'createdByStaff', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
+        isValidOptStr(data, 'division', 20) &&
         data.docType in ['Tax Invoice', 'Credit Note', 'Debit Note'] &&
         data.docNo is string && data.docNo.size() >= 2 && data.docNo.size() <= 40 &&
         data.docDate is string && data.docDate.size() >= 8 && data.docDate.size() <= 20 &&
@@ -1085,6 +1148,7 @@ service cloud.firestore {
         isValidOptStr(data, 'remarks', 500) &&
         isValidOptStr(data, 'branchCode', 32) &&
         isValidOptStr(data, 'createdByStaff', 64) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1093,11 +1157,12 @@ service cloud.firestore {
     function isValidLogisticsLedger(data) {
       return data.keys().hasAll(['voucherNo', 'voucherDate', 'voucherType', 'partyName', 'amount', 'paymentMode', 'narration', 'ownerUid', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly([
-          'id', 'voucherNo', 'voucherDate', 'financialYear', 'voucherType', 'partyName',
+          'id', 'division', 'voucherNo', 'voucherDate', 'financialYear', 'voucherType', 'partyName',
           'amount', 'tdsAmount', 'paymentMode', 'upiRefId', 'utrNo', 'chequeNo', 'linkedDocNo',
-          'narration', 'branchCode', 'createdByStaff', 'ownerUid', 'createdAt', 'updatedAt'
+          'narration', 'branchCode', 'createdByStaff', 'extra_data', 'ownerUid', 'createdAt', 'updatedAt'
         ]) &&
         isValidOptStr(data, 'id', 128) &&
+        isValidOptStr(data, 'division', 20) &&
         data.voucherNo is string && data.voucherNo.size() >= 2 && data.voucherNo.size() <= 40 &&
         data.voucherDate is string && data.voucherDate.size() >= 8 && data.voucherDate.size() <= 20 &&
         isValidOptStr(data, 'financialYear', 16) &&
@@ -1113,6 +1178,7 @@ service cloud.firestore {
         data.narration is string && data.narration.size() <= 300 &&
         isValidOptStr(data, 'branchCode', 32) &&
         isValidOptStr(data, 'createdByStaff', 64) &&
+        isValidOptMap(data, 'extra_data', 150) &&
         data.ownerUid is string && data.ownerUid.size() >= 6 && data.ownerUid.size() <= 128 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1164,12 +1230,12 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
+            'name', 'transportName', 'partyCode', 'partyType', 'roleMode', 'tdsRatePct', 'address', 'city', 'pinCode', 'country',
             'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'contactPerson',
             'gstin', 'pan', 'aadhaarNo', 'tradeLicenseNo',
             'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'preferredChannel',
             'firstOwnerName', 'secondOwnerName', 'deedNo', 'deedDate', 'additionalOwners', 'additionalBrokers',
-            'openingBalance', 'currentBalance', 'balanceType', 'extra_data', 'updatedAt'
+            'openingBalance', 'currentBalance', 'balanceType', 'financialYear', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(partyId) && isOwnerOrAdmin();
@@ -1187,7 +1253,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'engineNo', 'chassisNo', 'fitnessExpiry', 'insuranceExpiry', 'permitExpiry', 'roadTaxExpiry', 'pucExpiry', 'extra_data', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'engineNo', 'chassisNo', 'fitnessExpiry', 'insuranceExpiry', 'permitExpiry', 'nationalPermitExpiry', 'rcExpiry', 'roadTaxExpiry', 'pucExpiry', 'financialYear', 'extra_data', 'updatedAt'])
         );
       allow delete: if isValidId(vehicleId) && isOwnerOrAdmin();
     }
@@ -1204,7 +1270,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'dlNo', 'dlExpiry', 'phone', 'address', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'extra_data', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'fatherName', 'dlNo', 'dlExpiry', 'phone', 'address', 'pinCode', 'country', 'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc', 'roleMode', 'tdsRatePct', 'additionalDrivers', 'financialYear', 'extra_data', 'updatedAt'])
         );
       allow delete: if isValidId(driverId) && isOwnerOrAdmin();
     }
@@ -1490,8 +1556,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'partyType', 'address', 'gstin', 'pan', 'phone', 'email', 'branchCode',
-            'openingBalance', 'currentBalance', 'balanceType', 'updatedAt'
+            'name', 'transportName', 'partyType', 'address', 'city', 'pinCode', 'country',
+            'stateCode', 'stateName', 'gstStateCode', 'gstStateName', 'gstin', 'pan', 'aadhaarNo',
+            'bankName', 'bankAccountNo', 'bankIfsc', 'phone', 'email', 'branchCode', 'financialYear',
+            'openingBalance', 'currentBalance', 'balanceType', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(partyId) && isOwnerOrAdmin();
@@ -1510,8 +1578,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone', 'fitnessExpiry',
-            'insuranceExpiry', 'permitExpiry', 'roadTaxExpiry', 'pucExpiry', 'branchCode', 'updatedAt'
+            'truckNo', 'vehicleType', 'vehicleMake', 'bodyType', 'vehicleColor', 'ownerName', 'ownerPhone',
+            'engineNo', 'chassisNo', 'fitnessExpiry',
+            'insuranceExpiry', 'permitExpiry', 'nationalPermitExpiry', 'rcExpiry', 'roadTaxExpiry', 'pucExpiry',
+            'branchCode', 'financialYear', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(vehicleId) && isOwnerOrAdmin();
@@ -1530,7 +1600,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'dlNo', 'dlExpiry', 'phone', 'address', 'branchCode', 'updatedAt'
+            'name', 'fatherName', 'dlNo', 'dlExpiry', 'phone', 'address', 'pinCode', 'country',
+            'aadhaarNo', 'panNo', 'bankName', 'bankAccountNo', 'bankIfsc',
+            'branchCode', 'financialYear', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(driverId) && isOwnerOrAdmin();
@@ -1549,14 +1621,16 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'docketDate', 'financialYear', 'originBranch', 'destBranch', 'deliveryMode', 'payMode',
-            'consignorName', 'consignorAddress', 'consignorGstin', 'consigneeName', 'consigneeAddress',
-            'consigneeGstin', 'billingPartyName', 'packages', 'packingType', 'goodsDesc',
+            'division', 'docketDate', 'financialYear', 'billedAtBranch', 'originBranch', 'originPinCode', 'originCountry',
+            'destBranch', 'destPinCode', 'destCountry', 'deliveryMode', 'payMode',
+            'consignorName', 'consignorAddress', 'consignorPinCode', 'consignorCountry', 'consignorGstin',
+            'consigneeName', 'consigneeAddress', 'consigneePinCode', 'consigneeCountry', 'consigneeGstin',
+            'billingPartyName', 'packages', 'packingType', 'goodsDesc',
             'actualWeightKg', 'chargedWeightKg', 'rateBasis', 'ratePerUnit', 'baseFreight',
             'fovCharge', 'docketCharge', 'hamaliCharge', 'doorCharge', 'gstRate', 'cgstAmt', 'sgstAmt', 'igstAmt',
-            'reverseCharge', 'totalAmount', 'ewayBillNo', 'ewayBillValidUpto', 'valueOfGoods',
+            'reverseCharge', 'totalAmount', 'ewayBillNo', 'ewayBillValidUpto', 'ewayPlace', 'ewayPinCode', 'valueOfGoods',
             'stockStage', 'godownRack', 'godownBranch', 'manifestId', 'manifestNo', 'invoiceId',
-            'billed', 'podImageDataUrl', 'podDate', 'remarks', 'branchCode', 'updatedAt'
+            'billed', 'podImageDataUrl', 'podDate', 'remarks', 'branchCode', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(docketId) && isOwnerOrAdmin();
@@ -1575,10 +1649,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'manifestDate', 'financialYear', 'fromBranch', 'toBranch', 'truckNo', 'driverName',
+            'division', 'manifestDate', 'financialYear', 'fromBranch', 'toBranch', 'truckNo', 'driverName',
             'driverPhone', 'brokerName', 'docketIds', 'docketNos', 'totalPkgs', 'totalWeightKg',
             'totalTopayAmount', 'hireAmount', 'advancePaid', 'balancePayable', 'status',
-            'arrivalDate', 'remarks', 'branchCode', 'updatedAt'
+            'arrivalDate', 'remarks', 'branchCode', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(manifestId) && isOwnerOrAdmin();
@@ -1597,9 +1671,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'docDate', 'financialYear', 'linkedDocNo', 'partyName', 'partyAddress', 'partyGstin', 'partyPan',
+            'division', 'docDate', 'financialYear', 'linkedDocNo', 'partyName', 'partyAddress', 'partyGstin', 'partyPan',
             'sac', 'reverseCharge', 'interstate', 'gstRate', 'taxableAmount', 'cgstAmt', 'sgstAmt', 'igstAmt',
-            'grandTotal', 'paidAmount', 'status', 'docketRows', 'selectedBankId', 'remarks', 'branchCode', 'updatedAt'
+            'grandTotal', 'paidAmount', 'status', 'docketRows', 'selectedBankId', 'remarks', 'branchCode', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(invoiceId) && isOwnerOrAdmin();
@@ -1618,8 +1692,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'voucherDate', 'financialYear', 'voucherType', 'partyName', 'amount', 'tdsAmount',
-            'paymentMode', 'upiRefId', 'utrNo', 'chequeNo', 'linkedDocNo', 'narration', 'branchCode', 'updatedAt'
+            'division', 'voucherDate', 'financialYear', 'voucherType', 'partyName', 'amount', 'tdsAmount',
+            'paymentMode', 'upiRefId', 'utrNo', 'chequeNo', 'linkedDocNo', 'narration', 'branchCode', 'extra_data', 'updatedAt'
           ])
         );
       allow delete: if isValidId(entryId) && isOwnerOrAdmin();

@@ -24,6 +24,7 @@ import {
   LogisticsManifest,
   LogisticsParty,
   LogisticsVehicle,
+  makeDivisionDocId,
 } from '../types/erp';
 import { removeDocument, restoreLogisticsBackupBundle, upsertDocument } from '../lib/firestoreStore';
 import { daysUntilDate, formatDateDDMMYYYY } from '../lib/formatters';
@@ -44,7 +45,12 @@ import {
   VEHICLE_COLOR_OPTIONS,
   VEHICLE_MAKE_OPTIONS,
 } from '../lib/dropdownMasterStore';
-import { validateIndianGstin, validateSafeUploadFile } from '../lib/gstinValidator';
+import {
+  GST_STATE_CODE_OPTIONS,
+  inferGstStateCodeAndName,
+  validateIndianGstin,
+  validateSafeUploadFile,
+} from '../lib/gstinValidator';
 import { GstinInputField } from './GstinInputField';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import { PinCountryInputs, useAutoPinLookup } from './CityPinCountryAutoFill';
@@ -97,10 +103,16 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
 
   // Party form
   const [pName, setPName] = useState('');
+  const [pTransportName, setPTransportName] = useState('');
   const [pType, setPType] = useState<LogisticsParty['partyType']>('Customer');
   const [pGstin, setPGstin] = useState('');
+  const [pPan, setPPan] = useState('');
+  const [pAadhaar, setPAadhaar] = useState('');
   const [pPhone, setPPhone] = useState('');
   const [pAddress, setPAddress] = useState('');
+  const [pCity, setPCity] = useState('');
+  const [pStateCode, setPStateCode] = useState('19');
+  const [pStateName, setPStateName] = useState('West Bengal');
   const [pPinCode, setPPinCode] = useState('');
   const [pCountry, setPCountry] = useState<SupportedCountry>('India');
   const [pEmail, setPEmail] = useState('');
@@ -113,6 +125,8 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const [vType, setVType] = useState('14FT Closed Container');
   const [vOwner, setVOwner] = useState('');
   const [vPhone, setVPhone] = useState('');
+  const [vEngine, setVEngine] = useState('');
+  const [vChassis, setVChassis] = useState('');
   const [vFit, setVFit] = useState('');
   const [vIns, setVIns] = useState('');
   const [vPermit, setVPermit] = useState('');
@@ -121,9 +135,12 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
 
   // Driver form
   const [dName, setDName] = useState('');
+  const [dFatherName, setDFatherName] = useState('');
   const [dDlNo, setDDlNo] = useState('');
   const [dDlExp, setDDlExp] = useState('');
   const [dPhone, setDPhone] = useState('');
+  const [dAadhaar, setDAadhaar] = useState('');
+  const [dPan, setDPan] = useState('');
   const [dAddr, setDAddr] = useState('');
   const [dPinCode, setDPinCode] = useState('');
   const [dCountry, setDCountry] = useState<SupportedCountry>('India');
@@ -145,24 +162,36 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const handleSaveParty = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pName.trim()) return;
-    if (pGstin.trim()) {
-      const gstCheck = validateIndianGstin(pGstin);
+    const normGstin = pGstin.trim().toUpperCase();
+    if (normGstin) {
+      const gstCheck = validateIndianGstin(normGstin);
       if (!gstCheck.valid) {
         playAlertBeep();
         setDriveStatus(`Blocked Save: Party GSTIN invalid — ${gstCheck.error}`);
         return;
       }
     }
-    const id = `lpty_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const inferredState = inferGstStateCodeAndName({ gstin: normGstin, address: pAddress.trim() });
+    const finalStateCode = (pStateCode || inferredState.code || '').trim();
+    const matchedOpt = GST_STATE_CODE_OPTIONS.find((s) => s.code === finalStateCode);
+    const finalStateName = pStateName.trim() || matchedOpt?.name || inferredState.name || '';
+    const derivedPan = pPan.trim().toUpperCase() || (normGstin.length >= 12 ? normGstin.slice(2, 12) : '');
+    const id = makeDivisionDocId(divisionMode, 'lpty');
     await upsertDocument(
       'logistics_parties',
       id,
       {
         name: pName.trim(),
+        ...(pTransportName.trim() ? { transportName: pTransportName.trim() } : {}),
         partyType: pType,
-        gstin: pGstin.trim().toUpperCase(),
+        gstin: normGstin,
+        ...(derivedPan ? { pan: derivedPan } : {}),
+        ...(pAadhaar.trim() ? { aadhaarNo: pAadhaar.trim() } : {}),
         phone: pPhone.trim(),
         address: pAddress.trim(),
+        ...(pCity.trim() ? { city: pCity.trim() } : {}),
+        ...(finalStateCode ? { stateCode: finalStateCode, gstStateCode: finalStateCode } : {}),
+        ...(finalStateName ? { stateName: finalStateName, gstStateName: finalStateName } : {}),
         pinCode: pPinCode.trim(),
         country: pCountry,
         email: pEmail.trim(),
@@ -175,9 +204,13 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
       true
     );
     setPName('');
+    setPTransportName('');
     setPGstin('');
+    setPPan('');
+    setPAadhaar('');
     setPPhone('');
     setPAddress('');
+    setPCity('');
     setPPinCode('');
     setPCountry('India');
     setPEmail('');
@@ -186,7 +219,7 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!vTruckNo.trim() || !vOwner.trim()) return;
-    const id = `lveh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = makeDivisionDocId(divisionMode, 'lveh');
     await upsertDocument(
       'logistics_vehicles',
       id,
@@ -198,6 +231,8 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
         vehicleType: vType.trim() || vBodyType.trim(),
         ownerName: vOwner.trim(),
         ownerPhone: vPhone.trim(),
+        ...(vEngine.trim() ? { engineNo: vEngine.trim().toUpperCase() } : {}),
+        ...(vChassis.trim() ? { chassisNo: vChassis.trim().toUpperCase() } : {}),
         fitnessExpiry: vFit,
         insuranceExpiry: vIns,
         permitExpiry: vPermit,
@@ -213,20 +248,25 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
     setVColor('');
     setVOwner('');
     setVPhone('');
+    setVEngine('');
+    setVChassis('');
   };
 
   const handleSaveDriver = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dName.trim() || !dDlNo.trim()) return;
-    const id = `ldrv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const id = makeDivisionDocId(divisionMode, 'ldrv');
     await upsertDocument(
       'logistics_drivers',
       id,
       {
         name: dName.trim(),
+        ...(dFatherName.trim() ? { fatherName: dFatherName.trim() } : {}),
         dlNo: dDlNo.trim().toUpperCase(),
         dlExpiry: dDlExp,
         phone: dPhone.trim(),
+        ...(dAadhaar.trim() ? { aadhaarNo: dAadhaar.trim() } : {}),
+        ...(dPan.trim() ? { panNo: dPan.trim().toUpperCase() } : {}),
         address: dAddr.trim(),
         pinCode: dPinCode.trim(),
         country: dCountry,
@@ -236,9 +276,12 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
       true
     );
     setDName('');
+    setDFatherName('');
     setDDlNo('');
     setDDlExp('');
     setDPhone('');
+    setDAadhaar('');
+    setDPan('');
     setDAddr('');
     setDPinCode('');
     setDCountry('India');
@@ -413,13 +456,19 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 onSubmit={handleSaveParty}
                 className="xl:col-span-4 bg-white rounded-xl border border-slate-200 p-4 space-y-2.5 text-xs shadow-sm"
               >
-                <h4 className="font-extrabold text-slate-900">Add Logistics Party / Broker</h4>
+                <h4 className="font-extrabold text-slate-900">Add {divisionMeta.shortLabel} Party / Broker</h4>
                 <input
                   required
                   value={pName}
                   onChange={(e) => setPName(e.target.value)}
                   placeholder="Party / Company / Broker Name*"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-semibold"
+                />
+                <input
+                  value={pTransportName}
+                  onChange={(e) => setPTransportName(e.target.value)}
+                  placeholder="Transport / Agency Name (if Broker/Vendor)"
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
                 />
                 <div className="grid grid-cols-2 gap-2">
                   <SearchableSelect
@@ -446,10 +495,29 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 <GstinInputField
                   label="GSTIN (optional)"
                   value={pGstin}
-                  onChange={setPGstin}
+                  onChange={(val) => {
+                    setPGstin(val);
+                    const inf = inferGstStateCodeAndName({ gstin: val, address: pAddress });
+                    if (inf.code) setPStateCode(inf.code);
+                    if (inf.name) setPStateName(inf.name);
+                  }}
                   placeholder="15-char GSTIN (optional)"
                   compact
                 />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={pPan}
+                    onChange={(e) => setPPan(e.target.value.toUpperCase())}
+                    placeholder="PAN No (10-char)"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
+                  />
+                  <input
+                    value={pAadhaar}
+                    onChange={(e) => setPAadhaar(e.target.value)}
+                    placeholder="Aadhaar / ID No"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  />
+                </div>
                 <input
                   value={pEmail}
                   onChange={(e) => setPEmail(e.target.value)}
@@ -459,9 +527,32 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 <input
                   value={pAddress}
                   onChange={(e) => setPAddress(e.target.value)}
-                  placeholder="Address / City (auto-fills PIN)"
+                  placeholder="Street Address"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300"
                 />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={pCity}
+                    onChange={(e) => setPCity(e.target.value)}
+                    placeholder="City / Town"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                  />
+                  <SearchableSelect
+                    ariaLabel="State Code & Name"
+                    value={pStateCode}
+                    onChange={(code) => {
+                      setPStateCode(code);
+                      const opt = GST_STATE_CODE_OPTIONS.find((s) => s.code === code);
+                      if (opt) setPStateName(opt.name);
+                    }}
+                    options={GST_STATE_CODE_OPTIONS.map((s) => ({
+                      value: s.code,
+                      label: `${s.code} - ${s.name}`,
+                    }))}
+                    triggerClassName="!py-1.5"
+                    searchPlaceholder="Search state..."
+                  />
+                </div>
                 <PinCountryInputs
                   pinCode={pPinCode}
                   country={pCountry}
@@ -474,7 +565,7 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                   className="w-full inline-flex items-center justify-center gap-1 py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] text-white font-extrabold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Save Logistics Party</span>
+                  <span>Save {divisionMeta.shortLabel} Party</span>
                 </button>
               </form>
 
@@ -482,26 +573,38 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 text-slate-700">
                     <tr>
-                      <th className="px-3 py-2 text-left">Name</th>
+                      <th className="px-3 py-2 text-left">Name &amp; Transport</th>
                       <th className="px-3 py-2 text-left">Type</th>
+                      <th className="px-3 py-2 text-left">City / State / PIN</th>
                       <th className="px-3 py-2 text-left">Phone &amp; Email</th>
-                      <th className="px-3 py-2 text-left">GSTIN</th>
+                      <th className="px-3 py-2 text-left">GSTIN / PAN</th>
                       <th className="px-3 py-2 text-right">Del</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {parties.map((p) => (
                       <tr key={p.id}>
-                        <td className="px-3 py-2 font-bold text-slate-900">{p.name}</td>
+                        <td className="px-3 py-2">
+                          <div className="font-bold text-slate-900">{p.name}</div>
+                          {p.transportName && (
+                            <div className="text-[10px] font-semibold text-indigo-700">{p.transportName}</div>
+                          )}
+                        </td>
                         <td className="px-3 py-2">
                           <span className="px-2 py-0.5 rounded bg-teal-50 text-teal-800 text-[10px] font-bold">
                             {p.partyType}
                           </span>
                         </td>
+                        <td className="px-3 py-2 text-[11px] text-slate-700">
+                          {[p.city, p.stateName, p.pinCode].filter(Boolean).join(', ') || p.address || '-'}
+                        </td>
                         <td className="px-3 py-2 font-mono-num text-[11px]">
                           {p.phone || '-'} {p.email ? `· ${p.email}` : ''}
                         </td>
-                        <td className="px-3 py-2 font-mono-num text-[11px]">{p.gstin || 'URD'}</td>
+                        <td className="px-3 py-2 font-mono-num text-[11px]">
+                          <div>{p.gstin || 'URD'}</div>
+                          {p.pan && <div className="text-[10px] text-slate-500">PAN: {p.pan}</div>}
+                        </td>
                         <td className="px-3 py-2 text-right">
                           <button
                             type="button"
@@ -586,6 +689,20 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                     onChange={(e) => setVPhone(e.target.value)}
                     placeholder="Owner Phone"
                     className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={vEngine}
+                    onChange={(e) => setVEngine(e.target.value.toUpperCase())}
+                    placeholder="Engine No"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
+                  />
+                  <input
+                    value={vChassis}
+                    onChange={(e) => setVChassis(e.target.value.toUpperCase())}
+                    placeholder="Chassis No"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
                   />
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -686,13 +803,19 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 onSubmit={handleSaveDriver}
                 className="xl:col-span-4 bg-white rounded-xl border border-slate-200 p-4 space-y-2.5 text-xs shadow-sm"
               >
-                <h4 className="font-extrabold text-slate-900">Add Logistics Driver</h4>
+                <h4 className="font-extrabold text-slate-900">Add {divisionMeta.shortLabel} Driver</h4>
                 <input
                   required
                   value={dName}
                   onChange={(e) => setDName(e.target.value)}
                   placeholder="Driver Name*"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-semibold"
+                />
+                <input
+                  value={dFatherName}
+                  onChange={(e) => setDFatherName(e.target.value)}
+                  placeholder="Father Name (S/o)"
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
                 />
                 <input
                   required
@@ -717,6 +840,20 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                   placeholder="Mobile No"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
                 />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    value={dAadhaar}
+                    onChange={(e) => setDAadhaar(e.target.value)}
+                    placeholder="Aadhaar / ID No"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
+                  />
+                  <input
+                    value={dPan}
+                    onChange={(e) => setDPan(e.target.value.toUpperCase())}
+                    placeholder="PAN No"
+                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
+                  />
+                </div>
                 <input
                   value={dAddr}
                   onChange={(e) => setDAddr(e.target.value)}
@@ -734,7 +871,7 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                   type="submit"
                   className="w-full py-2 rounded-lg bg-[#0F766E] hover:bg-[#0D9488] text-white font-extrabold cursor-pointer"
                 >
-                  Save Logistics Driver
+                  Save {divisionMeta.shortLabel} Driver
                 </button>
               </form>
 
@@ -742,8 +879,9 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 text-slate-700">
                     <tr>
-                      <th className="px-3 py-2 text-left">Driver Name</th>
+                      <th className="px-3 py-2 text-left">Driver &amp; Father Name</th>
                       <th className="px-3 py-2 text-left">D/L No &amp; Expiry</th>
+                      <th className="px-3 py-2 text-left">Aadhaar / PAN</th>
                       <th className="px-3 py-2 text-left">Phone</th>
                       <th className="px-3 py-2 text-right">Del</th>
                     </tr>
@@ -754,12 +892,19 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                       const isAlert = days !== null && days <= 15;
                       return (
                         <tr key={dr.id} className={isAlert ? 'bg-red-50/60' : ''}>
-                          <td className="px-3 py-2 font-bold text-slate-900">{dr.name}</td>
+                          <td className="px-3 py-2">
+                            <div className="font-bold text-slate-900">{dr.name}</div>
+                            {dr.fatherName && <div className="text-[10px] text-slate-500">S/o {dr.fatherName}</div>}
+                          </td>
                           <td className="px-3 py-2 font-mono-num">
                             <div>{dr.dlNo}</div>
                             <div className={`text-[11px] font-bold ${isAlert ? 'text-red-700' : 'text-emerald-700'}`}>
                               Exp: {formatDateDDMMYYYY(dr.dlExpiry)} {isAlert ? '(15d Alert!)' : ''}
                             </div>
+                          </td>
+                          <td className="px-3 py-2 font-mono-num text-[11px]">
+                            <div>UID: {dr.aadhaarNo || '-'}</div>
+                            {dr.panNo && <div className="text-[10px] text-slate-500">PAN: {dr.panNo}</div>}
                           </td>
                           <td className="px-3 py-2 font-mono-num">{dr.phone || '-'}</td>
                           <td className="px-3 py-2 text-right">

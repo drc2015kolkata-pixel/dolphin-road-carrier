@@ -280,6 +280,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   // Lorry Owner form + Inline Edit state
   const [editingOwnerId, setEditingOwnerId] = useState<string | null>(null);
   const [oName, setOName] = useState('');
+  const [oTransportName, setOTransportName] = useState('');
   const [oFirstOwner, setOFirstOwner] = useState('');
   const [oSecondOwner, setOSecondOwner] = useState('');
   const [oDeedNo, setODeedNo] = useState('');
@@ -313,6 +314,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   // Broker form + Inline Edit state
   const [editingBrokerId, setEditingBrokerId] = useState<string | null>(null);
   const [bName, setBName] = useState('');
+  const [bTransportName, setBTransportName] = useState('');
   const [bMode, setBMode] = useState<'S' | 'M'>('S');
   const [bTdsPct, setBTdsPct] = useState('0');
   const [bAdditionalBrokers, setBAdditionalBrokers] = useState<MultiRoleEntityRow[]>([]);
@@ -351,6 +353,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   // Driver form + Inline Edit state
   const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
   const [dName, setDName] = useState('');
+  const [dFatherName, setDFatherName] = useState('');
   const [dMode, setDMode] = useState<'S' | 'M'>('S');
   const [dTdsPct, setDTdsPct] = useState('0');
   const [dAdditionalDrivers, setDAdditionalDrivers] = useState<MultiRoleEntityRow[]>([]);
@@ -480,7 +483,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     const list = !q
       ? ownersList
       : ownersList.filter((o) =>
-          `${o.name} ${o.phone || ''} ${o.pan || ''} ${o.aadhaarNo || ''} ${o.gstin || ''} ${o.bankAccountNo || ''}`
+          `${o.name} ${o.transportName || ''} ${o.phone || ''} ${o.pan || ''} ${o.aadhaarNo || ''} ${o.gstin || ''} ${o.bankAccountNo || ''}`
             .toLowerCase()
             .includes(q)
         );
@@ -492,7 +495,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     const list = !q
       ? brokersList
       : brokersList.filter((b) =>
-          `${b.name} ${b.phone || ''} ${b.gstin || ''} ${b.tradeLicenseNo || ''} ${b.pan || ''} ${b.aadhaarNo || ''}`
+          `${b.name} ${b.transportName || ''} ${b.phone || ''} ${b.gstin || ''} ${b.tradeLicenseNo || ''} ${b.pan || ''} ${b.aadhaarNo || ''}`
             .toLowerCase()
             .includes(q)
         );
@@ -521,7 +524,9 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     const list = !q
       ? base
       : base.filter((d) =>
-          `${d.name} ${d.dlNo} ${d.phone || ''} ${d.panNo || ''} ${d.aadhaarNo || ''}`.toLowerCase().includes(q)
+          `${d.name} ${d.fatherName || ''} ${d.dlNo} ${d.phone || ''} ${d.panNo || ''} ${d.aadhaarNo || ''}`
+            .toLowerCase()
+            .includes(q)
         );
     return [...list].sort((a, b) => compareDocNumbersNaturally(a.name, b.name, 'asc'));
   }, [drivers, parties, activeFy, debouncedSearch]);
@@ -590,6 +595,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerOwnerId('');
     setPickerOwnerText('');
     setOName('');
+    setOTransportName('');
     setOFirstOwner('');
     setOSecondOwner('');
     setODeedNo('');
@@ -617,6 +623,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerOwnerId(o.id);
     setPickerOwnerText(o.name || first);
     setOName(first);
+    setOTransportName(o.transportName || '');
     setOFirstOwner(first);
     setOSecondOwner(o.secondOwnerName || '');
     setODeedNo(o.deedNo || '');
@@ -656,6 +663,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerBrokerId('');
     setPickerBrokerText('');
     setBName('');
+    setBTransportName('');
     setBMode('S');
     setBTdsPct('0');
     setBAdditionalBrokers([]);
@@ -679,6 +687,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerBrokerId(b.id);
     setPickerBrokerText(b.name);
     setBName(b.name || '');
+    setBTransportName(b.transportName || '');
     const extras = Array.isArray(b.additionalBrokers) ? b.additionalBrokers : [];
     setBAdditionalBrokers(extras);
     setBMode(b.roleMode || (extras.length > 0 ? 'M' : 'S'));
@@ -747,6 +756,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerDriverId('');
     setPickerDriverText('');
     setDName('');
+    setDFatherName('');
     setDMode('S');
     setDTdsPct('0');
     setDAdditionalDrivers([]);
@@ -769,6 +779,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setPickerDriverId(d.id);
     setPickerDriverText(d.name);
     setDName(d.name || '');
+    setDFatherName(d.fatherName || '');
     const extras = Array.isArray(d.additionalDrivers) ? d.additionalDrivers : [];
     setDAdditionalDrivers(extras);
     setDMode(d.roleMode || (extras.length > 0 ? 'M' : 'S'));
@@ -887,6 +898,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       targetId,
       {
         name: primaryOwnerName,
+        transportName: oTransportName.trim(),
         firstOwnerName: primaryOwnerName,
         secondOwnerName: oSecondOwner.trim(),
         deedNo: oDeedNo.trim().toUpperCase(),
@@ -955,6 +967,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       targetId,
       {
         name: bName.trim(),
+        transportName: bTransportName.trim(),
         partyType: 'Broker',
         roleMode: bMode,
         tdsRatePct: Number(bTdsPct) || 0,
@@ -1043,6 +1056,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       targetId,
       {
         name: dName.trim(),
+        fatherName: dFatherName.trim(),
         roleMode: dMode,
         tdsRatePct: Number(dTdsPct) || 0,
         additionalDrivers:
@@ -1504,6 +1518,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ? {
                 summaryLines: [
                   { label: 'Driver Name', value: single.name },
+                  ...(single.fatherName ? [{ label: 'Father Name', value: single.fatherName }] : []),
                   { label: 'D/L Number', value: single.dlNo },
                   { label: 'D/L Expiry', value: formatDateDDMMYYYY(single.dlExpiry) },
                   { label: 'Phone', value: single.phone || '-' },
@@ -1529,7 +1544,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ],
             line2: [
               '',
-              `Ph: ${d.phone || '-'} · ${d.address || ''}`,
+              `${d.fatherName ? `S/o ${d.fatherName} · ` : ''}Ph: ${d.phone || '-'} · ${d.address || ''}`,
               `Exp: ${formatDateDDMMYYYY(d.dlExpiry)}`,
               `PAN: ${d.panNo || '-'}`,
               `IFSC: ${d.bankIfsc || '-'}`,
@@ -1560,6 +1575,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ? {
                 summaryLines: [
                   { label: 'Owner Name', value: single.name },
+                  ...(single.transportName ? [{ label: 'Transport Name', value: single.transportName }] : []),
                   { label: 'Phone', value: single.phone || '-' },
                   { label: 'GSTIN', value: single.gstin || '-' },
                   { label: 'Aadhaar No', value: single.aadhaarNo || '-' },
@@ -1585,7 +1601,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ],
             line2: [
               '',
-              `Ph: ${o.phone || '-'}`,
+              `${o.transportName ? `${o.transportName} · ` : ''}Ph: ${o.phone || '-'}`,
               `GSTIN: ${o.gstin || '-'}`,
               `PAN: ${o.pan || '-'}`,
               `IFSC: ${o.bankIfsc || '-'}`,
@@ -1616,6 +1632,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ? {
                 summaryLines: [
                   { label: 'Broker Name', value: single.name },
+                  ...(single.transportName ? [{ label: 'Transport Name', value: single.transportName }] : []),
                   { label: 'Phone', value: single.phone || '-' },
                   { label: 'GST Number', value: single.gstin || '-' },
                   { label: 'Trade License', value: single.tradeLicenseNo || '-' },
@@ -1641,7 +1658,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             ],
             line2: [
               '',
-              `Ph: ${b.phone || '-'} · ${b.address || ''}`,
+              `${b.transportName ? `${b.transportName} · ` : ''}Ph: ${b.phone || '-'} · ${b.address || ''}`,
               `TL: ${b.tradeLicenseNo || '-'}`,
               `PAN: ${b.pan || '-'}`,
               `IFSC: ${b.bankIfsc || '-'}`,
@@ -2527,11 +2544,14 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     () => [
       {
         key: 'name',
-        header: '1st / 2nd Owner & Deed',
+        header: '1st / 2nd Owner & Transport',
         cellClassName: 'font-bold text-blue-900',
         render: (o) => (
           <div>
             <div>{o.firstOwnerName || o.name}</div>
+            {o.transportName && (
+              <div className="text-[11px] font-semibold text-indigo-700">Transport: {o.transportName}</div>
+            )}
             {o.secondOwnerName && (
               <div className="text-[11px] font-semibold text-slate-600">2nd: {o.secondOwnerName}</div>
             )}
@@ -2663,7 +2683,19 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
   const brokerColumns = useMemo<Array<TableColumn<Party>>>(
     () => [
-      { key: 'name', header: 'Broker Name', cellClassName: 'font-bold text-blue-900', render: (b) => b.name },
+      {
+        key: 'name',
+        header: 'Broker & Transport Name',
+        cellClassName: 'font-bold text-blue-900',
+        render: (b) => (
+          <div>
+            <div>{b.name}</div>
+            {b.transportName && (
+              <div className="text-[11px] font-semibold text-indigo-700">{b.transportName}</div>
+            )}
+          </div>
+        ),
+      },
       { key: 'phone', header: 'Phone', cellClassName: 'font-mono-num', render: (b) => b.phone || '-' },
       {
         key: 'gstTrade',
@@ -2891,7 +2923,17 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
   const driverColumns = useMemo<Array<TableColumn<Driver>>>(
     () => [
-      { key: 'name', header: 'Driver Name', cellClassName: 'font-semibold', render: (d) => d.name },
+      {
+        key: 'name',
+        header: 'Driver & Father Name',
+        cellClassName: 'font-semibold',
+        render: (d) => (
+          <div>
+            <div className="font-bold text-slate-900">{d.name}</div>
+            {d.fatherName && <div className="text-[11px] text-slate-600">S/o {d.fatherName}</div>}
+          </div>
+        ),
+      },
       { key: 'dlNo', header: 'D/L Number', cellClassName: 'font-mono-num', render: (d) => d.dlNo },
       { key: 'dlStatus', header: 'D/L Status', render: (d) => renderExpiryStatus(d.dlExpiry) },
       {
@@ -3770,6 +3812,16 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 />
               </div>
               <div>
+                <label className="block font-semibold text-slate-700 mb-1">Transport / Fleet Name</label>
+                <input
+                  type="text"
+                  value={oTransportName}
+                  onChange={(e) => setOTransportName(e.target.value)}
+                  placeholder="Owner Transport / Fleet Co."
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
                 <label className="block font-semibold text-slate-700 mb-1">2nd Owner Name (Optional)</label>
                 <input
                   type="text"
@@ -4172,6 +4224,16 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                   required
                   value={bName}
                   onChange={(e) => setBName(e.target.value)}
+                  placeholder="Broker / Agent Name"
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Transport / Agency Name</label>
+                <input
+                  type="text"
+                  value={bTransportName}
+                  onChange={(e) => setBTransportName(e.target.value)}
                   placeholder="Shree Ganesh Roadways"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300"
                 />
@@ -4719,6 +4781,16 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                   required
                   value={dName}
                   onChange={(e) => setDName(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Father Name</label>
+                <input
+                  type="text"
+                  value={dFatherName}
+                  onChange={(e) => setDFatherName(e.target.value)}
+                  placeholder="S/o Father Name"
                   className="w-full px-2.5 py-1.5 rounded border border-slate-300"
                 />
               </div>

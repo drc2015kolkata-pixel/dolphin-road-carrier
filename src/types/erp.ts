@@ -98,6 +98,7 @@ export interface MultiRoleEntityRow {
 export interface Party {
   id: string;
   name: string;
+  transportName?: string;
   partyCode?: string;
   partyType: 'Customer' | 'Consignor' | 'Consignee' | 'TruckOwner' | 'Broker' | 'Vendor';
   roleMode?: 'S' | 'M';
@@ -178,6 +179,7 @@ export interface Vehicle {
 export interface Driver {
   id: string;
   name: string;
+  fatherName?: string;
   dlNo: string;
   dlExpiry: string;
   roleMode?: 'S' | 'M';
@@ -1188,18 +1190,30 @@ export type AnyDriveFolderName = DriveFolderName | LogisticsDriveFolderName | Pd
 export interface LogisticsParty {
   id: string;
   name: string;
+  transportName?: string;
   partyType: 'Customer' | 'Consignor' | 'Consignee' | 'Broker' | 'DeliveryAgent' | 'Vendor';
   address?: string;
+  city?: string;
   pinCode?: string;
   country?: 'India' | 'Bangladesh' | 'Nepal' | 'Bhutan' | string;
+  stateCode?: string;
+  stateName?: string;
+  gstStateCode?: string;
+  gstStateName?: string;
   gstin?: string;
   pan?: string;
+  aadhaarNo?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
   phone?: string;
   email?: string;
   branchCode?: string;
+  financialYear?: string;
   openingBalance: number;
   currentBalance: number;
   balanceType: 'Dr' | 'Cr';
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1214,12 +1228,18 @@ export interface LogisticsVehicle {
   vehicleColor?: string;
   ownerName: string;
   ownerPhone?: string;
+  engineNo?: string;
+  chassisNo?: string;
   fitnessExpiry?: string;
   insuranceExpiry?: string;
   permitExpiry?: string;
+  nationalPermitExpiry?: string;
+  rcExpiry?: string;
   roadTaxExpiry?: string;
   pucExpiry?: string;
   branchCode?: string;
+  financialYear?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1228,13 +1248,21 @@ export interface LogisticsVehicle {
 export interface LogisticsDriver {
   id: string;
   name: string;
+  fatherName?: string;
   dlNo: string;
   dlExpiry: string;
   phone?: string;
   address?: string;
   pinCode?: string;
   country?: 'India' | 'Bangladesh' | 'Nepal' | 'Bhutan' | string;
+  aadhaarNo?: string;
+  panNo?: string;
+  bankName?: string;
+  bankAccountNo?: string;
+  bankIfsc?: string;
   branchCode?: string;
+  financialYear?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1308,6 +1336,7 @@ export interface LogisticsDocket {
   remarks?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1338,6 +1367,7 @@ export interface LogisticsManifest {
   remarks?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1382,6 +1412,7 @@ export interface LogisticsInvoice {
   remarks?: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;
@@ -1389,6 +1420,7 @@ export interface LogisticsInvoice {
 
 export interface LogisticsLedgerEntry {
   id: string;
+  division?: LogisticsDivisionCode | string;
   voucherNo: string;
   voucherDate: string;
   financialYear?: string;
@@ -1404,6 +1436,7 @@ export interface LogisticsLedgerEntry {
   narration: string;
   branchCode?: string;
   createdByStaff?: string;
+  extra_data?: Record<string, unknown>;
   ownerUid: string;
   createdAt?: unknown;
   updatedAt?: unknown;

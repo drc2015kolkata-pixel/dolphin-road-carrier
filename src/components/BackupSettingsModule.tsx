@@ -49,6 +49,7 @@ import {
   ConsignmentNote,
   Declaration194C,
   Driver,
+  FyOpeningBalanceEntry,
   Invoice,
   LogisticsDocket,
   LogisticsDriver,
@@ -106,9 +107,14 @@ import {
   AutoCollectedOldDataResult,
   autoCollectOldDataFiles,
   DbfVerificationSummary,
+  deleteUnusedScratchFilesFromIdb,
   extractBillingPartiesFromDbfTables,
+  isFoxProProgramOrIndexFile,
+  isScratchFoxProFileName,
   loadRawDbfArchiveFromIdb,
   RawDbfTableDump,
+  scanUnusedScratchFilesInIdb,
+  UnusedScratchFileEntry,
 } from '../lib/foxproDbfImport';
 import {
   analyzeAndSeparateMisclassifiedParties,
@@ -327,6 +333,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const excelInputRef = useRef<HTMLInputElement | null>(null);
   const autoCollectFolderRef = useRef<HTMLInputElement | null>(null);
   const autoCollectFilesRef = useRef<HTMLInputElement | null>(null);
+  const kurvfpFy2526Ref = useRef<HTMLInputElement | null>(null);
+  const kurvfpFy2627Ref = useRef<HTMLInputElement | null>(null);
   const localJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   const [driveStatus, setDriveStatus] = useState<string | null>(null);
@@ -348,8 +356,11 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
 
   // One-Click FoxPro (.DBF) & Bank PNB Excel Auto-Collector State
   const [autoCollectResult, setAutoCollectResult] = useState<AutoCollectedOldDataResult | null>(null);
+  const [autoCollectTargetFy, setAutoCollectTargetFy] = useState<string | null>(null);
   const [autoCollecting, setAutoCollecting] = useState(false);
   const [autoCollectImporting, setAutoCollectImporting] = useState(false);
+  const [idbScratchFiles, setIdbScratchFiles] = useState<UnusedScratchFileEntry[]>([]);
+  const [cleaningScratch, setCleaningScratch] = useState(false);
   const [cleaningParties, setCleaningParties] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const oauthDomain = useMemo(() => getOAuthDomainStatus(), []);
@@ -509,6 +520,20 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   useEffect(() => {
     return subscribeVersionStatus(setVersionInfo);
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    void scanUnusedScratchFilesInIdb()
+      .then((list) => {
+        if (active) setIdbScratchFiles(list);
+      })
+      .catch(() => {
+        // Ignore IDB read issues on locked contexts
+      });
+    return () => {
+      active = false;
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (mode !== 'settings' || !isMasterAdmin || activeStaffSession) return;
@@ -947,11 +972,20 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     setDriveStatus('Admin Security PIN updated cleanly in local device security vault.');
   };
 
-  const handleAutoCollectSelected = async (fileList: FileList | null) => {
+  const handleAutoCollectSelected = async (fileList: FileList | null, forcedFy?: string) => {
     if (!fileList || fileList.length === 0) return;
     const rawFiles = Array.from(fileList);
-    // Security allowlist check on FoxPro / Spreadsheet files; flag any dangerous executables/scripts
+    const normalizedForcedFy = forcedFy ? normalizeFyLabel(forcedFy) : undefined;
+    const isFolderSelection =
+      Boolean(normalizedForcedFy) ||
+      rawFiles.some((f) => Boolean((f as File & { webkitRelativePath?: string }).webkitRelativePath));
+
+    // Security allowlist check: in VFP/KURVFP folder upload, skip core VFP program/index files (.exe, .fxp, .app, .dll, .prg, .cdx, .dbc)
+    // cleanly without aborting; still block malicious scripts/executables on standalone non-VFP uploads.
     for (const f of rawFiles) {
+      if (isFolderSelection && (isFoxProProgramOrIndexFile(f.name) || isScratchFoxProFileName(f.name))) {
+        continue;
+      }
       if (isBlockedDangerousFileName(f.name)) {
         const chk = validateSafeUploadFile(f, 'foxpro_batch');
         playAlertBeep();
@@ -962,7 +996,14 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         return;
       }
     }
-    const safeFiles = rawFiles.filter((f) => validateSafeUploadFile(f, 'foxpro_batch').valid);
+
+    const safeFiles = rawFiles.filter(
+      (f) =>
+        (isFolderSelection && (isFoxProProgramOrIndexFile(f.name) || isScratchFoxProFileName(f.name))) ||
+        validateSafeUploadFile(f, 'foxpro_batch').valid
+    );
+
+    setAutoCollectTargetFy(normalizedForcedFy || null);
     setAutoCollecting(true);
     setDriveError(null);
     setDriveStatus(null);
@@ -970,6 +1011,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       const res = await autoCollectOldDataFiles({
         files: safeFiles,
         activeFy,
+        forcedTargetFy: normalizedForcedFy,
+        kurvfpMode: Boolean(normalizedForcedFy),
         bankAccountName: compState.bankName || 'PUNJAB NATIONAL BANK',
         ownerUid,
         branchCode: 'KOL-HQ',
@@ -977,6 +1020,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         existingInvoices: allData.invoices,
       });
       setAutoCollectResult(res);
+      const idbScratch = await scanUnusedScratchFilesInIdb().catch(() => []);
+      setIdbScratchFiles(idbScratch);
       if (res.verificationSummary) {
         setDbfVerification(res.verificationSummary);
         try {
@@ -986,17 +1031,47 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         }
       }
       if (res.processedFiles.length === 0) {
-        setDriveError('No .DBF or Bank PNB Excel (.xlsx/.xls/.csv) files found in the selected folder/files.');
+        setDriveError(
+          `No .DBF or spreadsheet files found in the selected ${normalizedForcedFy ? `${normalizedForcedFy} KURVFP ` : ''}folder.`
+        );
       } else {
+        const skippedMsg =
+          res.skippedProgramFiles.length > 0
+            ? ` · Skipped ${res.skippedProgramFiles.length} VFP program/index file(s) (.exe/.fxp/.app/.dll/.prg/.cdx/.dbc)`
+            : '';
         setDriveStatus(
-          `Auto-Collect scanned ${res.processedFiles.length} data file(s) & skipped ${res.ignoredScrapFiles.length} scrap file(s): Imported ${res.verificationSummary.totalImportedRows} / ${res.verificationSummary.totalActiveRows} Total DBF Rows (${res.verificationSummary.missedRows} Missed).`
+          `${normalizedForcedFy ? `[${normalizedForcedFy} KURVFP] ` : ''}Scanned ${res.processedFiles.length} data table(s)${skippedMsg}: Ready ${res.verificationSummary.totalImportedRows} / ${res.verificationSummary.totalActiveRows} active DBF rows.`
         );
       }
     } catch (err) {
       setAutoCollectResult(null);
-      setDriveError(err instanceof Error ? err.message : 'Auto-Collect scan failed.');
+      setDriveError(err instanceof Error ? err.message : 'KURVFP / Auto-Collect scan failed.');
     } finally {
       setAutoCollecting(false);
+    }
+  };
+
+  const handleDeleteAllUnusedScratchFiles = async () => {
+    setCleaningScratch(true);
+    setDriveError(null);
+    try {
+      const folderNames = (autoCollectResult?.unusedScratchFiles || []).map((x) => x.name);
+      const idbNames = idbScratchFiles.map((x) => x.name);
+      const res = await deleteUnusedScratchFilesFromIdb([...folderNames, ...idbNames]);
+      const removedTotal = res.removedCount + (autoCollectResult?.unusedScratchFiles.length || 0);
+      setIdbScratchFiles([]);
+      setAutoCollectResult((prev) => (prev ? { ...prev, unusedScratchFiles: [] } : prev));
+      playVerifiedBeep();
+      setDriveStatus(
+        removedTotal > 0
+          ? `Cleaned ${removedTotal} unused scratch/temp file(s) from scan & browser archive (${res.remainingCount} active DBF tables preserved).`
+          : 'No unused scratch files remained in browser archive.'
+      );
+    } catch (err) {
+      playAlertBeep();
+      setDriveError(err instanceof Error ? err.message : 'Failed to clean unused scratch files.');
+    } finally {
+      setCleaningScratch(false);
     }
   };
 
@@ -1110,6 +1185,129 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
           autoCollectResult.bankReceipts as unknown as Array<Record<string, unknown>>
         );
       }
+
+      // Sync division-isolated PTL / LOGISTICS / COURIER masters & records
+      if (autoCollectResult.logisticsParties.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_parties',
+          autoCollectResult.logisticsParties as unknown as Array<Record<string, unknown>>
+        );
+      }
+      if (autoCollectResult.logisticsVehicles.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_vehicles',
+          autoCollectResult.logisticsVehicles as unknown as Array<Record<string, unknown>>
+        );
+      }
+      if (autoCollectResult.logisticsDrivers.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_drivers',
+          autoCollectResult.logisticsDrivers as unknown as Array<Record<string, unknown>>
+        );
+      }
+      if (autoCollectResult.logisticsDockets.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_dockets',
+          autoCollectResult.logisticsDockets as unknown as Array<Record<string, unknown>>
+        );
+      }
+      if (autoCollectResult.logisticsInvoices.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_invoices',
+          autoCollectResult.logisticsInvoices as unknown as Array<Record<string, unknown>>
+        );
+      }
+      if (autoCollectResult.logisticsLedgers.length > 0) {
+        totalImported += await bulkUpsertDocuments(
+          'logistics_ledgers',
+          autoCollectResult.logisticsLedgers as unknown as Array<Record<string, unknown>>
+        );
+      }
+
+      const targetFyNorm = autoCollectResult.forcedTargetFy || autoCollectTargetFy || '';
+      const hasFyOpenings = Object.keys(autoCollectResult.fyPartyOpeningBalances || {}).length > 0;
+      const shouldCarryForward2526To2627 =
+        targetFyNorm === 'FY 2025-26' ||
+        (!targetFyNorm && autoCollectResult.detectedFys.includes('FY 2025-26'));
+
+      const mergedFyOpenings: Record<string, Record<string, FyOpeningBalanceEntry>> = {
+        ...(compState.fyOpeningBalances || {}),
+      };
+      for (const [fyKey, partyMap] of Object.entries(autoCollectResult.fyPartyOpeningBalances || {})) {
+        const normFy = normalizeFyLabel(fyKey);
+        mergedFyOpenings[normFy] = {
+          ...(mergedFyOpenings[normFy] || {}),
+          ...partyMap,
+        };
+      }
+
+      const uniq = (a: string[] = [], b: string[] = []) => Array.from(new Set([...a, ...b]));
+      const mergedPlaces = uniq(compState.dropdownMaster?.deliveryPlaces, autoCollectResult.destinations);
+      const mergedGoods = uniq(compState.dropdownMaster?.goodsTypes, autoCollectResult.materials);
+      const mergedCc = uniq(compState.dropdownMaster?.costCenters, autoCollectResult.costCenters);
+      const mergedPlants = uniq(compState.dropdownMaster?.plantCodes, autoCollectResult.plantCodes);
+      const mergedGroups = uniq(compState.dropdownMaster?.accountGroups, autoCollectResult.accountGroups);
+      const mergedPkg = uniq(compState.dropdownMaster?.packageModes, autoCollectResult.packageModes);
+      const mergedRate = uniq(compState.dropdownMaster?.rateModes, autoCollectResult.rateModes);
+      const mergedInvDesc = uniq(compState.dropdownMaster?.invoiceDescriptions, autoCollectResult.invoiceDescriptions);
+      const mergedFys = Array.from(
+        new Set(
+          [
+            ...(compState.availableFys || []),
+            ...(targetFyNorm ? [targetFyNorm] : []),
+            ...(shouldCarryForward2526To2627 ? ['FY 2025-26', 'FY 2026-27'] : []),
+            ...autoCollectResult.detectedFys,
+          ].map((f) => normalizeFyLabel(f))
+        )
+      ).sort();
+
+      let nextComp: CompanySettings = {
+        ...compState,
+        availableFys: mergedFys,
+        fyOpeningBalances: mergedFyOpenings,
+        dropdownMaster: {
+          ...(compState.dropdownMaster || {}),
+          deliveryPlaces: mergedPlaces,
+          goodsTypes: mergedGoods,
+          costCenters: mergedCc,
+          plantCodes: mergedPlants,
+          accountGroups: mergedGroups,
+          packageModes: mergedPkg,
+          rateModes: mergedRate,
+          invoiceDescriptions: mergedInvDesc,
+        },
+      };
+
+      let carryForwardMsg = '';
+      if (shouldCarryForward2526To2627) {
+        const mergeById = <T extends { id: string }>(base: T[], incoming: T[]): T[] => {
+          const map = new Map<string, T>();
+          for (const item of base) map.set(item.id, item);
+          for (const item of incoming) map.set(item.id, item);
+          return Array.from(map.values());
+        };
+        const closing2526 = computeFyClosingBalances({
+          sourceFy: 'FY 2025-26',
+          parties: allCombinedParties,
+          invoices: mergeById(allData.invoices, autoCollectResult.invoices),
+          lorryHires: mergeById(allData.lorryHires, autoCollectResult.lorryHires),
+          transactions: mergeById(allData.transactions, autoCollectResult.transactions),
+          consignments: mergeById(allData.consignments, autoCollectResult.consignments),
+          company: nextComp,
+        });
+        nextComp = {
+          ...nextComp,
+          fyOpeningBalances: {
+            ...(nextComp.fyOpeningBalances || {}),
+            'FY 2026-27': {
+              ...(nextComp.fyOpeningBalances?.['FY 2026-27'] || {}),
+              ...closing2526.carryForwardMap,
+            },
+          },
+        };
+        carryForwardMsg = ` Auto-carried forward ${closing2526.rows.length} FY 2025-26 Closing Balances into FY 2026-27 Opening Balances.`;
+      }
+
       if (
         autoCollectResult.destinations.length > 0 ||
         autoCollectResult.materials.length > 0 ||
@@ -1119,56 +1317,37 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         autoCollectResult.packageModes.length > 0 ||
         autoCollectResult.rateModes.length > 0 ||
         autoCollectResult.invoiceDescriptions.length > 0 ||
-        autoCollectResult.detectedFys.length > 0
+        autoCollectResult.detectedFys.length > 0 ||
+        hasFyOpenings ||
+        shouldCarryForward2526To2627
       ) {
-        const uniq = (a: string[] = [], b: string[] = []) => Array.from(new Set([...a, ...b]));
-        const mergedPlaces = uniq(compState.dropdownMaster?.deliveryPlaces, autoCollectResult.destinations);
-        const mergedGoods = uniq(compState.dropdownMaster?.goodsTypes, autoCollectResult.materials);
-        const mergedCc = uniq(compState.dropdownMaster?.costCenters, autoCollectResult.costCenters);
-        const mergedPlants = uniq(compState.dropdownMaster?.plantCodes, autoCollectResult.plantCodes);
-        const mergedGroups = uniq(compState.dropdownMaster?.accountGroups, autoCollectResult.accountGroups);
-        const mergedPkg = uniq(compState.dropdownMaster?.packageModes, autoCollectResult.packageModes);
-        const mergedRate = uniq(compState.dropdownMaster?.rateModes, autoCollectResult.rateModes);
-        const mergedInvDesc = uniq(compState.dropdownMaster?.invoiceDescriptions, autoCollectResult.invoiceDescriptions);
-        const mergedFys = Array.from(
-          new Set([
-            ...(compState.availableFys || []),
-            ...autoCollectResult.detectedFys,
-          ].map((f) => normalizeFyLabel(f)))
-        ).sort();
-        const nextComp: CompanySettings = {
-          ...compState,
-          availableFys: mergedFys,
-          dropdownMaster: {
-            ...(compState.dropdownMaster || {}),
-            deliveryPlaces: mergedPlaces,
-            goodsTypes: mergedGoods,
-            costCenters: mergedCc,
-            plantCodes: mergedPlants,
-            accountGroups: mergedGroups,
-            packageModes: mergedPkg,
-            rateModes: mergedRate,
-            invoiceDescriptions: mergedInvDesc,
-          },
-        };
         setCompState(nextComp);
         await saveSettingsDocument('company', { ...nextComp, ownerUid }, hasCustomSettings);
       }
+
       playVerifiedBeep();
       const drvCleanedMsg =
         driverCleanup.removedDriverIds.length > 0
           ? ` Cleaned ${driverCleanup.removedDriverIds.length} duplicate/misclassified driver(s).`
           : '';
-      const fyTagMsg =
-        autoCollectResult.detectedFys.length > 0
+      const fyTagMsg = targetFyNorm
+        ? ` Financial Year isolated to ${targetFyNorm}.`
+        : autoCollectResult.detectedFys.length > 0
           ? ` Financial Years tagged: ${autoCollectResult.detectedFys.join(', ')}.`
           : '';
+      const skippedMsg =
+        autoCollectResult.skippedProgramFiles.length > 0
+          ? ` Skipped ${autoCollectResult.skippedProgramFiles.length} VFP program/index file(s).`
+          : '';
       setDriveStatus(
-        `Total VFP Folder Import Complete (.DBF + .FPT/.DBT): ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows — ${autoCollectResult.verificationSummary.missedRows} Missed (${totalImported} records synced, ${autoCollectResult.destinations.length} stations, ${autoCollectResult.materials.length} items, ${autoCollectResult.costCenters.length} cost centers, ${autoCollectResult.plantCodes.length} plant codes).${fyTagMsg}${drvCleanedMsg}`
+        `KURVFP Import Complete (.DBF + .FPT/.DBT): ✅ Imported ${autoCollectResult.verificationSummary.totalImportedRows} / ${autoCollectResult.verificationSummary.totalActiveRows} Total DBF Rows (${totalImported} FTL + PTL/Logistics/Courier records synced, ${autoCollectResult.destinations.length} stations, ${autoCollectResult.materials.length} items).${fyTagMsg}${carryForwardMsg}${skippedMsg}${drvCleanedMsg}`
       );
       setAutoCollectResult(null);
+      setAutoCollectTargetFy(null);
+      const idbScratch = await scanUnusedScratchFilesInIdb().catch(() => []);
+      setIdbScratchFiles(idbScratch);
     } catch (err) {
-      setDriveError(err instanceof Error ? err.message : 'Total VFP Folder import failed.');
+      setDriveError(err instanceof Error ? err.message : 'KURVFP Folder import failed.');
     } finally {
       setAutoCollectImporting(false);
     }
@@ -2410,6 +2589,28 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         }}
       />
       <input
+        ref={kurvfpFy2526Ref}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        className="hidden"
+        onChange={(e) => {
+          void handleAutoCollectSelected(e.target.files, 'FY 2025-26');
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={kurvfpFy2627Ref}
+        type="file"
+        multiple
+        {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+        className="hidden"
+        onChange={(e) => {
+          void handleAutoCollectSelected(e.target.files, 'FY 2026-27');
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={autoCollectFilesRef}
         type="file"
         multiple
@@ -2630,11 +2831,35 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 <button
                   type="button"
                   disabled={autoCollecting || autoCollectImporting}
-                  onClick={() => autoCollectFolderRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  onClick={() => kurvfpFy2526Ref.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <FolderArchive className="w-4 h-4" />
-                  {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder (.DBF+.FPT/.DBT)'}
+                  {autoCollecting && autoCollectTargetFy === 'FY 2025-26'
+                    ? 'Scanning FY 25-26...'
+                    : 'Upload FY 2025-26 Data (KURVFP)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={autoCollecting || autoCollectImporting}
+                  onClick={() => kurvfpFy2627Ref.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <FolderArchive className="w-4 h-4" />
+                  {autoCollecting && autoCollectTargetFy === 'FY 2026-27'
+                    ? 'Scanning FY 26-27...'
+                    : 'Upload FY 2026-27 Data (KURVFP)'}
+                </button>
+                <button
+                  type="button"
+                  disabled={autoCollecting || autoCollectImporting}
+                  onClick={() => autoCollectFolderRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <FolderArchive className="w-3.5 h-3.5" />
+                  {autoCollecting && !autoCollectTargetFy
+                    ? 'Scanning VFP Folders...'
+                    : 'Upload Auto-FY VFP Folder'}
                 </button>
                 <button
                   type="button"
@@ -2643,7 +2868,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  Select Multiple .DBF/.FPT/.DBT / Excel Files
+                  Select .DBF / Excel Files
                 </button>
               </div>
             </div>
@@ -2754,10 +2979,23 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             {autoCollectResult && (
               <div className="p-4 space-y-3 bg-blue-50/40 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-slate-900">
-                    Scan Preview ({autoCollectResult.processedFiles.length} data file(s) parsed · Detected FYs:{' '}
-                    {autoCollectResult.detectedFys.join(', ') || activeFy})
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-slate-900">
+                      KURVFP Scan Preview ({autoCollectResult.processedFiles.length} data file(s) parsed · Target FY:{' '}
+                      <span className="text-blue-800 font-mono-num">
+                        {autoCollectResult.forcedTargetFy ||
+                          autoCollectTargetFy ||
+                          autoCollectResult.detectedFys.join(', ') ||
+                          activeFy}
+                      </span>
+                      )
+                    </span>
+                    {autoCollectResult.skippedProgramFiles.length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-bold text-[11px]">
+                        Skipped VFP Program/Index: {autoCollectResult.skippedProgramFiles.length} (.exe/.fxp/.app/.dll/.prg/.cdx/.dbc)
+                      </span>
+                    )}
+                  </div>
                   {autoCollectResult.ignoredScrapFiles.length > 0 && (
                     <span className="px-2.5 py-1 rounded bg-red-100 text-red-800 font-bold text-[11px]">
                       Excluded Scrap: {autoCollectResult.ignoredScrapFiles.join(', ')}
@@ -2796,7 +3034,13 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     { label: 'CN / Bilty', val: autoCollectResult.consignments.length },
                     { label: 'Bills (BILMAST/INV)', val: autoCollectResult.invoices.length },
                     { label: 'Ledger (TRN/VOUCH)', val: autoCollectResult.transactions.length },
-                    { label: 'PNB Receipts', val: autoCollectResult.bankReceipts.length },
+                    {
+                      label: 'PTL / Log / Courier',
+                      val:
+                        autoCollectResult.logisticsParties.length +
+                        autoCollectResult.logisticsDockets.length +
+                        autoCollectResult.logisticsInvoices.length,
+                    },
                   ].map((box) => (
                     <div
                       key={box.label}
@@ -2809,6 +3053,35 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     </div>
                   ))}
                 </div>
+
+                {(autoCollectResult.unusedScratchFiles.length > 0 || idbScratchFiles.length > 0) && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] text-amber-950">
+                      <span className="font-extrabold">
+                        Unused Scratch / Temp Files Detected (
+                        {autoCollectResult.unusedScratchFiles.length + idbScratchFiles.length}):
+                      </span>{' '}
+                      <span className="font-mono-num">
+                        {[
+                          ...autoCollectResult.unusedScratchFiles.map((s) => s.name),
+                          ...idbScratchFiles.map((s) => s.name),
+                        ]
+                          .slice(0, 8)
+                          .join(', ')}
+                        {autoCollectResult.unusedScratchFiles.length + idbScratchFiles.length > 8 ? '…' : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cleaningScratch}
+                      onClick={() => void handleDeleteAllUnusedScratchFiles()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold text-[11px] cursor-pointer disabled:opacity-60"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      {cleaningScratch ? 'Deleting...' : 'Delete All Unused Scratch Files'}
+                    </button>
+                  </div>
+                )}
 
                 <div className="text-[11px] text-slate-600">
                   Parsed files:{' '}
@@ -2825,12 +3098,17 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold cursor-pointer disabled:opacity-60"
                   >
                     <CheckCircle2 className="w-4 h-4" />
-                    {autoCollectImporting ? 'Importing to ERP...' : 'Confirm & Import All Old Data'}
+                    {autoCollectImporting
+                      ? 'Importing to ERP...'
+                      : `Confirm & Import ${autoCollectResult.forcedTargetFy || autoCollectTargetFy || 'All Old'} Data`}
                   </button>
                   <button
                     type="button"
                     disabled={autoCollectImporting}
-                    onClick={() => setAutoCollectResult(null)}
+                    onClick={() => {
+                      setAutoCollectResult(null);
+                      setAutoCollectTargetFy(null);
+                    }}
                     className="px-3 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
                   >
                     Cancel Preview
@@ -4193,54 +4471,114 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                 </span>
               </div>
               <div className="p-4 space-y-4 text-xs">
-                {/* 1) One-Click Total VFP Folder Upload + Legacy Repair Shortcut */}
-                <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="font-extrabold text-blue-950">
-                      Total VFP Folder Upload (.DBF + .FPT / .DBT) &amp; Housekeeping Re-Index
+                {/* 1) Separate FY 2025-26 & FY 2026-27 KURVFP (.DBF + .FPT) Importers + Scratch Cleaner */}
+                <div className="p-3.5 rounded-lg bg-blue-50/70 border border-blue-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5 max-w-2xl">
+                      <div className="font-extrabold text-blue-950">
+                        FY 2025-26 &amp; FY 2026-27 Separate KURVFP (.DBF + .FPT/.DBT) Folder Importers
+                      </div>
+                      <div className="text-[11px] text-slate-700">
+                        Skips all core VFP program &amp; index files (<code className="font-mono-num">.exe, .fxp, .app, .dll, .prg, .cdx, .dbc</code>), extracts strictly <code className="font-mono-num">.dbf/.fpt/.dbt</code> into the chosen Financial Year, maps every column cleanly into separate fields across FTL, PTL, Logistics &amp; Courier, and carries forward FY 2025-26 closing balances to FY 2026-27 opening balances.
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-600">
-                      Imports PARTY, OWNER, BROKER, VEHICLE, DRIVER, STATION, ITEM, CN, Challan, Purchase Bill, CN/DN, Cost Center &amp; Tax Inv by Financial Year and preserves extra FoxPro columns &amp; memos in <code className="font-mono-num">extra_data</code>.
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={autoCollecting || autoCollectImporting}
-                      onClick={() => autoCollectFolderRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
-                    >
-                      <FolderArchive className="w-4 h-4" />
-                      {autoCollecting ? 'Scanning VFP Folders...' : 'Upload Total VFP Folder'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={repairingLegacy}
-                      onClick={() => void handleRunLegacyRepair()}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
-                    >
-                      <Wrench className="w-3.5 h-3.5 text-amber-300" />
-                      {repairingLegacy ? 'Indexing & Repairing...' : 'Housekeeping: Index Data Files'}
-                    </button>
-                    {onOpenAutoVoucher && (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={onOpenAutoVoucher}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold cursor-pointer whitespace-nowrap"
+                        disabled={autoCollecting || autoCollectImporting}
+                        onClick={() => kurvfpFy2526Ref.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60 shadow-xs"
                       >
-                        <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                        Auto Voucher &amp; Bank Reconciler
+                        <FolderArchive className="w-4 h-4" />
+                        {autoCollecting && autoCollectTargetFy === 'FY 2025-26'
+                          ? 'Scanning FY 2025-26...'
+                          : 'Upload FY 2025-26 Data (KURVFP)'}
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        disabled={autoCollecting || autoCollectImporting}
+                        onClick={() => kurvfpFy2627Ref.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60 shadow-xs"
+                      >
+                        <FolderArchive className="w-4 h-4" />
+                        {autoCollecting && autoCollectTargetFy === 'FY 2026-27'
+                          ? 'Scanning FY 2026-27...'
+                          : 'Upload FY 2026-27 Data (KURVFP)'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={repairingLegacy}
+                        onClick={() => void handleRunLegacyRepair()}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                      >
+                        <Wrench className="w-3.5 h-3.5 text-amber-300" />
+                        {repairingLegacy ? 'Indexing...' : 'Housekeeping: Index Data Files'}
+                      </button>
+                      {onOpenAutoVoucher && (
+                        <button
+                          type="button"
+                          onClick={onOpenAutoVoucher}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-extrabold cursor-pointer whitespace-nowrap"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                          Auto Voucher &amp; Bank Reconciler
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {(idbScratchFiles.length > 0 || (autoCollectResult?.unusedScratchFiles?.length || 0) > 0) && (
+                    <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-[11px] text-amber-950">
+                        <span className="font-extrabold">
+                          Unused Scratch / Temp Files (
+                          {(autoCollectResult?.unusedScratchFiles?.length || 0) + idbScratchFiles.length}):
+                        </span>{' '}
+                        <span className="font-mono-num">
+                          {[
+                            ...(autoCollectResult?.unusedScratchFiles || []).map((s) => s.name),
+                            ...idbScratchFiles.map((s) => s.name),
+                          ]
+                            .slice(0, 8)
+                            .join(', ')}
+                          {(autoCollectResult?.unusedScratchFiles?.length || 0) + idbScratchFiles.length > 8
+                            ? '…'
+                            : ''}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={cleaningScratch}
+                        onClick={() => void handleDeleteAllUnusedScratchFiles()}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded bg-red-700 hover:bg-red-800 text-white font-extrabold text-[11px] cursor-pointer disabled:opacity-60"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        {cleaningScratch ? 'Deleting...' : 'Delete All Unused Scratch Files'}
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {autoCollectResult && (
                   <div className="p-3 rounded-lg bg-blue-50 border border-blue-300 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-blue-950">
-                        VFP Folder Preview ({autoCollectResult.processedFiles.length} file(s) · FYs: {autoCollectResult.detectedFys.join(', ')})
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-blue-950">
+                          KURVFP Preview ({autoCollectResult.processedFiles.length} data table(s) · Target FY:{' '}
+                          <span className="font-mono-num text-emerald-800">
+                            {autoCollectResult.forcedTargetFy ||
+                              autoCollectTargetFy ||
+                              autoCollectResult.detectedFys.join(', ') ||
+                              activeFy}
+                          </span>
+                          )
+                        </span>
+                        {autoCollectResult.skippedProgramFiles.length > 0 && (
+                          <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-bold text-[10px]">
+                            Skipped Program/Index: {autoCollectResult.skippedProgramFiles.length}
+                          </span>
+                        )}
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -4249,12 +4587,17 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                           className="inline-flex items-center gap-1 px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold cursor-pointer disabled:opacity-60"
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
-                          {autoCollectImporting ? 'Importing...' : 'Confirm & Import All Old Data'}
+                          {autoCollectImporting
+                            ? 'Importing...'
+                            : `Confirm & Import ${autoCollectResult.forcedTargetFy || autoCollectTargetFy || 'All Old'} Data`}
                         </button>
                         <button
                           type="button"
                           disabled={autoCollectImporting}
-                          onClick={() => setAutoCollectResult(null)}
+                          onClick={() => {
+                            setAutoCollectResult(null);
+                            setAutoCollectTargetFy(null);
+                          }}
                           className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-700 font-semibold cursor-pointer"
                         >
                           Cancel
@@ -4262,7 +4605,15 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       </div>
                     </div>
                     <div className="text-[11px] text-slate-700 font-mono-num">
-                      Parties: {autoCollectResult.parties.length} · Vehicles: {autoCollectResult.vehicles.length} · Drivers: {autoCollectResult.drivers.length} · Stations: {autoCollectResult.destinations.length} · Materials: {autoCollectResult.materials.length} · CN: {autoCollectResult.consignments.length} · Bills: {autoCollectResult.invoices.length}
+                      Parties: {autoCollectResult.parties.filter((p) => p.partyType === 'Customer').length} · Owners:{' '}
+                      {autoCollectResult.parties.filter((p) => p.partyType === 'TruckOwner').length} · Brokers:{' '}
+                      {autoCollectResult.brokersAddedCount} · Vehicles: {autoCollectResult.vehicles.length} · Drivers:{' '}
+                      {autoCollectResult.drivers.length} · Stations: {autoCollectResult.destinations.length} · Materials:{' '}
+                      {autoCollectResult.materials.length} · CN: {autoCollectResult.consignments.length} · Challans:{' '}
+                      {autoCollectResult.lorryHires.length} · Bills: {autoCollectResult.invoices.length} · PTL/Log/Courier:{' '}
+                      {autoCollectResult.logisticsParties.length +
+                        autoCollectResult.logisticsDockets.length +
+                        autoCollectResult.logisticsInvoices.length}
                     </div>
                   </div>
                 )}

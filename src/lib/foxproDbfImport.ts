@@ -1,18 +1,29 @@
 import * as XLSX from 'xlsx';
 import {
   BankReceiptRecord,
+  BusinessMode,
   ConsignmentNote,
   Driver,
+  FyOpeningBalanceEntry,
   Invoice,
+  LogisticsDivisionCode,
+  LogisticsDocket,
+  LogisticsDriver,
+  LogisticsInvoice,
+  LogisticsLedgerEntry,
+  LogisticsParty,
+  LogisticsVehicle,
   LorryHire,
   Party,
   TransactionRecord,
   Vehicle,
+  makeDivisionDocId,
 } from '../types/erp';
 import { extractTrailingSerialNumber, makeSafeDocId, normalizeFyLabel, resolveFinancialYearFromDate, resolveSaveFinancialYear, roundPaise, todayISO } from './formatters';
 import { sheetToObjectsSmartHeader } from './excelImport';
 import { buildAutomaticNarration, extractPaymentMetadata } from './paymentNarration';
 import { extractCreditReceiptsFromRows } from '../components/BankReceiptImportModule';
+import { inferGstStateCodeAndName } from './gstinValidator';
 import {
   cleanAndDeduplicateDrivers,
   cleanAndDeduplicateVehicles,
@@ -25,6 +36,76 @@ import {
 import { loadIdbObject, saveIdbObject } from './indexedDbStore';
 
 export const RAW_DBF_ARCHIVE_IDB_KEY = 'drc_raw_dbf_archive_v1';
+
+export const FOXPRO_CORE_PROGRAM_INDEX_EXTS = new Set([
+  'exe',
+  'fxp',
+  'app',
+  'dll',
+  'prg',
+  'cdx',
+  'dbc',
+  'dcx',
+  'dct',
+  'idx',
+  'ndx',
+  'ntx',
+  'fll',
+  'ocx',
+  'hlp',
+  'chm',
+  'pjt',
+  'pjx',
+  'sct',
+  'scx',
+  'frt',
+  'frx',
+  'lbt',
+  'lbx',
+  'mnt',
+  'mnx',
+  'mpr',
+  'mpx',
+  'qpr',
+  'qpx',
+  'ico',
+  'bmp',
+  'ini',
+  'cfg',
+  'mem',
+  'vue',
+]);
+
+export interface UnusedScratchFileEntry {
+  name: string;
+  reason: string;
+  source: 'folder' | 'idb';
+  sizeBytes?: number;
+  ext?: string;
+}
+
+export function getFileExtLower(fileName: string): string {
+  const clean = String(fileName || '').trim().toLowerCase();
+  const dotIdx = clean.lastIndexOf('.');
+  return dotIdx >= 0 ? clean.slice(dotIdx + 1) : '';
+}
+
+export function isFoxProProgramOrIndexFile(fileName: string): boolean {
+  const ext = getFileExtLower(fileName);
+  return Boolean(ext && FOXPRO_CORE_PROGRAM_INDEX_EXTS.has(ext));
+}
+
+export function isScratchFoxProFileName(fileName: string): boolean {
+  const parts = String(fileName || '').split(/[\/\\]/);
+  const leaf = (parts[parts.length - 1] || fileName).trim().toLowerCase();
+  if (!leaf) return false;
+  const ext = getFileExtLower(leaf);
+  if (['bak', 'tbk', 'tmp', 'log', 'err', 'old', 'dmp', 'swp'].includes(ext)) return true;
+  if (leaf.endsWith('~') || leaf.startsWith('~$')) return true;
+  if (/^(scrap|tmp|temp|test|junk|foxuser|backup_old)/i.test(leaf)) return true;
+  if (leaf.includes('scrap') && leaf.endsWith('.dbf')) return true;
+  return false;
+}
 
 export interface DbfFieldDescriptor {
   name: string;
@@ -98,6 +179,54 @@ export async function saveRawDbfArchiveToIdb(tables: RawDbfTableDump[]): Promise
 export async function loadRawDbfArchiveFromIdb(): Promise<RawDbfTableDump[]> {
   const data = await loadIdbObject<RawDbfTableDump[]>(RAW_DBF_ARCHIVE_IDB_KEY);
   return Array.isArray(data) ? data : [];
+}
+
+export async function scanUnusedScratchFilesInIdb(): Promise<UnusedScratchFileEntry[]> {
+  const archive = await loadRawDbfArchiveFromIdb();
+  const out: UnusedScratchFileEntry[] = [];
+  for (const t of archive) {
+    const isScratchName = isScratchFoxProFileName(t.fileName);
+    const isEmptyLegacy = t.activeRows === 0 || (t.tableKind === 'Other Legacy DBF Archive' && t.importedRows === 0);
+    if (isScratchName || isEmptyLegacy) {
+      out.push({
+        name: t.fileName,
+        reason: isScratchName
+          ? 'Archived scratch / temp DBF file in browser storage'
+          : 'Unmapped or 0-active-row legacy DBF table',
+        source: 'idb',
+        ext: getFileExtLower(t.fileName),
+      });
+    }
+  }
+  return out;
+}
+
+export async function deleteUnusedScratchFilesFromIdb(
+  explicitFileNames?: string[]
+): Promise<{ removedCount: number; removedNames: string[]; remainingCount: number }> {
+  const archive = await loadRawDbfArchiveFromIdb();
+  const explicitSet = new Set((explicitFileNames || []).map((n) => n.trim().toLowerCase()).filter(Boolean));
+  const removedNames: string[] = [];
+  const kept: RawDbfTableDump[] = [];
+  for (const t of archive) {
+    const key = t.fileName.trim().toLowerCase();
+    const isScratch =
+      isScratchFoxProFileName(t.fileName) ||
+      isFoxProProgramOrIndexFile(t.fileName) ||
+      t.activeRows === 0 ||
+      explicitSet.has(key);
+    if (isScratch) {
+      removedNames.push(t.fileName);
+    } else {
+      kept.push(t);
+    }
+  }
+  await saveIdbObject(RAW_DBF_ARCHIVE_IDB_KEY, kept);
+  return {
+    removedCount: removedNames.length,
+    removedNames,
+    remainingCount: kept.length,
+  };
 }
 
 function decodeAscii(bytes: Uint8Array): string {
@@ -526,18 +655,14 @@ function normDate(raw: string): string {
   return normOptionalDate(raw) || todayISO();
 }
 
-function composeDbfAddress(row: Record<string, unknown>, consumed?: Set<string>): string {
+function composeStreetAddressOnly(row: Record<string, unknown>, consumed?: Set<string>): string {
   const parts = [
-    pickStrTracked(row, ['add1', 'address1', 'addr1', 'address', 'padd1', 'hadd1', 'oadd1', 'ownadd', 'ownradd', 'badd1'], consumed),
-    pickStrTracked(row, ['add2', 'address2', 'addr2', 'padd2', 'hadd2', 'oadd2', 'oadd', 'badd2'], consumed),
-    pickStrTracked(row, ['add3', 'address3', 'addr3', 'padd3', 'hadd3', 'oadd3', 'badd3'], consumed),
-    pickStrTracked(row, ['city', 'town', 'place', 'station', 'dist', 'district'], consumed),
-    pickStrTracked(row, ['state', 'stname', 'statename'], consumed),
-    pickStrTracked(row, ['pin', 'pincode', 'zip'], consumed),
+    pickStrTracked(row, ['add1', 'address1', 'addr1', 'address', 'padd1', 'hadd1', 'oadd1', 'ownadd', 'ownradd', 'badd1', 'dadd1'], consumed),
+    pickStrTracked(row, ['add2', 'address2', 'addr2', 'padd2', 'hadd2', 'oadd2', 'oadd', 'badd2', 'dadd2'], consumed),
+    pickStrTracked(row, ['add3', 'address3', 'addr3', 'padd3', 'hadd3', 'oadd3', 'badd3', 'dadd3'], consumed),
   ]
     .map((s) => s.trim())
     .filter(Boolean);
-  // Deduplicate adjacent identical segments (e.g. add2 === city)
   const unique: string[] = [];
   for (const p of parts) {
     if (!unique.some((u) => u.toLowerCase() === p.toLowerCase())) {
@@ -545,6 +670,57 @@ function composeDbfAddress(row: Record<string, unknown>, consumed?: Set<string>)
     }
   }
   return unique.join(', ');
+}
+
+function extractAddressPartsSeparate(
+  row: Record<string, unknown>,
+  consumed?: Set<string>,
+  gstinFallback?: string
+): {
+  address: string;
+  city: string;
+  pinCode: string;
+  stateName: string;
+  stateCode: string;
+} {
+  const address = composeStreetAddressOnly(row, consumed);
+  const city = pickStrTracked(row, ['city', 'town', 'place', 'station', 'dist', 'district'], consumed);
+  let pinCode = pickStrTracked(row, ['pin', 'pincode', 'pin_code', 'zip', 'zipcode'], consumed);
+  if (!pinCode && address) {
+    const pinMatch = address.match(/\b(\d{6})\b/);
+    if (pinMatch) pinCode = pinMatch[1];
+  }
+  pinCode = pinCode.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12);
+
+  let stateName = pickStrTracked(row, ['state', 'stname', 'statename', 'state_name'], consumed);
+  const rawStCode = pickStrTracked(row, ['statecd', 'stcode', 'statecode', 'stcd', 'scode', 'gstcd'], consumed);
+  const inf = inferGstStateCodeAndName({
+    gstin: gstinFallback,
+    stateCode: rawStCode,
+    state: stateName,
+    city,
+    address,
+  });
+  const stateCode = rawStCode
+    ? /^\d{1,2}$/.test(rawStCode.trim())
+      ? rawStCode.trim().padStart(2, '0')
+      : inf.code || rawStCode.trim().slice(0, 10)
+    : inf.code || '';
+  if (!stateName && inf.name) {
+    stateName = inf.name;
+  }
+  return {
+    address,
+    city,
+    pinCode,
+    stateName,
+    stateCode,
+  };
+}
+
+function composeDbfAddress(row: Record<string, unknown>, consumed?: Set<string>): string {
+  // Never merge city, state, or PIN into the street address field
+  return composeStreetAddressOnly(row, consumed);
 }
 
 export function extractRealTruckNoFromRow(row: Record<string, unknown>, consumed?: Set<string>): string {
@@ -556,7 +732,12 @@ export function extractRealTruckNoFromRow(row: Record<string, unknown>, consumed
 interface DbfEnrichMeta {
   code?: string;
   name?: string;
+  transportName?: string;
   address?: string;
+  city?: string;
+  pinCode?: string;
+  stateCode?: string;
+  stateName?: string;
   gstin?: string;
   pan?: string;
   phone?: string;
@@ -571,7 +752,12 @@ function mergeEnrich(target: DbfEnrichMeta | undefined, incoming: DbfEnrichMeta)
   return {
     code: target.code || incoming.code,
     name: target.name || incoming.name,
+    transportName: target.transportName || incoming.transportName,
     address: target.address || incoming.address,
+    city: target.city || incoming.city,
+    pinCode: target.pinCode || incoming.pinCode,
+    stateCode: target.stateCode || incoming.stateCode,
+    stateName: target.stateName || incoming.stateName,
     gstin: target.gstin || incoming.gstin,
     pan: target.pan || incoming.pan,
     phone: target.phone || incoming.phone,
@@ -899,16 +1085,23 @@ function buildCustomerPartyFromDbfRow(params: {
   const byCode = code ? enrichByCode?.get(code) : undefined;
   const byName = enrichByName?.get(normalizePartyMatchKey(cleanName));
 
-  const address = composeDbfAddress(row, consumed) || byCode?.address || byName?.address || '';
-  const city = pickStrTracked(row, ['city', 'town', 'place', 'station', 'dist', 'district'], consumed);
-  const pinCode = pickStrTracked(row, ['pin', 'pincode', 'zip'], consumed);
-  const stateName = pickStrTracked(row, ['state', 'stname', 'statename'], consumed);
+  const transportName =
+    pickStrTracked(row, ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname'], consumed) ||
+    byCode?.transportName ||
+    byName?.transportName ||
+    '';
   const contactPerson = pickStrTracked(row, ['contactper', 'cperson', 'attn', 'prop'], consumed);
   const gstin =
     pickStrTracked(row, ['gstno', 'gstin', 'gst', 'tin', 'vatno'], consumed).toUpperCase() ||
     byCode?.gstin ||
     byName?.gstin ||
     '';
+  const addrParts = extractAddressPartsSeparate(row, consumed, gstin);
+  const address = addrParts.address || byCode?.address || byName?.address || '';
+  const city = addrParts.city || byCode?.city || byName?.city || '';
+  const pinCode = addrParts.pinCode || byCode?.pinCode || byName?.pinCode || '';
+  const stateName = addrParts.stateName || byCode?.stateName || byName?.stateName || '';
+  const stateCode = addrParts.stateCode || byCode?.stateCode || byName?.stateCode || '';
   const pan =
     pickStrTracked(row, ['panno', 'itpan', 'pan', 'panno1'], consumed).toUpperCase() ||
     byCode?.pan ||
@@ -949,12 +1142,16 @@ function buildCustomerPartyFromDbfRow(params: {
   const party: Party = {
     id: makeSafeDocId(`${idPrefix}${idScope || fileName}_${idx}`),
     name: cleanName,
+    ...(transportName ? { transportName } : {}),
     partyCode: code || undefined,
     partyType: 'Customer',
     address,
     city,
     pinCode,
+    stateCode,
     stateName,
+    gstStateCode: stateCode,
+    gstStateName: stateName,
     contactPerson,
     gstin,
     pan,
@@ -966,6 +1163,7 @@ function buildCustomerPartyFromDbfRow(params: {
     openingBalance: opBal,
     currentBalance: opBal,
     balanceType,
+    ...(folderFy ? { financialYear: folderFy } : {}),
     extra_data: extraData,
     ownerUid,
   };
@@ -1000,11 +1198,15 @@ function upsertUniqueCustomerParty(
     const prev = parties[existingIdx];
     const merged: Party = {
       ...prev,
+      transportName: prev.transportName || incoming.transportName,
       partyCode: prev.partyCode || incoming.partyCode,
       address: prev.address || incoming.address,
       city: prev.city || incoming.city,
       pinCode: prev.pinCode || incoming.pinCode,
+      stateCode: prev.stateCode || incoming.stateCode,
       stateName: prev.stateName || incoming.stateName,
+      gstStateCode: prev.gstStateCode || incoming.gstStateCode,
+      gstStateName: prev.gstStateName || incoming.gstStateName,
       contactPerson: prev.contactPerson || incoming.contactPerson,
       gstin: prev.gstin || incoming.gstin,
       pan: prev.pan || incoming.pan,
@@ -1015,6 +1217,7 @@ function upsertUniqueCustomerParty(
       bankIfsc: prev.bankIfsc || incoming.bankIfsc,
       openingBalance: prev.openingBalance || incoming.openingBalance,
       currentBalance: prev.currentBalance || incoming.currentBalance,
+      financialYear: prev.financialYear || incoming.financialYear,
       extra_data: mergeExtraData(prev.extra_data, incoming.extra_data),
     };
     parties[existingIdx] = merged;
@@ -1193,10 +1396,12 @@ export function extractMasterRolesFromDbfTables(params: {
   const pushHumanDriver = (paramsDrv: {
     id: string;
     name: string;
+    fatherName?: string;
     dlNo?: string;
     dlExpiry?: string;
     phone?: string;
     address?: string;
+    pinCode?: string;
     aadhaarNo?: string;
     panNo?: string;
     bankName?: string;
@@ -1207,10 +1412,12 @@ export function extractMasterRolesFromDbfTables(params: {
     drivers.push({
       id: paramsDrv.id,
       name: paramsDrv.name.trim(),
+      ...(paramsDrv.fatherName ? { fatherName: paramsDrv.fatherName.trim() } : {}),
       dlNo: (paramsDrv.dlNo || '').trim(),
       dlExpiry: paramsDrv.dlExpiry || '',
       phone: (paramsDrv.phone || '').trim(),
       address: paramsDrv.address || '',
+      ...(paramsDrv.pinCode ? { pinCode: paramsDrv.pinCode } : {}),
       aadhaarNo: paramsDrv.aadhaarNo || '',
       panNo: paramsDrv.panNo || '',
       bankName: paramsDrv.bankName || '',
@@ -1228,8 +1435,8 @@ export function extractMasterRolesFromDbfTables(params: {
       seenVehicleKeys.add(regKey);
       const fitStr = pickStr(row, ['fitdt', 'fitexp', 'fitness']);
       const insStr = pickStr(row, ['insdt', 'insexp', 'insurance']);
-      const prmStr = pickStr(row, ['prmdt', 'permit']);
-      const taxStr = pickStr(row, ['taxdt', 'roadtax', 'taxexp']);
+      const prmStr = pickStr(row, ['prmdt', 'permitdt', 'permitexp', 'permit']);
+      const taxStr = pickStr(row, ['taxdt', 'roadtaxdt', 'taxexp', 'roadtax', 'mvtaxdt']);
       const pucStr = pickStr(row, ['pucdt', 'puc']);
       vehicles.push({
         id: makeSafeDocId(`dbf_vhl_${tFileName}_${idx}`),
@@ -1259,14 +1466,23 @@ export function extractMasterRolesFromDbfTables(params: {
         const nk = normalizePartyMatchKey(name);
         if (!nk) return;
 
+        const gstin = pickStr(row, ['gstno', 'gstin', 'gst']).toUpperCase();
+        const addrParts = extractAddressPartsSeparate(row, undefined, gstin);
         const opBal = roundPaise(Math.abs(pickNum(row, ['opbal', 'opening', 'balance'])));
         const baseObj: Party = {
           id: makeSafeDocId(`dbf_brk_${t.fileName}_${idx}`),
           name,
+          transportName: pickStr(row, ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname']),
           partyCode: code || undefined,
           partyType: hasBillingCompanySuffixOrKeyword(name) ? 'Customer' : 'Broker',
-          address: composeDbfAddress(row),
-          gstin: pickStr(row, ['gstno', 'gstin', 'gst']).toUpperCase(),
+          address: addrParts.address,
+          city: addrParts.city,
+          pinCode: addrParts.pinCode,
+          stateName: addrParts.stateName,
+          stateCode: addrParts.stateCode,
+          gstStateName: addrParts.stateName,
+          gstStateCode: addrParts.stateCode,
+          gstin,
           pan: pickStr(row, ['pan_no', 'panno', 'itpan', 'pan']).toUpperCase(),
           phone: pickStr(row, ['mobile', 'mob', 'phone', 'tel', 'phno']),
           email: pickStr(row, ['email', 'mail']),
@@ -1301,15 +1517,24 @@ export function extractMasterRolesFromDbfTables(params: {
         const nk = normalizePartyMatchKey(ownerName);
         if (!nk || /^market\s*\/\s*fleet\s*owner$/i.test(ownerName)) return;
 
+        const gstin = pickStr(row, ['gstno', 'gstin', 'gst']).toUpperCase();
+        const addrParts = extractAddressPartsSeparate(row, undefined, gstin);
         const opBal = roundPaise(Math.abs(pickNum(row, ['opbal', 'opening', 'balance'])));
         const isCompanyParty = hasBillingCompanySuffixOrKeyword(ownerName);
         const ownerRecord: Party = {
           id: makeSafeDocId(`dbf_own_${t.fileName}_${idx}`),
           name: ownerName,
+          transportName: pickStr(row, ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname']),
           partyCode: code || undefined,
           partyType: isCompanyParty ? 'Customer' : 'TruckOwner',
-          address: composeDbfAddress(row),
-          gstin: pickStr(row, ['gstno', 'gstin', 'gst']).toUpperCase(),
+          address: addrParts.address,
+          city: addrParts.city,
+          pinCode: addrParts.pinCode,
+          stateName: addrParts.stateName,
+          stateCode: addrParts.stateCode,
+          gstStateName: addrParts.stateName,
+          gstStateCode: addrParts.stateCode,
+          gstin,
           pan: pickStr(row, ['pan_no', 'panno', 'itpan', 'pan', 'panno1']).toUpperCase(),
           phone: pickStr(row, ['mobile', 'mob', 'phone', 'ownerph', 'tel', 'phno', 'contact']),
           email: pickStr(row, ['email', 'mail']),
@@ -1343,10 +1568,12 @@ export function extractMasterRolesFromDbfTables(params: {
           pushHumanDriver({
             id: makeSafeDocId(`dbf_drv_vhl_${t.fileName}_${idx}`),
             name: drvName,
+            fatherName: pickStr(row, ['fname', 'father', 'fathername', 'fathersname', 'fhname', 'so', 'sonof']),
             dlNo: pickStr(row, ['dlno', 'drvdl', 'drivdl', 'licno', 'license', 'lic_no']),
             dlExpiry: rawDlExp ? normOptionalDate(rawDlExp) : '',
             phone: pickStr(row, ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob', 'mobile', 'phone', 'tel']),
             address: pickStr(row, ['drvadd', 'drvradd']),
+            aadhaarNo: pickStr(row, ['aadhaar', 'aadhar', 'uid', 'idno', 'idproof', 'aadharno']),
           });
         }
       });
@@ -1354,14 +1581,17 @@ export function extractMasterRolesFromDbfTables(params: {
       t.rows.forEach((row, idx) => {
         const drvName = pickStr(row, ['drvrname', 'drvname', 'drivername', 'driver', 'name']);
         const rawDlExp = pickStr(row, ['dlexp', 'licexp', 'expiry', 'expdt', 'dlvalid']);
+        const addrParts = extractAddressPartsSeparate(row);
         pushHumanDriver({
           id: makeSafeDocId(`dbf_drv_${t.fileName}_${idx}`),
           name: drvName,
+          fatherName: pickStr(row, ['fname', 'father', 'fathername', 'fathersname', 'fhname', 'so', 'sonof']),
           dlNo: pickStr(row, ['dlno', 'licno', 'license', 'lic_no']),
           dlExpiry: rawDlExp ? normOptionalDate(rawDlExp) : '',
           phone: pickStr(row, ['mobile', 'mob', 'phone', 'tel', 'phno']),
-          address: composeDbfAddress(row),
-          aadhaarNo: pickStr(row, ['aadhaar', 'uid', 'aadhar']),
+          address: addrParts.address,
+          pinCode: addrParts.pinCode,
+          aadhaarNo: pickStr(row, ['aadhaar', 'aadhar', 'uid', 'idno', 'idproof', 'aadharno']),
           panNo: pickStr(row, ['pan_no', 'panno', 'itpan', 'pan']).toUpperCase(),
           bankName: pickStr(row, ['bankname', 'bank']),
           bankAccountNo: pickStr(row, ['bankac', 'acno', 'accountno']),
@@ -1496,8 +1726,11 @@ export function extractMasterRolesFromDbfTables(params: {
 }
 
 export interface AutoCollectedOldDataResult {
+  forcedTargetFy?: string;
   processedFiles: string[];
+  skippedProgramFiles: string[];
   ignoredScrapFiles: string[];
+  unusedScratchFiles: UnusedScratchFileEntry[];
   parties: Party[];
   brokersAddedCount: number;
   vehicles: Vehicle[];
@@ -1507,6 +1740,13 @@ export interface AutoCollectedOldDataResult {
   lorryHires: LorryHire[];
   transactions: TransactionRecord[];
   bankReceipts: BankReceiptRecord[];
+  fyPartyOpeningBalances: Record<string, Record<string, FyOpeningBalanceEntry>>;
+  logisticsParties: LogisticsParty[];
+  logisticsVehicles: LogisticsVehicle[];
+  logisticsDrivers: LogisticsDriver[];
+  logisticsDockets: LogisticsDocket[];
+  logisticsInvoices: LogisticsInvoice[];
+  logisticsLedgers: LogisticsLedgerEntry[];
   destinations: string[];
   materials: string[];
   costCenters: string[];
@@ -1526,15 +1766,22 @@ export async function autoCollectOldDataFiles(params: {
   files: FileList | File[];
   existingInvoices: Invoice[];
   activeFy: string;
+  forcedTargetFy?: string;
+  kurvfpMode?: boolean;
   bankAccountName: string;
   ownerUid: string;
   branchCode: string;
   staffCode: string;
 }): Promise<AutoCollectedOldDataResult> {
+  const forcedFyNorm = params.forcedTargetFy ? normalizeFyLabel(params.forcedTargetFy) : undefined;
+  const effectiveDefaultFy = forcedFyNorm || normalizeFyLabel(params.activeFy);
   const fileArr = Array.from(params.files || []);
   const result: AutoCollectedOldDataResult = {
+    ...(forcedFyNorm ? { forcedTargetFy: forcedFyNorm } : {}),
     processedFiles: [],
+    skippedProgramFiles: [],
     ignoredScrapFiles: [],
+    unusedScratchFiles: [],
     parties: [],
     brokersAddedCount: 0,
     vehicles: [],
@@ -1544,6 +1791,13 @@ export async function autoCollectOldDataFiles(params: {
     lorryHires: [],
     transactions: [],
     bankReceipts: [],
+    fyPartyOpeningBalances: {},
+    logisticsParties: [],
+    logisticsVehicles: [],
+    logisticsDrivers: [],
+    logisticsDockets: [],
+    logisticsInvoices: [],
+    logisticsLedgers: [],
     destinations: [],
     materials: [],
     costCenters: [],
@@ -1606,9 +1860,22 @@ export async function autoCollectOldDataFiles(params: {
     const displayName = folderPath ? `${folderPath}/${rawName}` : rawName;
     if (!baseName) continue;
 
-    // STRICT EXCLUSION RULE: Ignore scrap*.dbf & non-data index/binary files
-    if (/^scrap.*\.dbf$/i.test(leaf) || leaf.includes('scrap')) {
+    // 1) Skip all core VFP program, compiled & index files (.exe, .fxp, .app, .dll, .prg, .cdx, .dbc, etc.)
+    if (isFoxProProgramOrIndexFile(leaf)) {
+      result.skippedProgramFiles.push(displayName);
+      continue;
+    }
+
+    // 2) Flag unused scratch / temp / backup / junk files cleanly
+    if (isScratchFoxProFileName(leaf)) {
       result.ignoredScrapFiles.push(displayName);
+      result.unusedScratchFiles.push({
+        name: displayName,
+        reason: 'FoxPro scratch / temporary / backup file',
+        source: 'folder',
+        sizeBytes: file.size,
+        ext: getFileExtLower(leaf),
+      });
       continue;
     }
 
@@ -1630,13 +1897,28 @@ export async function autoCollectOldDataFiles(params: {
           }
         }
         const table = parseFoxProDbfBuffer(buf, rawName, memoPayload);
+        if (table.activeRows === 0) {
+          result.unusedScratchFiles.push({
+            name: displayName,
+            reason: table.deletedFlagRows > 0
+              ? `Empty DBF (${table.deletedFlagRows} deleted rows only)`
+              : '0 active rows in DBF table',
+            source: 'folder',
+            sizeBytes: file.size,
+            ext: 'dbf',
+          });
+        }
         dbfTables.push({
           baseName,
           leaf,
           folderPath,
           displayName,
-          idScope: folderPath ? `${folderPath}_${table.fileName}` : table.fileName,
-          folderFy: normalizeFyLabel(params.activeFy),
+          idScope: forcedFyNorm
+            ? `${forcedFyNorm.replace(/[^a-zA-Z0-9]/g, '')}_${folderPath ? `${folderPath}_` : ''}${table.fileName}`
+            : folderPath
+              ? `${folderPath}_${table.fileName}`
+              : table.fileName,
+          folderFy: effectiveDefaultFy,
           table,
         });
         result.processedFiles.push(displayName);
@@ -1651,6 +1933,14 @@ export async function autoCollectOldDataFiles(params: {
     if (/\.(xlsx|xls|csv)$/i.test(baseName)) {
       bankSpreadsheets.push(file);
       result.processedFiles.push(displayName);
+    } else if (!leaf.endsWith('.fpt') && !leaf.endsWith('.dbt')) {
+      result.unusedScratchFiles.push({
+        name: displayName,
+        reason: 'Non-DBF utility / residual file inside KURVFP folder',
+        source: 'folder',
+        sizeBytes: file.size,
+        ext: getFileExtLower(leaf),
+      });
     }
   }
 
@@ -1664,11 +1954,13 @@ export async function autoCollectOldDataFiles(params: {
   }
   const detectedFySet = new Set<string>();
   for (const [folderKey, entries] of tablesByFolder.entries()) {
-    const resolvedFolderFy = inferModalFyForFolderTables(
-      folderKey === 'ROOT' ? '' : folderKey,
-      entries.map((e) => e.table),
-      params.activeFy
-    );
+    const resolvedFolderFy = forcedFyNorm
+      ? forcedFyNorm
+      : inferModalFyForFolderTables(
+          folderKey === 'ROOT' ? '' : folderKey,
+          entries.map((e) => e.table),
+          params.activeFy
+        );
     detectedFySet.add(resolvedFolderFy);
     let folderRows = 0;
     for (const e of entries) {
@@ -1681,6 +1973,9 @@ export async function autoCollectOldDataFiles(params: {
       fileCount: entries.length,
       activeRows: folderRows,
     });
+  }
+  if (forcedFyNorm && detectedFySet.size === 0) {
+    detectedFySet.add(forcedFyNorm);
   }
   result.detectedFys = Array.from(detectedFySet).sort();
   result.verificationSummary.folderSummary = [...result.folderSummary];
@@ -1696,11 +1991,18 @@ export async function autoCollectOldDataFiles(params: {
     const name =
       explicitName ||
       pickStr(row, ['hname', 'pname', 'bname', 'oname', 'brkrname', 'ownname', 'ownername', 'partyname', 'acname', 'headname', 'name']);
+    const gstin = pickStr(row, ['gstno', 'gstin', 'gst', 'tin']).toUpperCase();
+    const addrParts = extractAddressPartsSeparate(row, undefined, gstin);
     const meta: DbfEnrichMeta = {
       code,
       name,
-      address: composeDbfAddress(row),
-      gstin: pickStr(row, ['gstno', 'gstin', 'gst', 'tin']).toUpperCase(),
+      transportName: pickStr(row, ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname']),
+      address: addrParts.address,
+      city: addrParts.city,
+      pinCode: addrParts.pinCode,
+      stateCode: addrParts.stateCode,
+      stateName: addrParts.stateName,
+      gstin,
       pan: pickStr(row, ['panno', 'itpan', 'pan', 'panno1']).toUpperCase(),
       phone: pickStr(row, ['phone', 'mobile', 'mob', 'tel', 'phno', 'contact']),
       email: pickStr(row, ['email', 'mail']),
@@ -1774,7 +2076,14 @@ export async function autoCollectOldDataFiles(params: {
     const byName = enrichByName.get(normalizePartyMatchKey(p.name));
     return {
       ...p,
+      transportName: p.transportName || byCode?.transportName || byName?.transportName || undefined,
       address: p.address || byCode?.address || byName?.address || '',
+      city: p.city || byCode?.city || byName?.city || '',
+      pinCode: p.pinCode || byCode?.pinCode || byName?.pinCode || '',
+      stateCode: p.stateCode || byCode?.stateCode || byName?.stateCode || '',
+      stateName: p.stateName || byCode?.stateName || byName?.stateName || '',
+      gstStateCode: p.gstStateCode || p.stateCode || byCode?.stateCode || byName?.stateCode || '',
+      gstStateName: p.gstStateName || p.stateName || byCode?.stateName || byName?.stateName || '',
       gstin: p.gstin || byCode?.gstin || byName?.gstin || '',
       pan: p.pan || byCode?.pan || byName?.pan || '',
       phone: p.phone || byCode?.phone || byName?.phone || '',
@@ -1785,7 +2094,22 @@ export async function autoCollectOldDataFiles(params: {
     };
   };
 
+  const recordFyPartyOpening = (fy: string, party: Party) => {
+    const cleanFy = normalizeFyLabel(fy || effectiveDefaultFy);
+    if (!result.fyPartyOpeningBalances[cleanFy]) {
+      result.fyPartyOpeningBalances[cleanFy] = {};
+    }
+    if (!party.openingBalance) return;
+    const entry: FyOpeningBalanceEntry = {
+      amount: roundPaise(Math.abs(party.openingBalance)),
+      balanceType: party.balanceType || 'Dr',
+    };
+    result.fyPartyOpeningBalances[cleanFy][party.id] = entry;
+    result.fyPartyOpeningBalances[cleanFy][party.name] = entry;
+  };
+
   for (const { leaf, folderPath, displayName, idScope, folderFy, table } of dbfTables) {
+    const activeTargetFy = forcedFyNorm || folderFy || effectiveDefaultFy;
     if (isHeadCustomerDbf(leaf) || isMarpartyDbf(leaf)) {
       const idPrefix = isMarpartyDbf(leaf) ? 'dbf_marparty_' : 'dbf_head_';
       table.rows.forEach((row, idx) => {
@@ -1795,7 +2119,7 @@ export async function autoCollectOldDataFiles(params: {
           fileName: table.fileName,
           idScope,
           folderPath,
-          folderFy,
+          folderFy: activeTargetFy,
           idPrefix,
           ownerUid: params.ownerUid,
           enrichByCode,
@@ -1810,6 +2134,7 @@ export async function autoCollectOldDataFiles(params: {
             seenCustomerByNameGstin,
             built.party
           );
+          recordFyPartyOpening(activeTargetFy, built.party);
         }
         bumpFileImported(displayName);
       });
@@ -1852,7 +2177,7 @@ export async function autoCollectOldDataFiles(params: {
             fileName: table.fileName,
             idScope,
             folderPath,
-            folderFy,
+            folderFy: activeTargetFy,
             idPrefix: 'dbf_ledger_',
             ownerUid: params.ownerUid,
             enrichByCode,
@@ -1867,6 +2192,7 @@ export async function autoCollectOldDataFiles(params: {
               seenCustomerByNameGstin,
               built.party
             );
+            recordFyPartyOpening(activeTargetFy, built.party);
           }
         }
       });
@@ -1882,16 +2208,26 @@ export async function autoCollectOldDataFiles(params: {
         }
         if (code) headCodeToName.set(code, name);
 
+        const transportName = pickStrTracked(row, ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname'], consumed);
+        const gstin = pickStrTracked(row, ['gstno', 'gstin', 'gst'], consumed).toUpperCase();
+        const addrParts = extractAddressPartsSeparate(row, consumed, gstin);
         const opBal = roundPaise(Math.abs(pickNumTracked(row, ['opbal', 'opening', 'balance'], consumed)));
         const isCompanyCustomer = hasBillingCompanySuffixOrKeyword(name);
         const rawBroker: Party = applyEnrichmentToParty(
           {
             id: makeSafeDocId(`dbf_brk_${idScope}_${idx}`),
             name,
+            ...(transportName ? { transportName } : {}),
             partyCode: code || undefined,
             partyType: isCompanyCustomer ? 'Customer' : 'Broker',
-            address: composeDbfAddress(row, consumed),
-            gstin: pickStrTracked(row, ['gstno', 'gstin', 'gst'], consumed).toUpperCase(),
+            address: addrParts.address,
+            city: addrParts.city,
+            pinCode: addrParts.pinCode,
+            stateCode: addrParts.stateCode,
+            stateName: addrParts.stateName,
+            gstStateCode: addrParts.stateCode,
+            gstStateName: addrParts.stateName,
+            gstin,
             pan: pickStrTracked(row, ['pan_no', 'panno', 'itpan', 'pan'], consumed).toUpperCase(),
             phone: pickStrTracked(row, ['mobile', 'mob', 'phone', 'tel', 'phno'], consumed),
             email: pickStrTracked(row, ['email', 'mail'], consumed),
@@ -1901,9 +2237,10 @@ export async function autoCollectOldDataFiles(params: {
             openingBalance: opBal,
             currentBalance: opBal,
             balanceType: isCompanyCustomer ? 'Dr' : 'Cr',
+            financialYear: activeTargetFy,
             extra_data: extractExtraDataFromDbfRow(row, consumed, {
               vfp_folder: folderPath,
-              vfp_fy: folderFy,
+              vfp_fy: activeTargetFy,
               vfp_table: table.fileName,
             }),
             ownerUid: params.ownerUid,
@@ -1918,24 +2255,29 @@ export async function autoCollectOldDataFiles(params: {
             seenCustomerByNameGstin,
             rawBroker
           );
+          recordFyPartyOpening(activeTargetFy, rawBroker);
         } else {
           const dedupKey = normalizePartyMatchKey(rawBroker.name);
           if (!seenBrokerKeys.has(dedupKey)) {
             seenBrokerKeys.set(dedupKey, result.parties.length);
             result.parties.push(rawBroker);
             result.brokersAddedCount += 1;
+            recordFyPartyOpening(activeTargetFy, rawBroker);
           }
         }
         bumpFileImported(displayName);
       });
     } else if (isOwnerMasterDbf(leaf)) {
-      // STRICT RULE: Lorry Owners come from ownrmast.dbf (excluding company suffixes),
-      // mapping PAN from PAN/PANNO/ITPAN/PAN_NO, Name from NAME/OWNRNAME/OWNER, and Mobile/Address
       table.rows.forEach((row, idx) => {
         const consumed = new Set<string>();
         const ownerName = pickStrTracked(
           row,
           ['ownrname', 'owner', 'name', 'ownname', 'ownername', 'oname', 'pname'],
+          consumed
+        );
+        const transportName = pickStrTracked(
+          row,
+          ['tptname', 'transport', 'transportname', 'transname', 'firmname', 'trptname'],
           consumed
         );
         const code = pickStrTracked(row, ['ocode', 'owncd', 'ownrcd', 'code', 'id'], consumed).toUpperCase();
@@ -1944,9 +2286,14 @@ export async function autoCollectOldDataFiles(params: {
         const vhlType = pickStrTracked(row, ['vhltype', 'vehtype', 'type', 'model', 'capacity'], consumed) || 'Goods Carrier';
         const engineNo = pickStrTracked(row, ['engineno', 'engno', 'engine'], consumed);
         const chassisNo = pickStrTracked(row, ['chassisno', 'chasno', 'chasisno', 'chassis'], consumed);
+        const fitStr = pickStrTracked(row, ['fitdt', 'fitexp', 'fitness'], consumed);
+        const insStr = pickStrTracked(row, ['insdt', 'insexp', 'insurance'], consumed);
+        const prmStr = pickStrTracked(row, ['prmdt', 'permitdt', 'permitexp', 'permit'], consumed);
+        const taxStr = pickStrTracked(row, ['taxdt', 'roadtaxdt', 'taxexp', 'roadtax', 'mvtaxdt'], consumed);
+        const pucStr = pickStrTracked(row, ['pucdt', 'puc'], consumed);
         const opBal = roundPaise(Math.abs(pickNumTracked(row, ['opbal', 'opening', 'balance'], consumed)));
-        const addr = composeDbfAddress(row, consumed);
         const gstin = pickStrTracked(row, ['gstno', 'gstin', 'gst'], consumed).toUpperCase();
+        const addrParts = extractAddressPartsSeparate(row, consumed, gstin);
         const pan = pickStrTracked(row, ['pan_no', 'panno', 'itpan', 'pan', 'panno1'], consumed).toUpperCase();
         const email = pickStrTracked(row, ['email', 'mail'], consumed);
         const bankName = pickStrTracked(row, ['bankname', 'bank'], consumed);
@@ -1954,94 +2301,7 @@ export async function autoCollectOldDataFiles(params: {
         const bankIfsc = pickStrTracked(row, ['ifsc', 'ifsccode'], consumed).toUpperCase();
         const extraData = extractExtraDataFromDbfRow(row, consumed, {
           vfp_folder: folderPath,
-          vfp_fy: folderFy,
-          vfp_table: table.fileName,
-        });
-
-        if (truckNo && !seenVehicleTrucks.has(truckNo)) {
-          seenVehicleTrucks.add(truckNo);
-          result.vehicles.push({
-            id: makeSafeDocId(`dbf_vhl_${idScope}_${idx}`),
-            truckNo,
-            vehicleType: vhlType,
-            ownerName: ownerName || 'Market / Fleet Owner',
-            ownerPhone,
-            engineNo,
-            chassisNo,
-            extra_data: extraData,
-            ownerUid: params.ownerUid,
-          });
-        }
-
-        if (ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(ownerName)) {
-          const isCompanyParty = hasBillingCompanySuffixOrKeyword(ownerName);
-          const ownerParty = applyEnrichmentToParty(
-            {
-              id: makeSafeDocId(`dbf_own_${idScope}_${idx}`),
-              name: ownerName,
-              partyCode: code || undefined,
-              partyType: isCompanyParty ? 'Customer' : 'TruckOwner',
-              address: addr,
-              gstin,
-              pan,
-              phone: ownerPhone,
-              email,
-              bankName,
-              bankAccountNo,
-              bankIfsc,
-              openingBalance: opBal,
-              currentBalance: opBal,
-              balanceType: isCompanyParty ? 'Dr' : 'Cr',
-              extra_data: extraData,
-              ownerUid: params.ownerUid,
-            },
-            code
-          );
-
-          if (isCompanyParty) {
-            upsertUniqueCustomerParty(
-              result.parties,
-              seenCustomerByName,
-              seenCustomerByNameGstin,
-              ownerParty
-            );
-          } else {
-            const ownKey = normalizePartyMatchKey(ownerName);
-            if (!seenOwnerKeys.has(ownKey)) {
-              seenOwnerKeys.set(ownKey, result.parties.length);
-              result.parties.push(ownerParty);
-            }
-          }
-        }
-        bumpFileImported(displayName);
-      });
-    } else if (isVehicleMasterDbf(leaf)) {
-      // courvhl.dbf / VHMAIN.dbf / LORRY.DBF: Extract real registration numbers & individual human Drivers
-      table.rows.forEach((row, idx) => {
-        const consumed = new Set<string>();
-        const truckNo = extractRealTruckNoFromRow(row, consumed);
-        const ownerName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownname', 'ownername'], consumed);
-        const vhlType = pickStrTracked(row, ['vhltype', 'vehtype', 'type', 'model', 'capacity'], consumed) || 'Goods Carrier';
-        const ownerPhone = pickStrTracked(row, ['ownerph', 'mobile', 'phone', 'tel'], consumed);
-        const engineNo = pickStrTracked(row, ['engineno', 'engno', 'engine'], consumed);
-        const chassisNo = pickStrTracked(row, ['chassisno', 'chasno', 'chasisno', 'chassis'], consumed);
-        const fitStr = pickStrTracked(row, ['fitdt', 'fitexp', 'fitness'], consumed);
-        const insStr = pickStrTracked(row, ['insdt', 'insexp', 'insurance'], consumed);
-        const prmStr = pickStrTracked(row, ['prmdt', 'permit'], consumed);
-        const taxStr = pickStrTracked(row, ['taxdt', 'roadtax', 'taxexp'], consumed);
-        const pucStr = pickStrTracked(row, ['pucdt', 'puc'], consumed);
-        const drvName = pickStrTracked(row, ['drvrname', 'drvname', 'drivername', 'driver', 'drv'], consumed);
-        const dlNo = pickStrTracked(row, ['dlno', 'drvdl', 'drivdl', 'licno', 'license', 'lic_no'], consumed);
-        const rawDlExp = pickStrTracked(row, ['dlexp', 'licexp', 'expiry', 'expdt', 'dlvalid'], consumed);
-        const drvPhone = pickStrTracked(
-          row,
-          ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob', 'mobile', 'phone', 'tel'],
-          consumed
-        );
-        const drvAddr = pickStrTracked(row, ['drvadd', 'drvradd'], consumed);
-        const extraData = extractExtraDataFromDbfRow(row, consumed, {
-          vfp_folder: folderPath,
-          vfp_fy: folderFy,
+          vfp_fy: activeTargetFy,
           vfp_table: table.fileName,
         });
 
@@ -2060,6 +2320,111 @@ export async function autoCollectOldDataFiles(params: {
             permitExpiry: prmStr ? normOptionalDate(prmStr) : '',
             roadTaxExpiry: taxStr ? normOptionalDate(taxStr) : '',
             pucExpiry: pucStr ? normOptionalDate(pucStr) : '',
+            financialYear: activeTargetFy,
+            extra_data: extraData,
+            ownerUid: params.ownerUid,
+          });
+        }
+
+        if (ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(ownerName)) {
+          const isCompanyParty = hasBillingCompanySuffixOrKeyword(ownerName);
+          const ownerParty = applyEnrichmentToParty(
+            {
+              id: makeSafeDocId(`dbf_own_${idScope}_${idx}`),
+              name: ownerName,
+              ...(transportName ? { transportName } : {}),
+              partyCode: code || undefined,
+              partyType: isCompanyParty ? 'Customer' : 'TruckOwner',
+              address: addrParts.address,
+              city: addrParts.city,
+              pinCode: addrParts.pinCode,
+              stateCode: addrParts.stateCode,
+              stateName: addrParts.stateName,
+              gstStateCode: addrParts.stateCode,
+              gstStateName: addrParts.stateName,
+              gstin,
+              pan,
+              phone: ownerPhone,
+              email,
+              bankName,
+              bankAccountNo,
+              bankIfsc,
+              openingBalance: opBal,
+              currentBalance: opBal,
+              balanceType: isCompanyParty ? 'Dr' : 'Cr',
+              financialYear: activeTargetFy,
+              extra_data: extraData,
+              ownerUid: params.ownerUid,
+            },
+            code
+          );
+
+          if (isCompanyParty) {
+            upsertUniqueCustomerParty(
+              result.parties,
+              seenCustomerByName,
+              seenCustomerByNameGstin,
+              ownerParty
+            );
+            recordFyPartyOpening(activeTargetFy, ownerParty);
+          } else {
+            const ownKey = normalizePartyMatchKey(ownerName);
+            if (!seenOwnerKeys.has(ownKey)) {
+              seenOwnerKeys.set(ownKey, result.parties.length);
+              result.parties.push(ownerParty);
+              recordFyPartyOpening(activeTargetFy, ownerParty);
+            }
+          }
+        }
+        bumpFileImported(displayName);
+      });
+    } else if (isVehicleMasterDbf(leaf)) {
+      table.rows.forEach((row, idx) => {
+        const consumed = new Set<string>();
+        const truckNo = extractRealTruckNoFromRow(row, consumed);
+        const ownerName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownname', 'ownername'], consumed);
+        const vhlType = pickStrTracked(row, ['vhltype', 'vehtype', 'type', 'model', 'capacity'], consumed) || 'Goods Carrier';
+        const ownerPhone = pickStrTracked(row, ['ownerph', 'mobile', 'phone', 'tel'], consumed);
+        const engineNo = pickStrTracked(row, ['engineno', 'engno', 'engine'], consumed);
+        const chassisNo = pickStrTracked(row, ['chassisno', 'chasno', 'chasisno', 'chassis'], consumed);
+        const fitStr = pickStrTracked(row, ['fitdt', 'fitexp', 'fitness'], consumed);
+        const insStr = pickStrTracked(row, ['insdt', 'insexp', 'insurance'], consumed);
+        const prmStr = pickStrTracked(row, ['prmdt', 'permitdt', 'permitexp', 'permit'], consumed);
+        const taxStr = pickStrTracked(row, ['taxdt', 'roadtaxdt', 'taxexp', 'roadtax', 'mvtaxdt'], consumed);
+        const pucStr = pickStrTracked(row, ['pucdt', 'puc'], consumed);
+        const drvName = pickStrTracked(row, ['drvrname', 'drvname', 'drivername', 'driver', 'drv'], consumed);
+        const drvFatherName = pickStrTracked(row, ['fname', 'father', 'fathername', 'fathersname', 'fhname', 'so', 'sonof'], consumed);
+        const dlNo = pickStrTracked(row, ['dlno', 'drvdl', 'drivdl', 'licno', 'license', 'lic_no'], consumed);
+        const rawDlExp = pickStrTracked(row, ['dlexp', 'licexp', 'expiry', 'expdt', 'dlvalid'], consumed);
+        const drvPhone = pickStrTracked(
+          row,
+          ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob', 'mobile', 'phone', 'tel'],
+          consumed
+        );
+        const drvAddr = pickStrTracked(row, ['drvadd', 'drvradd'], consumed);
+        const drvAadhaar = pickStrTracked(row, ['aadhaar', 'aadhar', 'uid', 'idno', 'idproof', 'aadharno'], consumed);
+        const extraData = extractExtraDataFromDbfRow(row, consumed, {
+          vfp_folder: folderPath,
+          vfp_fy: activeTargetFy,
+          vfp_table: table.fileName,
+        });
+
+        if (truckNo && !seenVehicleTrucks.has(truckNo)) {
+          seenVehicleTrucks.add(truckNo);
+          result.vehicles.push({
+            id: makeSafeDocId(`dbf_vhl_${idScope}_${idx}`),
+            truckNo,
+            vehicleType: vhlType,
+            ownerName: ownerName || 'Market / Fleet Owner',
+            ownerPhone,
+            engineNo,
+            chassisNo,
+            fitnessExpiry: fitStr ? normOptionalDate(fitStr) : '',
+            insuranceExpiry: insStr ? normOptionalDate(insStr) : '',
+            permitExpiry: prmStr ? normOptionalDate(prmStr) : '',
+            roadTaxExpiry: taxStr ? normOptionalDate(taxStr) : '',
+            pucExpiry: pucStr ? normOptionalDate(pucStr) : '',
+            financialYear: activeTargetFy,
             extra_data: extraData,
             ownerUid: params.ownerUid,
           });
@@ -2069,10 +2434,13 @@ export async function autoCollectOldDataFiles(params: {
           result.drivers.push({
             id: makeSafeDocId(`dbf_drv_vhl_${idScope}_${idx}`),
             name: drvName,
+            ...(drvFatherName ? { fatherName: drvFatherName } : {}),
             dlNo,
             dlExpiry: rawDlExp ? normOptionalDate(rawDlExp) : '',
             phone: drvPhone,
             address: drvAddr,
+            aadhaarNo: drvAadhaar,
+            financialYear: activeTargetFy,
             extra_data: extraData,
             ownerUid: params.ownerUid,
           });
@@ -2119,12 +2487,13 @@ export async function autoCollectOldDataFiles(params: {
           bumpFileImported(displayName);
           return;
         }
+        const fatherName = pickStrTracked(row, ['fname', 'father', 'fathername', 'fathersname', 'fhname', 'so', 'sonof'], consumed);
         const dlNo = pickStrTracked(row, ['dlno', 'licno', 'license', 'lic_no'], consumed);
         const rawDlExp = pickStrTracked(row, ['dlexp', 'licexp', 'expiry', 'expdt', 'dlvalid'], consumed);
         const parsedDlExp = rawDlExp ? normOptionalDate(rawDlExp) : '';
         const phone = pickStrTracked(row, ['mobile', 'mob', 'phone', 'tel', 'phno'], consumed);
-        const address = composeDbfAddress(row, consumed);
-        const aadhaarNo = pickStrTracked(row, ['aadhaar', 'uid', 'aadhar'], consumed);
+        const addrParts = extractAddressPartsSeparate(row, consumed);
+        const aadhaarNo = pickStrTracked(row, ['aadhaar', 'aadhar', 'uid', 'idno', 'idproof', 'aadharno'], consumed);
         const panNo = pickStrTracked(row, ['pan_no', 'panno', 'itpan', 'pan'], consumed).toUpperCase();
         const bankName = pickStrTracked(row, ['bankname', 'bank'], consumed);
         const bankAccountNo = pickStrTracked(row, ['bankac', 'acno', 'accountno'], consumed);
@@ -2132,18 +2501,21 @@ export async function autoCollectOldDataFiles(params: {
         result.drivers.push({
           id: makeSafeDocId(`dbf_drv_${idScope}_${idx}`),
           name: rawName,
+          ...(fatherName ? { fatherName } : {}),
           dlNo,
           dlExpiry: parsedDlExp,
           phone,
-          address,
+          address: addrParts.address,
+          ...(addrParts.pinCode ? { pinCode: addrParts.pinCode } : {}),
           aadhaarNo,
           panNo,
           bankName,
           bankAccountNo,
           bankIfsc,
+          financialYear: activeTargetFy,
           extra_data: extractExtraDataFromDbfRow(row, consumed, {
             vfp_folder: folderPath,
-            vfp_fy: folderFy,
+            vfp_fy: activeTargetFy,
             vfp_table: table.fileName,
           }),
           ownerUid: params.ownerUid,
@@ -2151,6 +2523,7 @@ export async function autoCollectOldDataFiles(params: {
         bumpFileImported(displayName);
       });
     } else if (isOpeningBalanceDbf(leaf)) {
+      const activeTargetFy = forcedFyNorm || folderFy || effectiveDefaultFy;
       table.rows.forEach((row, idx) => {
         const consumed = new Set<string>();
         const code = pickStrTracked(row, ['hcode', 'pcode', 'acode', 'bcode', 'ocode', 'code', 'headcd'], consumed).toUpperCase();
@@ -2159,14 +2532,14 @@ export async function autoCollectOldDataFiles(params: {
         const opBal = roundPaise(Math.abs(pickNumTracked(row, ['opbal', 'opening', 'openbal', 'op_bal', 'balance', 'amount'], consumed)));
         const dcRaw = pickStrTracked(row, ['opdc', 'drcr', 'dc', 'baltype'], consumed).toUpperCase();
         const balanceType: 'Dr' | 'Cr' = dcRaw.startsWith('C') ? 'Cr' : 'Dr';
-        const addr = composeDbfAddress(row, consumed);
         const gstin = pickStrTracked(row, ['gstno', 'gstin', 'gst'], consumed).toUpperCase();
+        const addrParts = extractAddressPartsSeparate(row, consumed, gstin);
         const pan = pickStrTracked(row, ['panno', 'itpan', 'pan'], consumed).toUpperCase();
         const phone = pickStrTracked(row, ['phone', 'mobile', 'tel'], consumed);
         const email = pickStrTracked(row, ['email', 'mail'], consumed);
         const extraData = extractExtraDataFromDbfRow(row, consumed, {
           vfp_folder: folderPath,
-          vfp_fy: folderFy,
+          vfp_fy: activeTargetFy,
           vfp_table: table.fileName,
         });
         const existingByName = result.parties.findIndex(
@@ -2179,33 +2552,44 @@ export async function autoCollectOldDataFiles(params: {
               openingBalance: opBal,
               currentBalance: opBal,
               balanceType,
+              financialYear: activeTargetFy,
               extra_data: mergeExtraData(result.parties[existingByName].extra_data, extraData),
             };
           }
+          recordFyPartyOpening(activeTargetFy, result.parties[existingByName]);
         } else {
+          const newOpParty = applyEnrichmentToParty(
+            {
+              id: makeSafeDocId(`dbf_opbal_${idScope}_${idx}`),
+              name,
+              partyType: 'Customer',
+              address: addrParts.address,
+              city: addrParts.city,
+              pinCode: addrParts.pinCode,
+              stateCode: addrParts.stateCode,
+              stateName: addrParts.stateName,
+              gstStateCode: addrParts.stateCode,
+              gstStateName: addrParts.stateName,
+              gstin,
+              pan,
+              phone,
+              email,
+              openingBalance: opBal,
+              currentBalance: opBal,
+              balanceType,
+              financialYear: activeTargetFy,
+              extra_data: extraData,
+              ownerUid: params.ownerUid,
+            },
+            code
+          );
           upsertUniqueCustomerParty(
             result.parties,
             seenCustomerByName,
             seenCustomerByNameGstin,
-            applyEnrichmentToParty(
-              {
-                id: makeSafeDocId(`dbf_opbal_${idScope}_${idx}`),
-                name,
-                partyType: 'Customer',
-                address: addr,
-                gstin,
-                pan,
-                phone,
-                email,
-                openingBalance: opBal,
-                currentBalance: opBal,
-                balanceType,
-                extra_data: extraData,
-                ownerUid: params.ownerUid,
-              },
-              code
-            )
+            newOpParty
           );
+          recordFyPartyOpening(activeTargetFy, newOpParty);
         }
         bumpFileImported(displayName);
       });
@@ -2214,6 +2598,7 @@ export async function autoCollectOldDataFiles(params: {
 
   // Second pass: Consignments, Invoices, Challans, Ledger + fallback archive for any other non-scrap DBF
   for (const { leaf, folderPath, displayName, idScope, folderFy, table } of dbfTables) {
+    const activeTargetFy = forcedFyNorm || folderFy || effectiveDefaultFy;
     if (isConsignmentDbf(leaf)) {
       table.rows.forEach((row, idx) => {
         const consumed = new Set<string>();
@@ -2236,9 +2621,11 @@ export async function autoCollectOldDataFiles(params: {
         const paidAmount = roundPaise(pickNumTracked(row, ['paidamt', 'advance', 'paid'], consumed));
         const toPayAmount = roundPaise(pickNumTracked(row, ['topayamt', 'topay'], consumed) || Math.max(0, totalFreight - paidAmount));
         const nettWeight = pickNumTracked(row, ['nett', 'netwt', 'weight', 'wt'], consumed);
-        const grossWeight = pickNumTracked(row, ['gross', 'grosswt', 'wt'], consumed) || nettWeight;
+        const grossWeight = pickNumTracked(row, ['gross', 'grosswt', 'grwt'], consumed) || nettWeight;
+        const chargedWeight = pickNumTracked(row, ['chgwt', 'chargedwt', 'chargewt', 'cwt', 'billwt'], consumed) || grossWeight || nettWeight;
         const taxInvNo = pickStrTracked(row, ['invno', 'billno', 'taxinvno', 'pino'], consumed);
-        const resolvedFy = resolveFinancialYearFromDate(cnDate) || folderFy || normalizeFyLabel(params.activeFy);
+        const challanRefNo = pickStrTracked(row, ['chlno', 'challanno', 'chlnno', 'refcn', 'refcnno'], consumed);
+        const resolvedFy = forcedFyNorm || resolveFinancialYearFromDate(cnDate) || activeTargetFy;
 
         const realCnTruck = extractRealTruckNoFromRow(row, consumed);
         if (realCnTruck && !seenVehicleTrucks.has(realCnTruck)) {
@@ -2248,6 +2635,7 @@ export async function autoCollectOldDataFiles(params: {
             truckNo: realCnTruck,
             vehicleType: 'Goods Carrier',
             ownerName: 'Market / Fleet Owner',
+            financialYear: resolvedFy,
             ownerUid: params.ownerUid,
           });
         }
@@ -2261,14 +2649,17 @@ export async function autoCollectOldDataFiles(params: {
             dlNo: cnDriverDl,
             dlExpiry: '',
             phone: cnDriverMob,
+            financialYear: resolvedFy,
             ownerUid: params.ownerUid,
           });
         }
 
         const consignorAddress = pickStrTracked(row, ['cnoradd', 'consignoraddr', 'address'], consumed);
+        const consignorPinCode = pickStrTracked(row, ['cnorpin', 'opin'], consumed);
         const consignorGstin = pickStrTracked(row, ['cnorgst', 'gstno', 'gstin'], consumed).toUpperCase();
         const consigneeName = pickStrTracked(row, ['cneename', 'consignee', 'cnee', 'rname'], consumed) || consignorName;
         const consigneeAddress = pickStrTracked(row, ['cneeadd', 'consigneeaddr'], consumed);
+        const consigneePinCode = pickStrTracked(row, ['cneepin', 'dpin'], consumed);
         const consigneeGstin = pickStrTracked(row, ['cneegst'], consumed).toUpperCase();
         const packages = pickStrTracked(row, ['pkgs', 'packages', 'qty', 'nopkg'], consumed) || '1';
         const particulars = pickStrTracked(row, ['item', 'particulars', 'goods', 'desc', 'descr'], consumed) || 'Goods Consignment';
@@ -2281,24 +2672,38 @@ export async function autoCollectOldDataFiles(params: {
         const fromCity = pickStrTracked(row, ['fromcity', 'from', 'origin'], consumed) || 'KOLKATA';
         const gstPaidBy = pickStrTracked(row, ['gstby', 'gstpaidby'], consumed) || 'Consignee';
         const remarks = pickStrTracked(row, ['remarks', 'remark', 'rem', 'note'], consumed);
+        const divHintRaw = pickStrTracked(row, ['division', 'div', 'bmode', 'service'], consumed).toUpperCase();
+        const rowDivision: BusinessMode =
+          divHintRaw.includes('COURIER') || leaf.startsWith('cour')
+            ? 'COURIER'
+            : divHintRaw.includes('PTL') || leaf.startsWith('ptl')
+              ? 'PTL'
+              : divHintRaw.includes('LOG')
+                ? 'LOGISTICS'
+                : 'FTL';
 
         result.consignments.push({
           id: makeSafeDocId(`dbf_cn_${idScope}_${idx}`),
           cnNo,
           cnDate,
           financialYear: resolvedFy,
+          division: rowDivision,
+          ...(challanRefNo ? { refCnNo: challanRefNo, isChallanAttached: true } : {}),
           deliveryOffice: toCity,
           billingPartyName: consignorName,
           consignorName,
           consignorAddress,
+          ...(consignorPinCode ? { consignorPinCode } : {}),
           consignorGstin,
           consigneeName,
           consigneeAddress,
+          ...(consigneePinCode ? { consigneePinCode } : {}),
           consigneeGstin,
           packages,
           particulars,
           nettWeight,
           grossWeight,
+          chargedWeight,
           loadingCharge,
           unloadingCharge,
           returnLorryCharge,
@@ -2363,7 +2768,7 @@ export async function autoCollectOldDataFiles(params: {
         const brokerName = pickStrTracked(row, ['bname', 'broker', 'brkrname', 'brokername'], consumed);
         const fromCity = pickStrTracked(row, ['fromcity', 'from', 'origin'], consumed) || 'KOLKATA';
         const toCity = pickStrTracked(row, ['tocity', 'to', 'dest', 'destination'], consumed) || 'DELIVERY';
-        const resolvedFy = resolveFinancialYearFromDate(cnDate) || folderFy || normalizeFyLabel(params.activeFy);
+        const resolvedFy = forcedFyNorm || resolveFinancialYearFromDate(cnDate) || activeTargetFy;
 
         result.lorryHires.push({
           id: makeSafeDocId(`dbf_lh_${idScope}_${idx}`),
@@ -2445,20 +2850,22 @@ export async function autoCollectOldDataFiles(params: {
               ? 'Partial'
               : 'Unpaid';
 
-        const linkedCnNo = pickStrTracked(row, ['cnno', 'lrno', 'biltyno'], consumed);
-        const resolvedFy = resolveFinancialYearFromDate(invoiceDate) || folderFy || resolveSaveFinancialYear(params.activeFy, invoiceDate);
-        const matchingCn =
-          result.consignments.find(
-            (c) =>
-              c.financialYear === resolvedFy &&
-              ((linkedCnNo && c.cnNo.toLowerCase() === linkedCnNo.toLowerCase()) ||
-                (invoiceNo && (c.taxInvNo || '').toLowerCase() === invoiceNo.toLowerCase()))
-          ) ||
-          result.consignments.find(
-            (c) =>
-              (linkedCnNo && c.cnNo.toLowerCase() === linkedCnNo.toLowerCase()) ||
-              (invoiceNo && (c.taxInvNo || '').toLowerCase() === invoiceNo.toLowerCase())
-          );
+        const linkedCnRaw = pickStrTracked(row, ['linkedcnnos', 'cnnos', 'cnno', 'lrno', 'biltyno'], consumed);
+        const linkedCnTokens = Array.from(
+          new Set(
+            linkedCnRaw
+              .split(/[,;|]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
+        );
+        const resolvedFy = forcedFyNorm || resolveFinancialYearFromDate(invoiceDate) || activeTargetFy || resolveSaveFinancialYear(params.activeFy, invoiceDate);
+
+        const matchedCns = result.consignments.filter(
+          (c) =>
+            (invoiceNo && (c.taxInvNo || '').toLowerCase() === invoiceNo.toLowerCase()) ||
+            linkedCnTokens.some((tok) => c.cnNo.toLowerCase() === tok.toLowerCase())
+        );
 
         const realInvTruck = extractRealTruckNoFromRow(row, consumed);
         if (realInvTruck && !seenVehicleTrucks.has(realInvTruck)) {
@@ -2468,6 +2875,7 @@ export async function autoCollectOldDataFiles(params: {
             truckNo: realInvTruck,
             vehicleType: 'Goods Carrier',
             ownerName: 'Market / Fleet Owner',
+            financialYear: resolvedFy,
             ownerUid: params.ownerUid,
           });
         }
@@ -2476,21 +2884,69 @@ export async function autoCollectOldDataFiles(params: {
           enrichByCode.get(rawPartyCode) ||
           enrichByName.get(normalizePartyMatchKey(partyName));
 
-        const partyAddress = composeDbfAddress(row, consumed) || enrichParty?.address || '';
         const partyGstin =
           pickStrTracked(row, ['gstno', 'gstin', 'partygst', 'gst'], consumed).toUpperCase() ||
           enrichParty?.gstin ||
           '';
+        const partyAddrParts = extractAddressPartsSeparate(row, consumed, partyGstin);
+        const partyAddress = partyAddrParts.address || enrichParty?.address || '';
         const partyPan =
           pickStrTracked(row, ['pan_no', 'panno', 'itpan', 'pan'], consumed).toUpperCase() ||
           enrichParty?.pan ||
           '';
+        const partyStateCode = partyAddrParts.stateCode || enrichParty?.stateCode || '';
+        const partyStateName = partyAddrParts.stateName || enrichParty?.stateName || '';
         const remarks = pickStrTracked(row, ['remarks', 'note', 'narration'], consumed);
         const fallbackFrom = pickStrTracked(row, ['fromcity', 'from'], consumed) || 'KOLKATA';
         const fallbackTo = pickStrTracked(row, ['tocity', 'route', 'to'], consumed) || 'All-India FTL';
         const fallbackWt = pickNumTracked(row, ['weight', 'wt'], consumed);
         const fallbackPkgs = pickStrTracked(row, ['pkgs', 'packages'], consumed) || '1';
         const fallbackDesc = pickStrTracked(row, ['particulars', 'goods'], consumed) || 'Road Freight Charges';
+
+        const consignmentRows =
+          matchedCns.length > 0
+            ? matchedCns.map((mc, mIdx) => ({
+                cnNo: mc.cnNo,
+                cnDate: mc.cnDate,
+                vehicle: mc.truckNo !== '-' ? mc.truckNo : realInvTruck || '-',
+                from: mc.fromCity || 'KOLKATA',
+                to: mc.toCity || 'DELIVERY',
+                weight: Number(mc.nettWeight || mc.grossWeight || 0),
+                packages: mc.packages || '1',
+                rateType: 'Fixed',
+                ratePerMt: 0,
+                freight: matchedCns.length === 1 ? freightCharges || mc.totalFreight : mc.totalFreight || (mIdx === 0 ? freightCharges : 0),
+                description: mc.particulars || 'Freight Charges',
+              }))
+            : linkedCnTokens.length > 0
+              ? linkedCnTokens.map((cnTok, tIdx) => ({
+                  cnNo: cnTok,
+                  cnDate: invoiceDate,
+                  vehicle: realInvTruck || '-',
+                  from: fallbackFrom,
+                  to: fallbackTo,
+                  weight: tIdx === 0 ? fallbackWt : 0,
+                  packages: fallbackPkgs,
+                  rateType: 'Fixed',
+                  ratePerMt: 0,
+                  freight: tIdx === 0 ? freightCharges : 0,
+                  description: fallbackDesc,
+                }))
+              : [
+                  {
+                    cnNo: '-',
+                    cnDate: invoiceDate,
+                    vehicle: realInvTruck || '-',
+                    from: fallbackFrom,
+                    to: fallbackTo,
+                    weight: fallbackWt,
+                    packages: fallbackPkgs,
+                    rateType: 'Fixed',
+                    ratePerMt: 0,
+                    freight: freightCharges,
+                    description: fallbackDesc,
+                  },
+                ];
 
         result.invoices.push({
           id: makeSafeDocId(`dbf_inv_${idScope}_${idx}`),
@@ -2501,9 +2957,12 @@ export async function autoCollectOldDataFiles(params: {
           partyName,
           partyAddress,
           partyGstin,
+          partyStateCode,
+          partyStateName,
           partyPan,
           sac: '996791',
           reverseCharge: totalTax <= 0,
+          interstate: igstAmt > 0 && cgstAmt === 0 && sgstAmt === 0,
           gstRate,
           cgstAmt,
           sgstAmt,
@@ -2520,37 +2979,7 @@ export async function autoCollectOldDataFiles(params: {
           paidAmount,
           status,
           remarks,
-          consignmentRows: matchingCn
-            ? [
-                {
-                  cnNo: matchingCn.cnNo,
-                  cnDate: matchingCn.cnDate,
-                  vehicle: matchingCn.truckNo !== '-' ? matchingCn.truckNo : realInvTruck || '-',
-                  from: matchingCn.fromCity || 'KOLKATA',
-                  to: matchingCn.toCity || 'DELIVERY',
-                  weight: Number(matchingCn.nettWeight || matchingCn.grossWeight || 0),
-                  packages: matchingCn.packages || '1',
-                  rateType: 'Fixed',
-                  ratePerMt: 0,
-                  freight: freightCharges || matchingCn.totalFreight,
-                  description: matchingCn.particulars || 'Freight Charges',
-                },
-              ]
-            : [
-                {
-                  cnNo: linkedCnNo || '-',
-                  cnDate: invoiceDate,
-                  vehicle: realInvTruck || '-',
-                  from: fallbackFrom,
-                  to: fallbackTo,
-                  weight: fallbackWt,
-                  packages: fallbackPkgs,
-                  rateType: 'Fixed',
-                  ratePerMt: 0,
-                  freight: freightCharges,
-                  description: fallbackDesc,
-                },
-              ],
+          consignmentRows,
           extra_data: extractExtraDataFromDbfRow(row, consumed, {
             vfp_folder: folderPath,
             vfp_fy: resolvedFy,
@@ -2601,7 +3030,7 @@ export async function autoCollectOldDataFiles(params: {
           const tdsAmount = roundPaise(pickNumTracked(row, ['tds', 'tdsamt'], consumed));
           const linkedCnNo = pickStrTracked(row, ['cnno', 'lrno'], consumed);
           const linkedInvoiceNo = pickStrTracked(row, ['billno', 'invno', 'taxinvno'], consumed);
-          const resolvedFy = resolveFinancialYearFromDate(txDate) || folderFy || resolveSaveFinancialYear(params.activeFy, txDate);
+          const resolvedFy = forcedFyNorm || resolveFinancialYearFromDate(txDate) || activeTargetFy || resolveSaveFinancialYear(params.activeFy, txDate);
 
           const meta = extractPaymentMetadata({
             description: rawNarr || modeRaw,
@@ -2663,8 +3092,9 @@ export async function autoCollectOldDataFiles(params: {
         const tdsAmount = roundPaise(pickNumTracked(row, ['tds', 'tdsamt'], consumed));
         const balancePayable = roundPaise(Math.max(0, hireAmount - advancePaid - tdsAmount));
         const resolvedFy =
+          forcedFyNorm ||
           resolveFinancialYearFromDate(billDate) ||
-          folderFy ||
+          activeTargetFy ||
           resolveSaveFinancialYear(params.activeFy, billDate);
         const cnRef = pickStrTracked(row, ['cnno', 'lrno', 'chno'], consumed) || billNo;
 
@@ -2721,8 +3151,9 @@ export async function autoCollectOldDataFiles(params: {
         const igstAmt = roundPaise(pickNumTracked(row, ['igst', 'igstamt'], consumed));
         const totalTax = roundPaise(cgstAmt + sgstAmt + igstAmt);
         const resolvedFy =
+          forcedFyNorm ||
           resolveFinancialYearFromDate(noteDate) ||
-          folderFy ||
+          activeTargetFy ||
           resolveSaveFinancialYear(params.activeFy, noteDate);
 
         result.invoices.push({
@@ -2837,7 +3268,7 @@ export async function autoCollectOldDataFiles(params: {
       const receipts = extractCreditReceiptsFromRows({
         rows: smartRows,
         invoices: combinedInvoices,
-        activeFy: params.activeFy,
+        activeFy: effectiveDefaultFy,
         bankAccountName: params.bankAccountName,
         sourceFileName: xlFile.name,
         branchCode: params.branchCode,
@@ -2851,6 +3282,7 @@ export async function autoCollectOldDataFiles(params: {
         });
         return {
           ...r,
+          ...(forcedFyNorm ? { financialYear: forcedFyNorm } : {}),
           paymentMode: r.paymentMode || meta.paymentMode,
           upiRefId: r.upiRefId || meta.upiRefId,
           utrNo: r.utrNo || meta.utrNo,
@@ -2903,6 +3335,227 @@ export async function autoCollectOldDataFiles(params: {
   result.packageModes = Array.from(new Set(result.packageModes.filter(Boolean))).sort();
   result.rateModes = Array.from(new Set(result.rateModes.filter(Boolean))).sort();
   result.invoiceDescriptions = Array.from(new Set(result.invoiceDescriptions.filter(Boolean))).sort();
+
+  // Mirror strictly separated columns across PTL, LOGISTICS, and COURIER divisions (ZERO merged fields!)
+  const LOGISTICS_DIVISIONS: LogisticsDivisionCode[] = ['PTL', 'LOGISTICS', 'COURIER'];
+  for (const div of LOGISTICS_DIVISIONS) {
+    result.parties.forEach((p, idx) => {
+      const mappedType: LogisticsParty['partyType'] =
+        p.partyType === 'TruckOwner'
+          ? 'Broker'
+          : (p.partyType as LogisticsParty['partyType']);
+      result.logisticsParties.push({
+        id: makeSafeDocId(makeDivisionDocId(div, 'dbf_lp', `${p.id}_${idx}`)),
+        name: p.name,
+        ...(p.transportName ? { transportName: p.transportName } : {}),
+        partyType: mappedType,
+        address: p.address || '',
+        ...(p.city ? { city: p.city } : {}),
+        ...(p.pinCode ? { pinCode: p.pinCode } : {}),
+        ...(p.stateCode ? { stateCode: p.stateCode, gstStateCode: p.stateCode } : {}),
+        ...(p.stateName ? { stateName: p.stateName, gstStateName: p.stateName } : {}),
+        gstin: p.gstin || '',
+        pan: p.pan || '',
+        ...(p.aadhaarNo ? { aadhaarNo: p.aadhaarNo } : {}),
+        ...(p.bankName ? { bankName: p.bankName } : {}),
+        ...(p.bankAccountNo ? { bankAccountNo: p.bankAccountNo } : {}),
+        ...(p.bankIfsc ? { bankIfsc: p.bankIfsc } : {}),
+        phone: p.phone || '',
+        email: p.email || '',
+        branchCode: params.branchCode,
+        financialYear: p.financialYear || effectiveDefaultFy,
+        openingBalance: p.openingBalance || 0,
+        currentBalance: p.currentBalance || 0,
+        balanceType: p.balanceType || 'Dr',
+        extra_data: mergeExtraData(p.extra_data, {
+          division: div,
+          ...(p.partyType === 'TruckOwner' ? { originalRole: 'TruckOwner' } : {}),
+        }),
+        ownerUid: params.ownerUid,
+      });
+    });
+
+    result.vehicles.forEach((v, idx) => {
+      result.logisticsVehicles.push({
+        id: makeSafeDocId(makeDivisionDocId(div, 'dbf_lv', `${v.id}_${idx}`)),
+        truckNo: v.truckNo,
+        vehicleType: v.vehicleType || 'Goods Carrier',
+        ownerName: v.ownerName || 'Market / Fleet Owner',
+        ownerPhone: v.ownerPhone || '',
+        ...(v.engineNo ? { engineNo: v.engineNo } : {}),
+        ...(v.chassisNo ? { chassisNo: v.chassisNo } : {}),
+        fitnessExpiry: v.fitnessExpiry || '',
+        insuranceExpiry: v.insuranceExpiry || '',
+        permitExpiry: v.permitExpiry || '',
+        roadTaxExpiry: v.roadTaxExpiry || '',
+        pucExpiry: v.pucExpiry || '',
+        branchCode: params.branchCode,
+        financialYear: v.financialYear || effectiveDefaultFy,
+        extra_data: mergeExtraData(v.extra_data, { division: div }),
+        ownerUid: params.ownerUid,
+      });
+    });
+
+    result.drivers.forEach((d, idx) => {
+      result.logisticsDrivers.push({
+        id: makeSafeDocId(makeDivisionDocId(div, 'dbf_ld', `${d.id}_${idx}`)),
+        name: d.name,
+        ...(d.fatherName ? { fatherName: d.fatherName } : {}),
+        dlNo: d.dlNo || 'PENDING-DL',
+        dlExpiry: d.dlExpiry || '',
+        phone: d.phone || '',
+        address: d.address || '',
+        ...(d.pinCode ? { pinCode: d.pinCode } : {}),
+        ...(d.aadhaarNo ? { aadhaarNo: d.aadhaarNo } : {}),
+        ...(d.panNo ? { panNo: d.panNo } : {}),
+        ...(d.bankName ? { bankName: d.bankName } : {}),
+        ...(d.bankAccountNo ? { bankAccountNo: d.bankAccountNo } : {}),
+        ...(d.bankIfsc ? { bankIfsc: d.bankIfsc } : {}),
+        branchCode: params.branchCode,
+        financialYear: d.financialYear || effectiveDefaultFy,
+        extra_data: mergeExtraData(d.extra_data, { division: div }),
+        ownerUid: params.ownerUid,
+      });
+    });
+  }
+
+  result.consignments.forEach((cn, idx) => {
+    const div: LogisticsDivisionCode =
+      cn.division === 'COURIER'
+        ? 'COURIER'
+        : cn.division === 'LOGISTICS'
+          ? 'LOGISTICS'
+          : 'PTL';
+    result.logisticsDockets.push({
+      id: makeSafeDocId(makeDivisionDocId(div, 'dbf_dk', `${cn.id}_${idx}`)),
+      division: div,
+      docketNo: cn.cnNo,
+      docketDate: cn.cnDate,
+      financialYear: cn.financialYear || effectiveDefaultFy,
+      originBranch: cn.fromCity || 'KOLKATA',
+      destBranch: cn.toCity || 'DELIVERY',
+      deliveryMode: 'Door Delivery',
+      payMode: cn.paidAmount && cn.paidAmount > 0 ? 'Paid' : cn.toPayAmount && cn.toPayAmount > 0 ? 'To-Pay' : 'TBB',
+      consignorName: cn.consignorName,
+      consignorAddress: cn.consignorAddress || '',
+      ...(cn.consignorPinCode ? { consignorPinCode: cn.consignorPinCode } : {}),
+      consignorGstin: cn.consignorGstin || '',
+      consigneeName: cn.consigneeName,
+      consigneeAddress: cn.consigneeAddress || '',
+      ...(cn.consigneePinCode ? { consigneePinCode: cn.consigneePinCode } : {}),
+      consigneeGstin: cn.consigneeGstin || '',
+      billingPartyName: cn.billingPartyName || cn.consignorName,
+      packages: Number(String(cn.packages || '1').replace(/[^0-9.]/g, '')) || 1,
+      goodsDesc: cn.particulars || 'Goods Consignment',
+      actualWeightKg: Number(cn.nettWeight || cn.grossWeight || 0),
+      chargedWeightKg: Number(cn.chargedWeight || cn.grossWeight || cn.nettWeight || 0),
+      rateBasis: cn.rateMode || 'Fixed',
+      ratePerUnit: Number(cn.ratePerUnit || 0),
+      baseFreight: Number(cn.totalFreight || 0),
+      gstRate: 5,
+      cgstAmt: 0,
+      sgstAmt: 0,
+      igstAmt: 0,
+      reverseCharge: true,
+      totalAmount: Number(cn.totalFreight || 0),
+      ewayBillNo: cn.ewayBillNo || '',
+      valueOfGoods: Number(cn.valueOfGoods || 0),
+      stockStage: cn.billed ? 'Delivered' : 'Origin Godown',
+      billed: Boolean(cn.billed),
+      remarks: [cn.refCnNo ? `Challan:${cn.refCnNo}` : '', cn.remarks || ''].filter(Boolean).join(' | '),
+      branchCode: params.branchCode,
+      createdByStaff: params.staffCode,
+      extra_data: cn.extra_data,
+      ownerUid: params.ownerUid,
+    });
+  });
+
+  result.invoices.forEach((inv, idx) => {
+    const div: LogisticsDivisionCode =
+      inv.division === 'COURIER'
+        ? 'COURIER'
+        : inv.division === 'LOGISTICS'
+          ? 'LOGISTICS'
+          : 'PTL';
+    result.logisticsInvoices.push({
+      id: makeSafeDocId(makeDivisionDocId(div, 'dbf_linv', `${inv.id}_${idx}`)),
+      division: div,
+      docType:
+        inv.docKind === 'Credit Note'
+          ? 'Credit Note'
+          : inv.docKind === 'Debit Note'
+            ? 'Debit Note'
+            : 'Tax Invoice',
+      docNo: inv.invoiceNo,
+      docDate: inv.invoiceDate,
+      financialYear: inv.financialYear || effectiveDefaultFy,
+      linkedDocNo: inv.againstInvoiceNo || '',
+      partyName: inv.partyName,
+      partyAddress: inv.partyAddress || '',
+      partyGstin: inv.partyGstin || '',
+      partyPan: inv.partyPan || '',
+      sac: inv.sac || '996791',
+      reverseCharge: Boolean(inv.reverseCharge),
+      interstate: Boolean(inv.interstate),
+      gstRate: Number(inv.gstRate || 5),
+      taxableAmount: Number(inv.freightCharges || 0),
+      cgstAmt: Number(inv.cgstAmt || 0),
+      sgstAmt: Number(inv.sgstAmt || 0),
+      igstAmt: Number(inv.igstAmt || 0),
+      grandTotal: Number(inv.grandTotal || 0),
+      paidAmount: Number(inv.paidAmount || 0),
+      status: inv.status,
+      docketRows: (inv.consignmentRows || []).slice(0, 200).map((r) => ({
+        docketNo: r.cnNo || '-',
+        docketDate: r.cnDate || inv.invoiceDate,
+        originBranch: r.from || 'KOLKATA',
+        destBranch: r.to || 'DELIVERY',
+        packages: Number(String(r.packages || '1').replace(/[^0-9.]/g, '')) || 1,
+        weightKg: Number(r.weight || 0),
+        goodsDesc: r.description || 'Road Freight',
+        freightAmt: Number(r.freight || 0),
+      })),
+      remarks: inv.remarks || '',
+      branchCode: params.branchCode,
+      createdByStaff: params.staffCode,
+      extra_data: inv.extra_data,
+      ownerUid: params.ownerUid,
+    });
+  });
+
+  result.transactions.forEach((tx, idx) => {
+    const rawDivHint = String(
+      tx.extra_data?.vfp_division || tx.extra_data?.vfp_table || tx.narration || ''
+    ).toUpperCase();
+    const div: LogisticsDivisionCode =
+      rawDivHint.includes('COURIER') || rawDivHint.startsWith('COUR')
+        ? 'COURIER'
+        : rawDivHint.includes('LOGISTICS')
+          ? 'LOGISTICS'
+          : 'PTL';
+    result.logisticsLedgers.push({
+      id: makeSafeDocId(makeDivisionDocId(div, 'dbf_lled', `${tx.id}_${idx}`)),
+      division: div,
+      voucherNo: tx.txCode || `LV-${idx + 1}`,
+      voucherDate: tx.txDate,
+      financialYear: tx.financialYear || effectiveDefaultFy,
+      voucherType: tx.txType === 'Income' ? 'Receipt' : 'Payment',
+      partyName: tx.partyName || 'Cash / Party Account',
+      amount: Number(tx.amount || 0),
+      tdsAmount: Number(tx.tdsAmount || 0),
+      paymentMode: tx.paymentMode || 'Cash',
+      upiRefId: tx.upiRefId || '',
+      utrNo: tx.utrNo || '',
+      chequeNo: tx.chequeNo || '',
+      linkedDocNo: tx.linkedInvoiceNo || tx.linkedCnNo || '',
+      narration: (tx.narration || `${tx.txType} Voucher`).slice(0, 290),
+      branchCode: params.branchCode,
+      createdByStaff: params.staffCode,
+      extra_data: tx.extra_data,
+      ownerUid: params.ownerUid,
+    });
+  });
+
   return result;
 }
 
