@@ -126,6 +126,7 @@ import { getChallanLinkedCnList } from '../lib/foxproRelationalEngine';
 import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
 import { OrientationToggle } from './OrientationToggle';
 import { PrintOrientation } from '../lib/printOrientation';
+import { VoiceDraftFields } from '../lib/voicePilot';
 
 interface LorryHirePodModuleProps {
   ownerUid: string;
@@ -362,6 +363,24 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const [bookedPkgs, setBookedPkgs] = useState('');
   const [deliveredPkgs, setDeliveredPkgs] = useState('');
   const [hireAmount, setHireAmount] = useState('');
+
+  useEffect(() => {
+    const onVoiceDraft = (evt: Event) => {
+      const detail = (evt as CustomEvent<VoiceDraftFields>).detail;
+      if (!detail || readOnly) return;
+      if (detail.truckNo) setTruckNo(detail.truckNo);
+      if (detail.fromCity) setFromCity(detail.fromCity);
+      if (detail.toCity) setToCity(detail.toCity);
+      if (detail.freight) setHireAmount(detail.freight);
+      if (detail.weight) setWeightMt(detail.weight);
+      if (detail.packages) setBookedPkgs(detail.packages);
+      if (detail.driverName) setDriverName(detail.driverName);
+      if (detail.partyName) setOwnerName(detail.partyName);
+      if (detail.ewayBillNo) setEwayBillNo(detail.ewayBillNo);
+    };
+    window.addEventListener('drc:voice-draft-fill', onVoiceDraft);
+    return () => window.removeEventListener('drc:voice-draft-fill', onVoiceDraft);
+  }, [readOnly]);
 
   // Multi-Vehicle, Multi-Driver, Multi-Invoice, Multi-EWB, Multi-Kanta [NO / YES]
   const [hasMultiVehicle, setHasMultiVehicle] = useState(false);

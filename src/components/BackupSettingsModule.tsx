@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  BookOpen,
   Bot,
   Building2,
   CheckCircle2,
@@ -22,6 +23,8 @@ import {
   Landmark,
   ListChecks,
   Lock,
+  Mail,
+  MessageSquare,
   MonitorDown,
   Plus,
   Power,
@@ -29,6 +32,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Share2,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
@@ -81,6 +85,9 @@ import {
   INSTALLER_VAULT_FOLDER,
   listAppDataBackupFiles,
   listDriveBackupFiles,
+  overwriteProjectReportInDrive,
+  PROJECT_REPORT_DRIVE_FILENAME,
+  PROJECT_REPORT_DRIVE_FOLDER,
   restoreStructuredDriveHierarchyBackup,
   runDailyDrive8FileCleanup,
   sealBackupPayloadWithSha256,
@@ -125,17 +132,34 @@ import {
 import { autoSortAllDbfDataToExactRoles } from '../lib/dbfRoleAutoSort';
 import {
   AI_DOCTOR_15DAY_KEY,
+  AI_DOCTOR_24H_CLEANER_KEY,
   AI_DOCTOR_30DAY_KEY,
   AiDoctorReport,
   clearRuntimeErrorLogs,
+  DailyErrorCleanerReport,
+  getLast24HourCleanerTimestamp,
   getLast90DayMaintenanceTimestamp,
   getRuntimeErrorLogs,
   getStoredAdminPin,
+  loadSaved24HourCleanerReport,
   loadSavedAiDoctorReport,
   runSystemAutoFixAndClean,
   saveAdminPin,
   verifyAdminPin,
 } from '../lib/selfHealing';
+import {
+  APP_REPORT_BUILD_SIGNATURE,
+  generateProjectReportAiBlueprint,
+  generateProjectReportBookPDF,
+  generateProjectReportMarkdown,
+  ProjectReportContext,
+} from '../lib/projectReportEngine';
+import {
+  buildEmailShareHref,
+  buildWhatsAppShareHref,
+  sharePdfDirect,
+  triggerExternalShareLink,
+} from '../lib/shareUtils';
 import {
   bulkRemoveDocuments,
   bulkUpsertDocuments,
@@ -258,6 +282,9 @@ interface BackupSettingsModuleProps {
   deviceTrust?: DeviceTrustCheckResult | null;
   aiDoctorReport?: AiDoctorReport | null;
   runningAiDoctor?: boolean;
+  cleaner24hReport?: DailyErrorCleanerReport | null;
+  running24hCleaner?: boolean;
+  onRun24hCleaner?: () => Promise<DailyErrorCleanerReport>;
   onRunAiDoctor?: () => Promise<void>;
   onAcknowledgeNewDevice?: () => void;
   onManualSyncNow?: () => Promise<void>;
@@ -310,6 +337,9 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   deviceTrust,
   aiDoctorReport,
   runningAiDoctor = false,
+  cleaner24hReport,
+  running24hCleaner = false,
+  onRun24hCleaner,
   onRunAiDoctor,
   onAcknowledgeNewDevice,
   onManualSyncNow,
@@ -407,6 +437,169 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
 
   // Live Version Sync State
   const [versionInfo, setVersionInfo] = useState<VersionStatusInfo>(() => getVersionStatus());
+
+  // Live Self-Updating Project Report Book & 24h Cleaner UI State
+  const [projectReportBusy, setProjectReportBusy] = useState(false);
+  const [projectReportStatus, setProjectReportStatus] = useState<string | null>(null);
+  const [projectReportErr, setProjectReportErr] = useState<string | null>(null);
+  const [blueprintCopied, setBlueprintCopied] = useState(false);
+  const [localCleanerReport, setLocalCleanerReport] = useState<DailyErrorCleanerReport | null>(() =>
+    loadSaved24HourCleanerReport()
+  );
+
+  const effectiveCleanerReport = cleaner24hReport || localCleanerReport;
+
+  const buildReportContext = (): ProjectReportContext => ({
+    company: compState,
+    activeFy,
+    counts: {
+      parties: allData.parties.length,
+      vehicles: allData.vehicles.length,
+      drivers: allData.drivers.length,
+      consignments: allData.consignments.length,
+      invoices: allData.invoices.length,
+      lorryHires: allData.lorryHires.length,
+      transactions: allData.transactions.length,
+      quotations: allData.quotations.length,
+      declarations: allData.declarations.length,
+      bankReceipts: allData.bankReceipts?.length || 0,
+      logisticsDockets: logisticsData?.dockets?.length || 0,
+      logisticsInvoices: logisticsData?.invoices?.length || 0,
+    },
+    aiDoctorReport: aiDoctorReport || loadSavedAiDoctorReport(),
+    last24hCleanerReport: effectiveCleanerReport,
+    appOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+  });
+
+  const handleSyncDownloadProjectReport = async () => {
+    setProjectReportBusy(true);
+    setProjectReportErr(null);
+    setProjectReportStatus(null);
+    try {
+      const ctx = buildReportContext();
+      const pdf = await generateProjectReportBookPDF(ctx);
+      const md = generateProjectReportMarkdown(ctx);
+
+      if (onPreviewPdf) {
+        onPreviewPdf(pdf, 'Reports_Ledgers');
+      } else {
+        downloadPdfDirect(pdf);
+      }
+
+      // Download Markdown companion copy as well for offline reading
+      const mdBlob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const mdUrl = URL.createObjectURL(mdBlob);
+      const a = document.createElement('a');
+      a.href = mdUrl;
+      a.download = 'Project Report.md';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(mdUrl), 3000);
+
+      if (driveAccessToken && isDriveEmailAuthorized) {
+        const driveRes = await overwriteProjectReportInDrive({
+          accessToken: driveAccessToken,
+          pdfBlob: pdf.blob,
+          markdownContent: md,
+          connectedEmail,
+        });
+        try {
+          localStorage.setItem('drc_project_report_build_synced_v1', APP_REPORT_BUILD_SIGNATURE);
+        } catch {
+          // Ignore
+        }
+        setProjectReportStatus(
+          `Synced & overwrote ${PROJECT_REPORT_DRIVE_FOLDER}/${driveRes.pdfFileName} (${pdf.sizeKB} KB) + Project Report.md cleanly on Google Drive.`
+        );
+      } else {
+        setProjectReportStatus(
+          `Generated & downloaded Project Report.pdf (${pdf.sizeKB} KB) + Project Report.md. Connect Google Drive to sync ${PROJECT_REPORT_DRIVE_FOLDER}/${PROJECT_REPORT_DRIVE_FILENAME}.`
+        );
+      }
+      playVerifiedBeep();
+    } catch (err) {
+      playAlertBeep();
+      setProjectReportErr(
+        err instanceof Error ? err.message : 'Failed to generate Project Report Book.'
+      );
+    } finally {
+      setProjectReportBusy(false);
+    }
+  };
+
+  const handleCopyAiBlueprint = async () => {
+    setProjectReportErr(null);
+    try {
+      const { masterPromptText } = generateProjectReportAiBlueprint(buildReportContext());
+      await navigator.clipboard.writeText(masterPromptText);
+      setBlueprintCopied(true);
+      setProjectReportStatus(
+        'Copied structured AI-Ready Master Blueprint (JSON + Recreation Prompt) to clipboard!'
+      );
+      playVerifiedBeep();
+      window.setTimeout(() => setBlueprintCopied(false), 3000);
+    } catch (err) {
+      playAlertBeep();
+      setProjectReportErr(
+        err instanceof Error ? err.message : 'Clipboard copy blocked by browser permissions.'
+      );
+    }
+  };
+
+  const handleShareProjectReport = async (channel: 'system' | 'whatsapp' | 'email') => {
+    setProjectReportBusy(true);
+    setProjectReportErr(null);
+    try {
+      const ctx = buildReportContext();
+      const pdf = await generateProjectReportBookPDF(ctx);
+      if (channel === 'system') {
+        const res = await sharePdfDirect({
+          pdf,
+          channel: 'whatsapp',
+          company: compState,
+          docLabel: 'Project Report Book',
+          docNo: APP_REPORT_BUILD_SIGNATURE,
+          partyName: compState.companyName,
+        });
+        setProjectReportStatus(res.message);
+      } else if (channel === 'whatsapp') {
+        downloadPdfDirect(pdf);
+        const msg = `${compState.companyName} — Live Project Report Book (EN + BN, Build ${APP_REPORT_BUILD_SIGNATURE}). PDF downloaded & ready to attach.`;
+        triggerExternalShareLink(buildWhatsAppShareHref({ message: msg }));
+        setProjectReportStatus('Project Report.pdf downloaded & WhatsApp composer opened.');
+      } else {
+        downloadPdfDirect(pdf);
+        const subject = `${compState.companyName} — Complete ERP Project Report & AI Blueprint`;
+        const body = `Please find attached Project Report.pdf (${pdf.sizeKB} KB) covering complete English & Bengali Operating Guide, Architecture Diagram, Voice AI commands, and Self-Healing status.`;
+        triggerExternalShareLink(
+          buildEmailShareHref({ email: compState.email || OFFICIAL_PARTY_EMAIL, subject, body })
+        );
+        setProjectReportStatus('Project Report.pdf downloaded & Email composer opened.');
+      }
+      playVerifiedBeep();
+    } catch (err) {
+      playAlertBeep();
+      setProjectReportErr(err instanceof Error ? err.message : 'Share failed.');
+    } finally {
+      setProjectReportBusy(false);
+    }
+  };
+
+  const handleTriggerCleanerNow = async () => {
+    setProjectReportErr(null);
+    try {
+      if (onRun24hCleaner) {
+        const rep = await onRun24hCleaner();
+        setLocalCleanerReport(rep);
+        setProjectReportStatus(rep.summaryEn);
+      }
+      playVerifiedBeep();
+    } catch (err) {
+      playAlertBeep();
+      setProjectReportErr(err instanceof Error ? err.message : 'Error Cleaner failed.');
+    }
+  };
 
   // Staff creation form (50+ concurrent branch staff logins)
   const [staffCode, setStaffCode] = useState(`DRC-STF-${String(staffAccounts.length + 1).padStart(2, '0')}`);
@@ -3986,6 +4179,51 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       Click <strong>Run AI Deep Formula &amp; Bug Auto-Repair</strong> to audit every CN, Lorry Hire, GST Bill &amp; Ledger formula and generate a bilingual diagnostic report.
                     </p>
                   )}
+
+                  {/* Daily 24h Automatic Non-Destructive Error Cleaner Strip */}
+                  <div className="p-3 rounded-lg bg-emerald-50/80 border border-emerald-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                        <span className="font-extrabold text-emerald-950">
+                          Daily 24h Automatic Error Cleaner (Non-Destructive Self-Healing)
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-[10px] font-mono-num font-bold text-emerald-900">
+                          {getLast24HourCleanerTimestamp() || localStorage.getItem(AI_DOCTOR_24H_CLEANER_KEY)
+                            ? `Last 24h Run: ${new Date(
+                                getLast24HourCleanerTimestamp() ||
+                                  Number(localStorage.getItem(AI_DOCTOR_24H_CLEANER_KEY) || Date.now())
+                              ).toLocaleString('en-IN')}`
+                            : 'Auto-Runs Every 24h'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={running24hCleaner || !onRun24hCleaner}
+                        onClick={() => void handleTriggerCleanerNow()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                      >
+                        <Wrench className="w-3.5 h-3.5" />
+                        <span>{running24hCleaner ? 'Cleaning Safely...' : 'Run Cleaner Now'}</span>
+                      </button>
+                    </div>
+                    {effectiveCleanerReport && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-num">
+                        <div className="p-2 rounded bg-white border border-emerald-200">
+                          Broken Links Fixed: <strong>{effectiveCleanerReport.brokenLedgerLinksFixed}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-emerald-200">
+                          Orphaned Records Healed: <strong>{effectiveCleanerReport.orphanedRecordsFixed}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-emerald-200">
+                          Dup Serials Resolved: <strong>{effectiveCleanerReport.duplicateSerialsResolved}</strong>
+                        </div>
+                        <div className="p-2 rounded bg-white border border-emerald-200">
+                          Stale Caches Cleared: <strong>{effectiveCleanerReport.staleCachesCleared}</strong>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -4846,6 +5084,118 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                     </p>
                   )}
                 </form>
+
+                {/* 3) Live Self-Updating Project Report Book (English + বাংলা) & 24h Auto Error Cleaner */}
+                <div className="p-4 rounded-xl bg-gradient-to-br from-indigo-50 via-blue-50 to-emerald-50 border-2 border-indigo-200 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-extrabold text-sm text-indigo-950 flex items-center gap-2">
+                        <BookOpen className="w-4 h-4 text-indigo-700" />
+                        <span>
+                          Live Self-Updating &apos;Project Report&apos; Book (English + বাংলা) &amp; 24h Error Cleaner
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-700">
+                        Auto-regenerates &amp; overwrites{' '}
+                        <span className="font-mono-num font-bold text-indigo-900">
+                          {PROJECT_REPORT_DRIVE_FOLDER}/{PROJECT_REPORT_DRIVE_FILENAME}
+                        </span>{' '}
+                        on Google Drive on new builds, includes complete architecture diagrams &amp; AI Recreation Blueprint.
+                      </p>
+                    </div>
+                    <span className="px-2 py-1 rounded bg-white border border-indigo-200 text-[10px] font-mono-num font-bold text-indigo-900">
+                      Build: {APP_REPORT_BUILD_SIGNATURE.slice(0, 28)}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={projectReportBusy}
+                      onClick={() => void handleSyncDownloadProjectReport()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shadow-xs"
+                    >
+                      <CloudUpload className="w-4 h-4" />
+                      <span>
+                        {projectReportBusy ? 'Building Report...' : 'Sync / Download Project Report'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAiBlueprint()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer shadow-xs"
+                    >
+                      <Copy className="w-4 h-4 text-amber-300" />
+                      <span>{blueprintCopied ? 'Copied AI Blueprint!' : 'Copy AI Blueprint'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={projectReportBusy}
+                      onClick={() => void handleShareProjectReport('whatsapp')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Share WhatsApp</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={projectReportBusy}
+                      onClick={() => void handleShareProjectReport('email')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Share Email</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={projectReportBusy}
+                      onClick={() => void handleShareProjectReport('system')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <Share2 className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>System Share</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={running24hCleaner || !onRun24hCleaner}
+                      onClick={() => void handleTriggerCleanerNow()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      <span>{running24hCleaner ? 'Running Cleaner...' : 'Run Cleaner Now'}</span>
+                    </button>
+                  </div>
+
+                  {effectiveCleanerReport && (
+                    <div className="p-2.5 rounded-lg bg-white/90 border border-emerald-200 space-y-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-emerald-950">
+                          {effectiveCleanerReport.summaryEn}
+                        </span>
+                        <span className="font-mono-num text-[10px] text-slate-600">
+                          Last 24h Run: {new Date(effectiveCleanerReport.ranAt).toLocaleString('en-IN')}
+                        </span>
+                      </div>
+                      <p className="text-emerald-900 font-semibold">{effectiveCleanerReport.summaryBn}</p>
+                    </div>
+                  )}
+
+                  {projectReportStatus && (
+                    <p className="text-[11px] font-bold text-emerald-900 bg-emerald-100/80 border border-emerald-300 rounded px-2.5 py-1.5">
+                      {projectReportStatus}
+                    </p>
+                  )}
+                  {projectReportErr && (
+                    <p className="text-[11px] font-bold text-red-900 bg-red-100 border border-red-300 rounded px-2.5 py-1.5">
+                      {projectReportErr}
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
           )}

@@ -2626,5 +2626,94 @@ export async function uploadBillReceivedCopyToDrive(params: {
   });
 }
 
+export const PROJECT_REPORT_DRIVE_FOLDER = 'Dolphin_Road_Carrier_Backup';
+export const PROJECT_REPORT_DRIVE_FILENAME = 'Project Report.pdf';
+
+/**
+ * Overwrites Dolphin_Road_Carrier_Backup/Project Report.pdf (and optional Project Report.md)
+ * cleanly in-place on Google Drive whenever a new build/version is detected or synced manually.
+ */
+export async function overwriteProjectReportInDrive(params: {
+  accessToken: string;
+  pdfBlob: Blob;
+  markdownContent?: string;
+  connectedEmail?: string | null;
+}): Promise<{
+  folderId: string;
+  pdfFileId: string;
+  pdfFileName: string;
+  markdownFileId?: string;
+  webViewLink?: string;
+  overwrittenAt: string;
+}> {
+  const { accessToken, pdfBlob, markdownContent, connectedEmail } = params;
+  assertAuthorizedBackupAccount(connectedEmail);
+
+  const folderId = await findOrCreateFolder(PROJECT_REPORT_DRIVE_FOLDER, accessToken);
+
+  const uploadOrOverwriteInFolder = async (
+    fileName: string,
+    blob: Blob,
+    mimeType: string
+  ): Promise<{ id: string; name: string; webViewLink?: string }> => {
+    assertSafeDriveFileName(fileName);
+    const existingId = await findFileInFolder(fileName, folderId, accessToken);
+    const boundary = 'drc_proj_rep_' + Date.now();
+    const metadata = existingId
+      ? { name: fileName, mimeType }
+      : { name: fileName, mimeType, parents: [folderId] };
+    const arrayBuffer = await blob.arrayBuffer();
+    const base64Body = uint8ArrayToBase64(new Uint8Array(arrayBuffer));
+    const multipartBody =
+      `--${boundary}\r\n` +
+      `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\n` +
+      `Content-Type: ${mimeType}\r\n` +
+      `Content-Transfer-Encoding: base64\r\n\r\n` +
+      `${base64Body}\r\n` +
+      `--${boundary}--`;
+    const url = existingId
+      ? `https://www.googleapis.com/upload/drive/v3/files/${existingId}?uploadType=multipart&fields=id,name,webViewLink`
+      : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink`;
+    const res = await driveFetch(url, accessToken, {
+      method: existingId ? 'PATCH' : 'POST',
+      headers: {
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    });
+    return (await res.json()) as { id: string; name: string; webViewLink?: string };
+  };
+
+  const pdfRes = await uploadOrOverwriteInFolder(
+    PROJECT_REPORT_DRIVE_FILENAME,
+    pdfBlob,
+    'application/pdf'
+  );
+
+  let markdownFileId: string | undefined;
+  if (markdownContent && markdownContent.trim()) {
+    const mdBlob = new Blob([markdownContent], { type: 'text/markdown;charset=utf-8' });
+    const mdRes = await uploadOrOverwriteInFolder(
+      'Project Report.md',
+      mdBlob,
+      'text/markdown'
+    );
+    markdownFileId = mdRes.id;
+  }
+
+  return {
+    folderId,
+    pdfFileId: pdfRes.id,
+    pdfFileName: pdfRes.name || PROJECT_REPORT_DRIVE_FILENAME,
+    markdownFileId,
+    webViewLink: pdfRes.webViewLink,
+    overwrittenAt: new Date().toISOString(),
+  };
+}
+
+
+
 
 

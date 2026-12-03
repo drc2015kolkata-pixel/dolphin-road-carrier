@@ -1898,6 +1898,7 @@ async function runAutonomousAiTask(params: {
   jsonMode?: boolean;
   responseSchema?: Record<string, unknown>;
   thinkingHigh?: boolean;
+  thinkingLow?: boolean;
 }): Promise<{
   ok: boolean;
   provider: 'gemini' | 'openai' | 'anthropic' | 'manual';
@@ -1923,6 +1924,8 @@ async function runAutonomousAiTask(params: {
         const config: Record<string, unknown> = {};
         if (params.thinkingHigh) {
           config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+        } else if (params.thinkingLow) {
+          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
         }
         if (params.systemInstruction) {
           config.systemInstruction = params.systemInstruction;
@@ -2495,6 +2498,97 @@ app.post('/api/gemini/ocr-kyc', async (req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to parse KYC document';
     console.error('OCR KYC warning:', message);
+    res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
+  }
+});
+
+app.post('/api/ai/voice-route', async (req, res) => {
+  try {
+    const { transcript, lang, activeTab, activeBusinessMode, knownParties, knownTrucks } = (req.body || {}) as {
+      transcript?: string;
+      lang?: 'en' | 'bn';
+      activeTab?: string;
+      activeBusinessMode?: string;
+      knownParties?: string[];
+      knownTrucks?: string[];
+    };
+
+    const cleanTranscript = String(transcript || '').trim();
+    if (!cleanTranscript) {
+      res.status(400).json({ error: 'Voice transcript is required.' });
+      return;
+    }
+
+    const partyHint = Array.isArray(knownParties) ? knownParties.slice(0, 80).join(', ') : '';
+    const truckHint = Array.isArray(knownTrucks) ? knownTrucks.slice(0, 40).join(', ') : '';
+
+    const aiRes = await runAutonomousAiTask({
+      jsonMode: true,
+      thinkingLow: true,
+      systemInstruction:
+        'You are the Universal Bilingual Voice Command Router for Dolphin Road Carriers Transport ERP (English & Bengali / বাংলা). Convert any natural spoken transport ERP instruction into an exact structured JSON action covering navigation, form auto-fill, ledger lookup, bill/CN viewing or printing, balance sheet, lorry hire, 194C declaration, error cleaner, or Google Drive backup.',
+      promptText: [
+        `Spoken Command (${lang === 'bn' ? 'Bengali/Banglish/English' : 'English/Banglish/Bengali'}): "${cleanTranscript}"`,
+        `Current Screen: ${activeTab || 'dashboard'} | Active Division: ${activeBusinessMode || 'FTL'}`,
+        partyHint ? `Known Parties: ${partyHint}` : '',
+        truckHint ? `Known Vehicles: ${truckHint}` : '',
+        'Module Mapping Rules:',
+        '- "বিল বানাও [Party]" / "create bill" / "tax invoice" -> actionType="create_bill", targetTab="billing", targetSubTab="invoice", targetDocKind="Tax Invoice"',
+        '- "সিএন বানাও [Details]" / "বিল্টি বানাও" / "create bilty/lr/cn" -> actionType="create_cn", targetTab="allInOne"',
+        '- "[Party]-র লেজার বার করো" / "show [Party] ledger/hisab" -> actionType="open_ledger", targetTab="roleLedgers", targetSubTab="party", partyName=<matched party>',
+        '- "[Bill/CN No] দেখাও বা প্রিন্ট করো" / "show/print bill/cn [no]" -> actionType="view_or_print_doc", docNo=<number or full code>, printImmediately=(true if print/ছাপাও/প্রিন্ট requested)',
+        '- "ব্যালেন্স শিট দেখাও" / "balance sheet" / "profit and loss" / "trial balance" -> actionType="balance_sheet", targetTab="mis", targetSubTab="balanceSheet" (or incomeExp / trialBalance)',
+        '- "লরি হায়ার এন্ট্রি করো" / "lorry hire" / "challan" -> actionType="lorry_hire", targetTab="lorryHire"',
+        '- "ডিক্লারেশন বানাও" / "194c declaration" -> actionType="declaration_194c", targetTab="billing", targetSubTab="194c"',
+        '- "ক্রেডিট নোট" -> targetTab="billing", targetSubTab="invoice", targetDocKind="Credit Note"',
+        '- "ডেবিট নোট" -> targetTab="billing", targetSubTab="invoice", targetDocKind="Debit Note"',
+        '- "কোটেশন" / "quotation" -> targetTab="billing", targetSubTab="quotation"',
+        '- "ব্যাকআপ নাও" / "take backup" -> actionType="backup_now", targetTab="backup"',
+        '- "এরর ক্লিন করো" / "run cleaner" / "clean errors" -> actionType="run_cleaner"',
+        '- "প্রজেক্ট রিপোর্ট" / "project report" -> actionType="project_report"',
+        '- "অটো ভাউচার" / "auto voucher" / "bank statement" -> actionType="auto_voucher", targetTab="bankImport"',
+        '- "বিল রিসিভড" / "bill received" -> actionType="bill_received", targetTab="billReceivedLedger"',
+        '- "পিওডি স্ক্যানার" / "pod scanner" -> actionType="pod_scanner", targetTab="podScanner"',
+        '- Return concise polite replies in both spokenReplyEn and spokenReplyBn.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          actionType: { type: Type.STRING },
+          targetTab: { type: Type.STRING },
+          targetSubTab: { type: Type.STRING },
+          targetDocKind: { type: Type.STRING },
+          targetBusinessMode: { type: Type.STRING },
+          partyName: { type: Type.STRING },
+          docNo: { type: Type.STRING },
+          printImmediately: { type: Type.BOOLEAN },
+          fromCity: { type: Type.STRING },
+          toCity: { type: Type.STRING },
+          truckNo: { type: Type.STRING },
+          driverName: { type: Type.STRING },
+          freight: { type: Type.STRING },
+          weight: { type: Type.STRING },
+          packages: { type: Type.STRING },
+          goodsDesc: { type: Type.STRING },
+          ewayBillNo: { type: Type.STRING },
+          spokenReplyEn: { type: Type.STRING },
+          spokenReplyBn: { type: Type.STRING },
+        },
+        required: ['actionType', 'spokenReplyEn', 'spokenReplyBn'],
+      },
+    });
+
+    if (aiRes.offlineFallback) {
+      res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: aiRes.warnings });
+      return;
+    }
+
+    const parsed = JSON.parse(aiRes.text || '{}');
+    res.json({ ok: true, data: parsed, provider: aiRes.provider, model: aiRes.model });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Voice AI routing unavailable';
     res.json({ ok: false, offlineFallback: true, provider: 'manual', warnings: [message] });
   }
 });

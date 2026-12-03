@@ -1093,5 +1093,367 @@ export async function runSilentSelfHealingWatchdog(params: {
   return result;
 }
 
+export const AI_DOCTOR_24H_CLEANER_KEY = 'drc_last_24h_error_cleaner_v1';
+export const LAST_24H_CLEANER_REPORT_KEY = 'drc_last_24h_cleaner_report_v1';
+const CLEANER_24H_MS = 24 * 60 * 60 * 1000;
+
+export interface DailyErrorCleanerReport {
+  ranAt: number;
+  brokenLedgerLinksFixed: number;
+  orphanedRecordsFixed: number;
+  duplicateSerialsResolved: number;
+  staleCachesCleared: number;
+  totalRepairs: number;
+  summaryEn: string;
+  summaryBn: string;
+  details: string[];
+}
+
+export function isDueFor24HourCleaner(): boolean {
+  try {
+    const last = Number(localStorage.getItem(AI_DOCTOR_24H_CLEANER_KEY) || 0);
+    return !last || Date.now() - last >= CLEANER_24H_MS;
+  } catch {
+    return true;
+  }
+}
+
+export function getLast24HourCleanerTimestamp(): number {
+  try {
+    return Number(localStorage.getItem(AI_DOCTOR_24H_CLEANER_KEY) || 0);
+  } catch {
+    return 0;
+  }
+}
+
+export function loadSaved24HourCleanerReport(): DailyErrorCleanerReport | null {
+  try {
+    const raw = localStorage.getItem(LAST_24H_CLEANER_REPORT_KEY);
+    return raw ? (JSON.parse(raw) as DailyErrorCleanerReport) : null;
+  } catch {
+    return null;
+  }
+}
+
+function normLinkSerial(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+/**
+ * Daily 24h Automatic Non-Destructive Error Cleaner:
+ * Silently fixes broken ledger links, orphaned records, duplicate serials (tagging conflict serials
+ * rather than deleting financial entries), and stale temporary caches.
+ */
+export async function run24HourSilentErrorCleaner(params: {
+  activeFy: string;
+  allData: {
+    consignments: Array<Record<string, unknown>>;
+    lorryHires: Array<Record<string, unknown>>;
+    invoices: Array<Record<string, unknown>>;
+    transactions: Array<Record<string, unknown>>;
+    parties?: Party[];
+    bankReceipts?: Array<Record<string, unknown>>;
+  };
+  persistCollectionPatch?: (
+    collection: string,
+    docId: string,
+    patch: Record<string, unknown>
+  ) => Promise<void> | void;
+}): Promise<DailyErrorCleanerReport> {
+  const ranAt = Date.now();
+  let brokenLedgerLinksFixed = 0;
+  let orphanedRecordsFixed = 0;
+  let duplicateSerialsResolved = 0;
+  let staleCachesCleared = 0;
+  const details: string[] = [];
+
+  const fallbackFy =
+    params.activeFy && params.activeFy !== 'ALL FY' ? params.activeFy : getDynamicFinancialYear();
+
+  const cnBySerial = new Map<string, Record<string, unknown>>();
+  for (const cn of params.allData.consignments || []) {
+    const k = normLinkSerial(cn.cnNo);
+    if (k && !cnBySerial.has(k)) cnBySerial.set(k, cn);
+  }
+
+  const invBySerial = new Map<string, Record<string, unknown>>();
+  const invById = new Map<string, Record<string, unknown>>();
+  for (const inv of params.allData.invoices || []) {
+    if (typeof inv.id === 'string') invById.set(inv.id, inv);
+    const k = normLinkSerial(inv.invoiceNo);
+    if (k && !invBySerial.has(k)) invBySerial.set(k, inv);
+  }
+
+  // 1. Repair broken ledger links across Transactions, Bank Receipts & Billed CNs
+  try {
+    for (const tx of params.allData.transactions || []) {
+      if (!tx || typeof tx.id !== 'string') continue;
+      const patch: Record<string, unknown> = {};
+      const invRef = normLinkSerial(tx.linkedInvoiceNo);
+      if (invRef && invBySerial.has(invRef)) {
+        const matchedInv = invBySerial.get(invRef)!;
+        const canonicalInvNo = String(matchedInv.invoiceNo || '').trim();
+        if (canonicalInvNo && tx.linkedInvoiceNo !== canonicalInvNo) {
+          patch.linkedInvoiceNo = canonicalInvNo;
+          tx.linkedInvoiceNo = canonicalInvNo;
+        }
+        if (!tx.partyName && matchedInv.partyName) {
+          patch.partyName = matchedInv.partyName;
+          tx.partyName = matchedInv.partyName;
+        }
+      }
+      const cnRef = normLinkSerial(tx.linkedCnNo);
+      if (cnRef && cnBySerial.has(cnRef)) {
+        const matchedCn = cnBySerial.get(cnRef)!;
+        const canonicalCnNo = String(matchedCn.cnNo || '').trim();
+        if (canonicalCnNo && tx.linkedCnNo !== canonicalCnNo) {
+          patch.linkedCnNo = canonicalCnNo;
+          tx.linkedCnNo = canonicalCnNo;
+        }
+      }
+      if (!tx.financialYear) {
+        const fy = tx.txDate ? getDynamicFinancialYear(String(tx.txDate)) : fallbackFy;
+        patch.financialYear = fy;
+        tx.financialYear = fy;
+      }
+      if (Object.keys(patch).length > 0) {
+        brokenLedgerLinksFixed += 1;
+        await params.persistCollectionPatch?.('transactions', tx.id, patch);
+      }
+    }
+
+    for (const cn of params.allData.consignments || []) {
+      if (!cn || typeof cn.id !== 'string') continue;
+      if (cn.billed && cn.invoiceId && !invById.has(String(cn.invoiceId))) {
+        const recoveredInv = (params.allData.invoices || []).find(
+          (inv) =>
+            Array.isArray(inv.rows) &&
+            (inv.rows as Array<Record<string, unknown>>).some(
+              (r) => normLinkSerial(r.cnNo) === normLinkSerial(cn.cnNo)
+            )
+        );
+        if (recoveredInv && typeof recoveredInv.id === 'string') {
+          cn.invoiceId = recoveredInv.id;
+          cn.invoiceNo = recoveredInv.invoiceNo;
+          brokenLedgerLinksFixed += 1;
+          await params.persistCollectionPatch?.('consignments', cn.id, {
+            invoiceId: recoveredInv.id,
+            invoiceNo: recoveredInv.invoiceNo,
+          });
+        }
+      }
+    }
+    if (brokenLedgerLinksFixed > 0) {
+      details.push(`Repaired ${brokenLedgerLinksFixed} ledger voucher/invoice reference link(s).`);
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  // 2. Repair orphaned records (missing FY, missing lorry truck/owner/party from CN, blank invoice party)
+  try {
+    for (const lh of params.allData.lorryHires || []) {
+      if (!lh || typeof lh.id !== 'string') continue;
+      const patch: Record<string, unknown> = {};
+      const matchedCn = cnBySerial.get(normLinkSerial(lh.cnNo));
+      if (!lh.financialYear) {
+        const fy = lh.cnDate ? getDynamicFinancialYear(String(lh.cnDate)) : fallbackFy;
+        patch.financialYear = fy;
+        lh.financialYear = fy;
+      }
+      if (matchedCn) {
+        if (!lh.truckNo && matchedCn.truckNo) {
+          patch.truckNo = matchedCn.truckNo;
+          lh.truckNo = matchedCn.truckNo;
+        }
+        if (!lh.ownerName && matchedCn.ownerName) {
+          patch.ownerName = matchedCn.ownerName;
+          lh.ownerName = matchedCn.ownerName;
+        }
+        if (!lh.driverName && matchedCn.driverName) {
+          patch.driverName = matchedCn.driverName;
+          lh.driverName = matchedCn.driverName;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        orphanedRecordsFixed += 1;
+        await params.persistCollectionPatch?.('lorry_hires', lh.id, patch);
+      }
+    }
+
+    for (const cn of params.allData.consignments || []) {
+      if (!cn || typeof cn.id !== 'string') continue;
+      const patch: Record<string, unknown> = {};
+      if (!cn.financialYear) {
+        const fy = cn.cnDate ? getDynamicFinancialYear(String(cn.cnDate)) : fallbackFy;
+        patch.financialYear = fy;
+        cn.financialYear = fy;
+      }
+      if (!cn.billingPartyName && cn.consignorName) {
+        patch.billingPartyName = cn.consignorName;
+        cn.billingPartyName = cn.consignorName;
+      }
+      if (Object.keys(patch).length > 0) {
+        orphanedRecordsFixed += 1;
+        await params.persistCollectionPatch?.('consignments', cn.id, patch);
+      }
+    }
+
+    for (const inv of params.allData.invoices || []) {
+      if (!inv || typeof inv.id !== 'string') continue;
+      const patch: Record<string, unknown> = {};
+      if (!inv.financialYear) {
+        const fy = inv.invoiceDate ? getDynamicFinancialYear(String(inv.invoiceDate)) : fallbackFy;
+        patch.financialYear = fy;
+        inv.financialYear = fy;
+      }
+      if (!String(inv.partyName || '').trim() && Array.isArray(inv.rows) && inv.rows.length > 0) {
+        const firstCnNo = normLinkSerial((inv.rows[0] as Record<string, unknown>)?.cnNo);
+        const linkedCn = cnBySerial.get(firstCnNo);
+        const recoveredParty = String(
+          linkedCn?.billingPartyName || linkedCn?.consignorName || ''
+        ).trim();
+        if (recoveredParty) {
+          patch.partyName = recoveredParty;
+          inv.partyName = recoveredParty;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        orphanedRecordsFixed += 1;
+        await params.persistCollectionPatch?.('invoices', inv.id, patch);
+      }
+    }
+
+    if (orphanedRecordsFixed > 0) {
+      details.push(`Healed ${orphanedRecordsFixed} orphaned FY/party/truck metadata field(s).`);
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  // 3. Resolve duplicate serials non-destructively (dedupe exact IDB clones + suffix secondary duplicate serials)
+  try {
+    const idbRes = await dedupeIndexedDbRecordsSafely();
+    duplicateSerialsResolved +=
+      idbRes.removedConsignments + idbRes.removedInvoices + idbRes.removedLorryHires;
+
+    const tagDuplicateSerials = async (
+      rows: Array<Record<string, unknown>>,
+      collection: string,
+      field: string
+    ) => {
+      const seen = new Map<string, number>();
+      for (const row of rows) {
+        if (!row || typeof row.id !== 'string') continue;
+        const val = String(row[field] || '').trim();
+        if (!val) continue;
+        const fy = String(row.financialYear || fallbackFy);
+        const key = `${fy}::${val.toUpperCase()}`;
+        const prevCount = seen.get(key) || 0;
+        seen.set(key, prevCount + 1);
+        if (prevCount >= 1 && !/-DUP\d+$/i.test(val)) {
+          const tagged = `${val}-DUP${prevCount + 1}`;
+          row[field] = tagged;
+          duplicateSerialsResolved += 1;
+          await params.persistCollectionPatch?.(collection, row.id, { [field]: tagged });
+        }
+      }
+    };
+
+    await tagDuplicateSerials(params.allData.consignments || [], 'consignments', 'cnNo');
+    await tagDuplicateSerials(params.allData.invoices || [], 'invoices', 'invoiceNo');
+    await tagDuplicateSerials(params.allData.transactions || [], 'transactions', 'txCode');
+
+    if (duplicateSerialsResolved > 0) {
+      details.push(`Resolved ${duplicateSerialsResolved} duplicate serial number conflict(s) safely.`);
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  // 4. Clear stale caches (expired 2FA OTPs, temp keys, excessive old runtime error logs, blob URLs)
+  try {
+    revokeThermalMemoryCooledUrls();
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('drc_tmp_') || k.startsWith('drc_scratch_') || k.startsWith('drc_old_cache_')) {
+        localStorage.removeItem(k);
+        staleCachesCleared += 1;
+      } else if (k === 'drc_2fa_otp_challenge_v1') {
+        try {
+          const parsed = JSON.parse(localStorage.getItem(k) || '{}') as { expiresAt?: number };
+          if (parsed.expiresAt && Date.now() > parsed.expiresAt) {
+            localStorage.removeItem(k);
+            staleCachesCleared += 1;
+          }
+        } catch {
+          localStorage.removeItem(k);
+          staleCachesCleared += 1;
+        }
+      }
+    }
+
+    const logs = getRuntimeErrorLogs();
+    const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const freshLogs = logs.filter((l) => l.at >= sevenDaysAgo).slice(0, 15);
+    if (freshLogs.length < logs.length) {
+      staleCachesCleared += logs.length - freshLogs.length;
+      localStorage.setItem(RUNTIME_ERRORS_KEY, JSON.stringify(freshLogs));
+    }
+
+    if (shouldRunDailyJunkCleanup()) {
+      const junkRes = runDailyLocalJunkCleanup();
+      staleCachesCleared += junkRes.clearedScratchKeys + junkRes.cooledBlobUrls;
+    }
+
+    if (staleCachesCleared > 0) {
+      details.push(`Cleared ${staleCachesCleared} stale cache/temp/expired token item(s).`);
+    }
+  } catch {
+    // Non-blocking
+  }
+
+  const totalRepairs =
+    brokenLedgerLinksFixed + orphanedRecordsFixed + duplicateSerialsResolved + staleCachesCleared;
+
+  const summaryEn =
+    totalRepairs > 0
+      ? `24h Cleaner repaired ${totalRepairs} issue(s) safely (Links: ${brokenLedgerLinksFixed}, Orphans: ${orphanedRecordsFixed}, Serials: ${duplicateSerialsResolved}, Stale Caches: ${staleCachesCleared}).`
+      : '24h Error Cleaner verified all ledger links, serials, records & caches — 0 errors found.';
+  const summaryBn =
+    totalRepairs > 0
+      ? `২৪-ঘণ্টা এরর ক্লিনার ${totalRepairs}টি সমস্যা নিরাপদভাবে ঠিক করেছে (লিংক: ${brokenLedgerLinksFixed}, অনাথ রেকর্ড: ${orphanedRecordsFixed}, ডুপ্লিকেট সিরিয়াল: ${duplicateSerialsResolved}, পুরনো ক্যাশ: ${staleCachesCleared})।`
+      : '২৪-ঘণ্টা এরর ক্লিনার সব লেজার লিংক, সিরিয়াল ও ক্যাশ পরীক্ষা করেছে — কোনো ত্রুটি পাওয়া যায়নি।';
+
+  const report: DailyErrorCleanerReport = {
+    ranAt,
+    brokenLedgerLinksFixed,
+    orphanedRecordsFixed,
+    duplicateSerialsResolved,
+    staleCachesCleared,
+    totalRepairs,
+    summaryEn,
+    summaryBn,
+    details:
+      details.length > 0
+        ? details
+        : ['All ledger links, financial years, serial sequences, and local caches are healthy.'],
+  };
+
+  try {
+    localStorage.setItem(AI_DOCTOR_24H_CLEANER_KEY, String(ranAt));
+    localStorage.setItem(LAST_24H_CLEANER_REPORT_KEY, JSON.stringify(report));
+  } catch {
+    // Ignore storage quota issues
+  }
+
+  return report;
+}
+
+
 
 

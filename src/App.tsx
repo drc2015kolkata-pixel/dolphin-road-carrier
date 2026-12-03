@@ -127,6 +127,7 @@ import {
   getDailySnapshotFileName,
   isLogisticsDriveFolder,
   isPdfVaultFolder,
+  overwriteProjectReportInDrive,
   resetDriveSyncSessionCache,
   runDailyDrive8FileCleanup,
   sanitizeAndValidateBackupPayload,
@@ -145,7 +146,14 @@ import {
   generateInvoicePDF,
   generateLR3CopyPDF,
   generateQuotationPDF,
+  printPdfDirect,
 } from './lib/pdfEngine';
+import {
+  APP_REPORT_BUILD_SIGNATURE,
+  generateProjectReportBookPDF,
+  generateProjectReportMarkdown,
+  ProjectReportContext,
+} from './lib/projectReportEngine';
 import {
   flushOfflineSyncQueue,
   getOfflineSyncStatus,
@@ -155,13 +163,17 @@ import {
 import {
   AiDoctorReport,
   AiDoctorTrigger,
+  DailyErrorCleanerReport,
   FormulaHealthReport,
   installRuntimeErrorCollector,
   isDueFor15DayDoctor,
+  isDueFor24HourCleaner,
   isDueFor30DayDoctor,
+  loadSaved24HourCleanerReport,
   loadSavedAiDoctorReport,
   registerManagedBlobUrl,
   revokeThermalMemoryCooledUrls,
+  run24HourSilentErrorCleaner,
   runAiDeepFormulaAndBugRepair,
   runDailyLocalJunkCleanup,
   runSilentSelfHealingWatchdog,
@@ -218,7 +230,7 @@ import {
   getStoredVoiceEnabled,
   getStoredVoiceLanguageChoice,
   lockVoicePilot,
-  parseVoiceCommandIntent,
+  resolveVoiceCommandWithGemini,
   setStoredVoiceEnabled,
   setStoredVoicePilotLang,
   speakCalmVoice,
@@ -600,6 +612,12 @@ export default function App() {
   );
   const [runningAiDoctor, setRunningAiDoctor] = useState(false);
   const aiDoctorStartupRanRef = useRef(false);
+  const [cleaner24hReport, setCleaner24hReport] = useState<DailyErrorCleanerReport | null>(() =>
+    loadSaved24HourCleanerReport()
+  );
+  const [running24hCleaner, setRunning24hCleaner] = useState(false);
+  const cleaner24hStartupRanRef = useRef(false);
+  const projectReportAutoSyncRef = useRef(false);
   const [hardwareLockState, setHardwareLockState] = useState<{
     locked: boolean;
     pin: string;
@@ -1307,7 +1325,37 @@ export default function App() {
     ]
   );
 
-  // Automatic Startup / 15-Day / 30-Day Embedded Gemini AI System Doctor
+  const trigger24HourErrorCleaner = useCallback(
+    async (manualTrigger = false) => {
+      setRunning24hCleaner(true);
+      try {
+        const rep = await run24HourSilentErrorCleaner({
+          activeFy,
+          allData: {
+            consignments: consignments as unknown as Array<Record<string, unknown>>,
+            lorryHires: lorryHires as unknown as Array<Record<string, unknown>>,
+            invoices: invoices as unknown as Array<Record<string, unknown>>,
+            transactions: transactions as unknown as Array<Record<string, unknown>>,
+            parties,
+            bankReceipts: bankReceipts as unknown as Array<Record<string, unknown>>,
+          },
+          persistCollectionPatch: async (collection, docId, patch) => {
+            await upsertDocument(collection, docId, patch, false);
+          },
+        });
+        setCleaner24hReport(rep);
+        if (manualTrigger) {
+          playVerifiedBeep();
+        }
+        return rep;
+      } finally {
+        setRunning24hCleaner(false);
+      }
+    },
+    [activeFy, consignments, lorryHires, invoices, transactions, parties, bankReceipts]
+  );
+
+  // Automatic Startup / 15-Day / 30-Day Embedded Gemini AI System Doctor + 24h Automatic Error Cleaner
   useEffect(() => {
     if (!erpSession || !isMasterSystemEnabled || aiDoctorStartupRanRef.current) return;
     if (consignments.length + lorryHires.length + invoices.length + parties.length === 0) return;
@@ -1322,6 +1370,104 @@ export default function App() {
     }, 1500);
     return () => window.clearTimeout(t);
   }, [erpSession, isMasterSystemEnabled, consignments.length, lorryHires.length, invoices.length, parties.length, triggerAiDoctor]);
+
+  useEffect(() => {
+    if (!erpSession || !isMasterSystemEnabled || cleaner24hStartupRanRef.current) return;
+    if (!isDueFor24HourCleaner()) return;
+    cleaner24hStartupRanRef.current = true;
+    const t = window.setTimeout(() => {
+      void trigger24HourErrorCleaner(false);
+    }, 2400);
+    return () => window.clearTimeout(t);
+  }, [erpSession, isMasterSystemEnabled, trigger24HourErrorCleaner]);
+
+  const buildProjectReportContext = useCallback(
+    (): ProjectReportContext => ({
+      company: companySettings,
+      activeFy,
+      counts: {
+        parties: parties.length,
+        vehicles: vehicles.length,
+        drivers: drivers.length,
+        consignments: consignments.length,
+        invoices: invoices.length,
+        lorryHires: lorryHires.length,
+        transactions: transactions.length,
+        quotations: quotations.length,
+        declarations: declarations.length,
+        bankReceipts: bankReceipts.length,
+        logisticsDockets: logisticsDockets.length,
+        logisticsInvoices: logisticsInvoices.length,
+      },
+      aiDoctorReport,
+      last24hCleanerReport: cleaner24hReport,
+      appOrigin: typeof window !== 'undefined' ? window.location.origin : undefined,
+    }),
+    [
+      companySettings,
+      activeFy,
+      parties.length,
+      vehicles.length,
+      drivers.length,
+      consignments.length,
+      invoices.length,
+      lorryHires.length,
+      transactions.length,
+      quotations.length,
+      declarations.length,
+      bankReceipts.length,
+      logisticsDockets.length,
+      logisticsInvoices.length,
+      aiDoctorReport,
+      cleaner24hReport,
+    ]
+  );
+
+  // Auto-regenerate & overwrite Dolphin_Road_Carrier_Backup/Project Report.pdf on Drive whenever build changes
+  useEffect(() => {
+    if (
+      !erpSession ||
+      !isMasterSystemEnabled ||
+      !isOnline ||
+      !driveAccessToken ||
+      !isAuthorizedBackupDriveEmail(connectedEmail) ||
+      projectReportAutoSyncRef.current
+    ) {
+      return;
+    }
+    try {
+      if (localStorage.getItem('drc_project_report_build_synced_v1') === APP_REPORT_BUILD_SIGNATURE) {
+        return;
+      }
+    } catch {
+      // Proceed even if storage unavailable
+    }
+    projectReportAutoSyncRef.current = true;
+    const t = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const ctx = buildProjectReportContext();
+          const pdf = await generateProjectReportBookPDF(ctx);
+          const md = generateProjectReportMarkdown(ctx);
+          await overwriteProjectReportInDrive({
+            accessToken: driveAccessToken,
+            pdfBlob: pdf.blob,
+            markdownContent: md,
+            connectedEmail,
+          });
+          if (pdf.blobUrl) URL.revokeObjectURL(pdf.blobUrl);
+          try {
+            localStorage.setItem('drc_project_report_build_synced_v1', APP_REPORT_BUILD_SIGNATURE);
+          } catch {
+            // Ignore
+          }
+        } catch {
+          // Non-blocking background sync; user can also manually click Sync / Download Project Report in Settings
+        }
+      })();
+    }, 4500);
+    return () => window.clearTimeout(t);
+  }, [erpSession, isMasterSystemEnabled, isOnline, driveAccessToken, connectedEmail, buildProjectReportContext]);
 
   const buildCompleteVaultBundle = useCallback(
     (): Record<string, unknown> => ({
@@ -3126,91 +3272,295 @@ export default function App() {
 
   const handleProcessVoiceTranscriptRef = useRef<(transcript: string) => void>(() => {});
   handleProcessVoiceTranscriptRef.current = (transcript: string) => {
-    if (!voiceEnabled) return;
+    if (!voiceEnabled || !isMasterSystemEnabled) return;
     const knownPartyNames = Array.from(
-      new Set([
-        ...parties.map((p) => p.name),
-        ...invoices.map((i) => i.partyName),
-        ...consignments.map((c) => c.billingPartyName || c.consignorName),
-      ].filter(Boolean))
+      new Set(
+        [
+          ...parties.map((p) => p.name),
+          ...invoices.map((i) => i.partyName),
+          ...consignments.map((c) => c.billingPartyName || c.consignorName),
+        ].filter(Boolean)
+      )
     );
-    const intent = parseVoiceCommandIntent(transcript, knownPartyNames);
 
-    // 1. Party Ledger & Pending Outstanding Voice Lookup
-    if (intent.ledgerLookupQuery) {
-      const partyName = intent.ledgerLookupQuery;
-      setRoleLedgerInitialRole('party');
-      setRoleLedgerInitialAccount(partyName);
-      setRoleLedgerFocusNonce((n) => n + 1);
-      openOrSwitchTab('roleLedgers');
-
-      const statement = computeTallyRoleLedger({
-        role: 'party',
-        accountName: partyName,
-        fy: 'ALL FY',
-        company: companySettings,
-        parties,
-        consignments,
-        invoices,
-        lorryHires,
-        transactions,
-        bankReceipts,
-        staffCommissions,
-        vehicles,
-        drivers,
+    void (async () => {
+      const intent = await resolveVoiceCommandWithGemini({
+        transcript,
+        lang: voiceLangChoice,
+        activeTab,
+        activeBusinessMode: businessMode,
+        knownParties: knownPartyNames,
+        knownTrucks: vehicles.map((v) => v.truckNo).filter(Boolean),
+        allowOnlineAi: isOnline,
       });
 
-      const amtFormatted = formatINR(statement.closingBalance);
-      const replyEn = `Shown on your window. Total outstanding is ${amtFormatted} rupees.`;
-      const replyBn = `আপনার উইন্ডোতে দেখানো হয়েছে, দেখে নিন। মোট আউটস্ট্যান্ডিং ${amtFormatted} টাকা।`;
-      const spoken = voiceLangChoice === 'bn' ? replyBn : replyEn;
-      setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken} (${partyName})`);
-      playVerifiedBeep();
-      speakCalmVoice(spoken, voiceLangChoice, true);
-      return;
-    }
+      // 0. Generic untargeted save/print safety block
+      if (intent.blockedAction) {
+        const blockedMsg = voiceLangChoice === 'bn' ? intent.spokenReplyBn : intent.spokenReplyEn;
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${blockedMsg}`);
+        playAlertBeep();
+        speakCalmVoice(blockedMsg, voiceLangChoice, true);
+        return;
+      }
 
-    const reply = voiceLangChoice === 'bn' ? intent.spokenReplyBn : intent.spokenReplyEn;
-    setVoiceFeedbackMsg(`"${intent.transcript}" -> ${reply}`);
-    if (intent.blockedAction) {
-      playAlertBeep();
-      speakCalmVoice(reply, voiceLangChoice, true);
-      return;
-    }
-    if (intent.targetBusinessMode && intent.targetBusinessMode !== businessMode) {
-      setBusinessMode(intent.targetBusinessMode);
-      if (intent.targetBusinessMode !== 'FTL') {
-        setLogiActiveTab('docket');
-      }
-    }
-    if (intent.targetTab) {
-      if (intent.targetTab === 'master' && intent.targetSubTab) {
-        setMasterInitialTab(intent.targetSubTab as MasterTabId);
-        setMasterFocusNonce((n) => n + 1);
-      } else if (intent.targetTab === 'billing') {
-        if (intent.targetSubTab) {
-          setBillingInitialSubTab(
-            intent.targetSubTab as 'invoice' | 'quotation' | '194c' | 'billReceivedLedger'
+      // 1. Targeted Document Preview / Print by Bill No or CN No (e.g. "Bill 104 দেখাও বা প্রিন্ট করো" / "Print CN 146")
+      if (intent.docNoQuery) {
+        const rawQ = intent.docNoQuery.trim().toUpperCase().replace(/\s+/g, '');
+        const numericQ = rawQ.replace(/\D/g, '');
+        const lowerFull = transcript.toLowerCase();
+        const preferCn = /\b(cn|lr|bilty)\b|সিএন|বিলটি|এলআর/i.test(lowerFull);
+        const preferBill = /\b(bill|invoice)\b|বিল(?!টি|্টি)|ইনভয়েস/i.test(lowerFull);
+
+        const findInvoiceMatch = () => {
+          const pool = visibleInvoices.length > 0 ? visibleInvoices : invoices;
+          return (
+            pool.find((inv) => inv.invoiceNo.toUpperCase().replace(/\s+/g, '') === rawQ) ||
+            (numericQ
+              ? pool.find(
+                  (inv) =>
+                    String(inv.billId || '') === numericQ ||
+                    String(extractTrailingSerialNumber(inv.invoiceNo)) === numericQ ||
+                    inv.invoiceNo.toUpperCase().includes(numericQ)
+                )
+              : undefined)
           );
+        };
+
+        const findCnMatch = () => {
+          const pool = visibleConsignments.length > 0 ? visibleConsignments : consignments;
+          return (
+            pool.find((cn) => cn.cnNo.toUpperCase().replace(/\s+/g, '') === rawQ) ||
+            (numericQ
+              ? pool.find(
+                  (cn) =>
+                    String(extractTrailingSerialNumber(cn.cnNo)) === numericQ ||
+                    cn.cnNo.toUpperCase().includes(numericQ)
+                )
+              : undefined)
+          );
+        };
+
+        const matchedInv = preferCn ? undefined : findInvoiceMatch();
+        const matchedCn = matchedInv ? undefined : preferBill ? undefined : findCnMatch();
+
+        if (matchedInv) {
+          openOrSwitchTab('billing');
+          const pdf = await generateInvoicePDF(
+            matchedInv,
+            companySettings,
+            true,
+            'p',
+            matchedInv.copyCount || 1
+          );
+          handlePreviewPdf(pdf, 'Bills_Invoices');
+          if (intent.printDocRequested) {
+            printPdfDirect(pdf);
+          }
+          const msgEn = intent.printDocRequested
+            ? `Printing Bill ${matchedInv.invoiceNo} for ${matchedInv.partyName}.`
+            : `Opened Bill ${matchedInv.invoiceNo} preview.`;
+          const msgBn = intent.printDocRequested
+            ? `বিল নম্বর ${matchedInv.invoiceNo} প্রিন্ট এবং প্রিভিউ করা হয়েছে।`
+            : `বিল নম্বর ${matchedInv.invoiceNo} প্রিভিউ খোলা হয়েছে।`;
+          const spoken = voiceLangChoice === 'bn' ? msgBn : msgEn;
+          setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+          playVerifiedBeep();
+          speakCalmVoice(spoken, voiceLangChoice, true);
+          return;
         }
-        if (intent.targetDocKind) {
-          setBillingInitialDocKind(intent.targetDocKind);
+
+        if (matchedCn) {
+          openOrSwitchTab('allInOne');
+          const pdf = await generateLR3CopyPDF(matchedCn, companySettings, 'p', undefined, false, 5);
+          handlePreviewPdf(pdf, 'LR Copy');
+          if (intent.printDocRequested) {
+            printPdfDirect(pdf);
+          }
+          const msgEn = intent.printDocRequested
+            ? `Printing 5-Copy CN ${matchedCn.cnNo}.`
+            : `Opened CN ${matchedCn.cnNo} preview.`;
+          const msgBn = intent.printDocRequested
+            ? `সিএন নম্বর ${matchedCn.cnNo} (৫-কপি) প্রিন্ট এবং প্রিভিউ করা হয়েছে।`
+            : `সিএন নম্বর ${matchedCn.cnNo} প্রিভিউ খোলা হয়েছে।`;
+          const spoken = voiceLangChoice === 'bn' ? msgBn : msgEn;
+          setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+          playVerifiedBeep();
+          speakCalmVoice(spoken, voiceLangChoice, true);
+          return;
         }
-        setBillingFocusNonce((n) => n + 1);
-      } else if (intent.targetTab === 'dashboard' && intent.openVouchersSection) {
-        setDashboardFocusTx(true);
+
+        const notFoundEn = `No Bill or CN matching "${intent.docNoQuery}" was found in this Financial Year.`;
+        const notFoundBn = `এই আর্থিক বছরে "${intent.docNoQuery}" নম্বরের কোনো বিল বা সিএন পাওয়া যায়নি।`;
+        const spoken = voiceLangChoice === 'bn' ? notFoundBn : notFoundEn;
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+        playAlertBeep();
+        speakCalmVoice(spoken, voiceLangChoice, true);
+        return;
       }
-      openOrSwitchTab(intent.targetTab);
-    }
-    if (Object.keys(intent.draftFields).length > 0 && isEffectiveMasterAdmin) {
-      window.setTimeout(() => {
-        window.dispatchEvent(
-          new CustomEvent('drc:voice-draft-fill', { detail: intent.draftFields })
-        );
-      }, 120);
-    }
-    playVerifiedBeep();
-    speakCalmVoice(reply, voiceLangChoice, true);
+
+      // 2. Quick 1-Copy / 2-Copy Print Trigger if Preview Modal is open
+      if (intent.explicitPrintCopies && previewPdf) {
+        printPdfDirect(previewPdf.pdf);
+        const spoken =
+          voiceLangChoice === 'bn'
+            ? `${intent.explicitPrintCopies} কপি প্রিন্ট পাঠানো হয়েছে।`
+            : `Sending ${intent.explicitPrintCopies} copy to printer.`;
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+        playVerifiedBeep();
+        speakCalmVoice(spoken, voiceLangChoice, true);
+        return;
+      }
+
+      // 3. System Actions: Instant Drive Backup / 24h Error Cleaner / Self-Updating Project Report Book
+      if (intent.triggerSystemAction === 'backup_now') {
+        openOrSwitchTab('backup');
+        if (driveAccessToken && isAuthorizedBackupDriveEmail(connectedEmail)) {
+          const res = await runSealedAutoBackup(true);
+          const msgEn = res.driveSynced
+            ? `Cloud Backup synced (${res.recordCount} records, SHA-256 sealed).`
+            : `Local SHA-256 vault sealed (${res.recordCount} records).`;
+          const msgBn = res.driveSynced
+            ? `গুগল ড্রাইভে সম্পূর্ণ ব্যাকআপ সম্পন্ন হয়েছে (${res.recordCount} রেকর্ড)।`
+            : `লোকাল SHA-256 ভল্টে ব্যাকআপ সেভ হয়েছে (${res.recordCount} রেকর্ড)।`;
+          const spoken = voiceLangChoice === 'bn' ? msgBn : msgEn;
+          setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+          playVerifiedBeep();
+          speakCalmVoice(spoken, voiceLangChoice, true);
+        } else {
+          const spoken =
+            voiceLangChoice === 'bn'
+              ? 'ব্যাকআপ স্ক্রিন খোলা হয়েছে। গুগল ড্রাইভ কানেক্ট বাটনে ক্লিক করুন।'
+              : 'Backup center opened. Connect Google Drive to upload cloud backup.';
+          setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+          playVerifiedBeep();
+          speakCalmVoice(spoken, voiceLangChoice, true);
+        }
+        return;
+      }
+
+      if (intent.triggerSystemAction === 'run_cleaner') {
+        const cleanRep = await trigger24HourErrorCleaner(true);
+        await triggerAiDoctor('manual', false);
+        const spoken = voiceLangChoice === 'bn' ? cleanRep.summaryBn : cleanRep.summaryEn;
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+        speakCalmVoice(spoken, voiceLangChoice, true);
+        return;
+      }
+
+      if (intent.triggerSystemAction === 'project_report') {
+        const ctx = buildProjectReportContext();
+        const pdf = await generateProjectReportBookPDF(ctx);
+        handlePreviewPdf(pdf, 'Reports_Ledgers');
+        if (driveAccessToken && isAuthorizedBackupDriveEmail(connectedEmail)) {
+          const md = generateProjectReportMarkdown(ctx);
+          void overwriteProjectReportInDrive({
+            accessToken: driveAccessToken,
+            pdfBlob: pdf.blob,
+            markdownContent: md,
+            connectedEmail,
+          });
+        }
+        const spoken =
+          voiceLangChoice === 'bn'
+            ? 'ইংরেজি ও বাংলা সম্পূর্ণ প্রজেক্ট রিপোর্ট বই তৈরি ও প্রিভিউ করা হয়েছে।'
+            : 'Bilingual Project Report Book generated and opened for preview.';
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+        playVerifiedBeep();
+        speakCalmVoice(spoken, voiceLangChoice, true);
+        return;
+      }
+
+      // 4. Party Ledger & Pending Outstanding Voice Lookup
+      if (intent.ledgerLookupQuery) {
+        const partyName = intent.ledgerLookupQuery;
+        setRoleLedgerInitialRole('party');
+        setRoleLedgerInitialAccount(partyName);
+        setRoleLedgerFocusNonce((n) => n + 1);
+        openOrSwitchTab('roleLedgers');
+
+        const statement = computeTallyRoleLedger({
+          role: 'party',
+          accountName: partyName,
+          fy: 'ALL FY',
+          company: companySettings,
+          parties,
+          consignments,
+          invoices,
+          lorryHires,
+          transactions,
+          bankReceipts,
+          staffCommissions,
+          vehicles,
+          drivers,
+        });
+
+        const amtFormatted = formatINR(statement.closingBalance);
+        const replyEn = `Shown ${partyName} ledger on your window. Closing balance is ${amtFormatted} rupees.`;
+        const replyBn = `আপনার উইন্ডোতে ${partyName}-এর লেজার দেখানো হয়েছে। মোট ব্যালেন্স ${amtFormatted} টাকা।`;
+        const spoken = voiceLangChoice === 'bn' ? replyBn : replyEn;
+        setVoiceFeedbackMsg(`"${intent.transcript}" -> ${spoken}`);
+        playVerifiedBeep();
+        speakCalmVoice(spoken, voiceLangChoice, true);
+        return;
+      }
+
+      const reply = voiceLangChoice === 'bn' ? intent.spokenReplyBn : intent.spokenReplyEn;
+      setVoiceFeedbackMsg(`"${intent.transcript}" -> ${reply}`);
+
+      if (intent.targetBusinessMode && intent.targetBusinessMode !== businessMode) {
+        setBusinessMode(intent.targetBusinessMode);
+        if (intent.targetBusinessMode !== 'FTL') {
+          setLogiActiveTab('docket');
+        }
+      }
+      if (intent.targetTab) {
+        if (intent.targetTab === 'master' && intent.targetSubTab) {
+          setMasterInitialTab(intent.targetSubTab as MasterTabId);
+          setMasterFocusNonce((n) => n + 1);
+        } else if (intent.targetTab === 'billing') {
+          if (intent.targetSubTab) {
+            setBillingInitialSubTab(
+              intent.targetSubTab as 'invoice' | 'quotation' | '194c' | 'billReceivedLedger'
+            );
+          }
+          if (intent.targetDocKind) {
+            setBillingInitialDocKind(intent.targetDocKind);
+          }
+          setBillingFocusNonce((n) => n + 1);
+        } else if (
+          intent.targetTab === 'reports' ||
+          intent.targetTab === 'mis' ||
+          intent.targetTab === 'accounts'
+        ) {
+          if (intent.reportSubTab) {
+            setReportInitialTab(intent.reportSubTab as ReportTab);
+          }
+          setReportFocusNonce((n) => n + 1);
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('drc:reports-navigate', {
+                detail: {
+                  tab: intent.reportSubTab,
+                  finalResultsView: intent.finalResultsView,
+                },
+              })
+            );
+          }, 150);
+        } else if (intent.targetTab === 'dashboard' && intent.openVouchersSection) {
+          setDashboardFocusTx(true);
+        }
+        openOrSwitchTab(intent.targetTab);
+      }
+      if (Object.keys(intent.draftFields).length > 0 && isEffectiveMasterAdmin) {
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('drc:voice-draft-fill', { detail: intent.draftFields })
+          );
+        }, 160);
+      }
+      playVerifiedBeep();
+      speakCalmVoice(reply, voiceLangChoice, true);
+    })();
   };
 
   // Auto-Start Dolphin Voice AI on App Load when Voice is ON (Default ON)
@@ -4998,6 +5348,12 @@ export default function App() {
                 deviceTrust={deviceTrust}
                 aiDoctorReport={aiDoctorReport}
                 runningAiDoctor={runningAiDoctor}
+                cleaner24hReport={cleaner24hReport}
+                running24hCleaner={running24hCleaner}
+                onRun24hCleaner={async () => {
+                  const rep = await trigger24HourErrorCleaner(true);
+                  return rep;
+                }}
                 onRunAiDoctor={async () => {
                   if (!companySettings.backgroundAiEnabled) {
                     handleShowConfirm({

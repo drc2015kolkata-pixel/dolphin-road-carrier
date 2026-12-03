@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BrainCircuit,
@@ -207,6 +207,20 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   // Account Book & Final Results sub-tabs
   const [accountBookSubTab, setAccountBookSubTab] = useState<'partyLedger' | 'cashBankBook' | 'journalBook'>('partyLedger');
   const [finalResultsView, setFinalResultsView] = useState<'trialBalance' | 'incomeExp' | 'balanceSheet'>('trialBalance');
+
+  useEffect(() => {
+    const onReportsNavigate = (evt: Event) => {
+      const detail = (evt as CustomEvent<{
+        tab?: ReportTab;
+        finalResultsView?: 'trialBalance' | 'incomeExp' | 'balanceSheet';
+      }>).detail;
+      if (!detail) return;
+      if (detail.tab) setTab(detail.tab);
+      if (detail.finalResultsView) setFinalResultsView(detail.finalResultsView);
+    };
+    window.addEventListener('drc:reports-navigate', onReportsNavigate);
+    return () => window.removeEventListener('drc:reports-navigate', onReportsNavigate);
+  }, []);
 
   // Unified Party Outstanding & Truck/Broker Payable controls
   const [outstandingFilterMode, setOutstandingFilterMode] = useState<'pending' | 'all' | 'overdue30'>('pending');
