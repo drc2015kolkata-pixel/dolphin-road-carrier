@@ -3120,6 +3120,97 @@ export default function App() {
     dbfSerialStats,
   ]);
 
+  const handleProcessVoiceTranscriptRef = useRef<(transcript: string) => void>(() => {});
+
+  // Auto-Start Dolphin Voice AI on App Load when Voice is ON (Default ON)
+  useEffect(() => {
+    if (!erpSession || appClosedOverlay || !voiceEnabled || !isMasterSystemEnabled) {
+      if (voiceStopRef.current) {
+        voiceStopRef.current();
+        voiceStopRef.current = null;
+      }
+      setVoiceListening(false);
+      return;
+    }
+
+    let stopListening: (() => void) | null = null;
+    let gestureRetryAttached = false;
+
+    const startNow = () => {
+      if (stopListening) {
+        stopListening();
+        stopListening = null;
+      }
+      stopListening = startContinuousVoiceListening({
+        lang: voiceLangChoice,
+        onResult: (transcript) => handleProcessVoiceTranscriptRef.current(transcript),
+        onListeningChange: setVoiceListening,
+        onPermissionBlocked: (reason) => {
+          setVoiceFeedbackMsg(reason);
+          if (!gestureRetryAttached) {
+            gestureRetryAttached = true;
+            const retryOnGesture = () => {
+              window.removeEventListener('pointerdown', retryOnGesture, true);
+              window.removeEventListener('keydown', retryOnGesture, true);
+              gestureRetryAttached = false;
+              startNow();
+            };
+            window.addEventListener('pointerdown', retryOnGesture, true);
+            window.addEventListener('keydown', retryOnGesture, true);
+          }
+        },
+      });
+      voiceStopRef.current = stopListening;
+    };
+
+    startNow();
+
+    return () => {
+      if (stopListening) stopListening();
+      voiceStopRef.current = null;
+      setVoiceListening(false);
+    };
+  }, [erpSession, appClosedOverlay, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
+
+  // Spoken Confirmation on Save / Yes / No clicks across all forms when Voice AI is ON
+  useEffect(() => {
+    if (!erpSession || appClosedOverlay || !voiceEnabled || !isMasterSystemEnabled) return;
+
+    const onGlobalClick = (ev: MouseEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      const btn = target.closest('button') as HTMLButtonElement | null;
+      if (!btn || btn.disabled) return;
+      const text = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
+      if (!text) return;
+
+      // Skip ConfirmModal (already handled cleanly via ConfirmModal handlers)
+      if (btn.closest('[role="dialog"]')) return;
+
+      if (
+        /(\bsave\b|\bupdate\b|\bpost\b|\bcommit\b|সেভ)/i.test(text) &&
+        !/(export|print|preview|download|pdf|excel|csv|cancel|delete|remove|close|reset|filter|search|whatsapp|email)/i.test(text)
+      ) {
+        speakVoiceAction('save', voiceLangChoice, true);
+      } else if (/^yes$/i.test(text) || /^হ্যাঁ$/.test(text)) {
+        speakVoiceAction('yes', voiceLangChoice, true);
+      } else if (/^no$/i.test(text) || /^না$/.test(text)) {
+        speakVoiceAction('no', voiceLangChoice, true);
+      }
+    };
+
+    const onSaveShortcutEvent = () => {
+      speakVoiceAction('save', voiceLangChoice, true);
+    };
+
+    document.addEventListener('click', onGlobalClick, true);
+    window.addEventListener('drc:form-save', onSaveShortcutEvent);
+    return () => {
+      document.removeEventListener('click', onGlobalClick, true);
+      window.removeEventListener('drc:form-save', onSaveShortcutEvent);
+    };
+  }, [erpSession, appClosedOverlay, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
+
   if (appClosedOverlay) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-950 p-4">
@@ -3270,7 +3361,6 @@ export default function App() {
       ? TAB_LABELS[activeTab] || activeTab
       : `${activeBusinessMeta.shortLabel} · ${logiActiveTab.toUpperCase()}`;
 
-  const handleProcessVoiceTranscriptRef = useRef<(transcript: string) => void>(() => {});
   handleProcessVoiceTranscriptRef.current = (transcript: string) => {
     if (!voiceEnabled || !isMasterSystemEnabled) return;
     const knownPartyNames = Array.from(
@@ -3562,95 +3652,6 @@ export default function App() {
       speakCalmVoice(reply, voiceLangChoice, true);
     })();
   };
-
-  // Auto-Start Dolphin Voice AI on App Load when Voice is ON (Default ON)
-  useEffect(() => {
-    if (!erpSession || !voiceEnabled || !isMasterSystemEnabled) {
-      if (voiceStopRef.current) {
-        voiceStopRef.current();
-        voiceStopRef.current = null;
-      }
-      setVoiceListening(false);
-      return;
-    }
-
-    let stopListening: (() => void) | null = null;
-    let gestureRetryAttached = false;
-
-    const startNow = () => {
-      if (stopListening) {
-        stopListening();
-        stopListening = null;
-      }
-      stopListening = startContinuousVoiceListening({
-        lang: voiceLangChoice,
-        onResult: (transcript) => handleProcessVoiceTranscriptRef.current(transcript),
-        onListeningChange: setVoiceListening,
-        onPermissionBlocked: (reason) => {
-          setVoiceFeedbackMsg(reason);
-          if (!gestureRetryAttached) {
-            gestureRetryAttached = true;
-            const retryOnGesture = () => {
-              window.removeEventListener('pointerdown', retryOnGesture, true);
-              window.removeEventListener('keydown', retryOnGesture, true);
-              gestureRetryAttached = false;
-              startNow();
-            };
-            window.addEventListener('pointerdown', retryOnGesture, true);
-            window.addEventListener('keydown', retryOnGesture, true);
-          }
-        },
-      });
-      voiceStopRef.current = stopListening;
-    };
-
-    startNow();
-
-    return () => {
-      if (stopListening) stopListening();
-      voiceStopRef.current = null;
-      setVoiceListening(false);
-    };
-  }, [erpSession, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
-
-  // Spoken Confirmation on Save / Yes / No clicks across all forms when Voice AI is ON
-  useEffect(() => {
-    if (!erpSession || !voiceEnabled || !isMasterSystemEnabled) return;
-
-    const onGlobalClick = (ev: MouseEvent) => {
-      const target = ev.target as HTMLElement | null;
-      if (!target) return;
-      const btn = target.closest('button') as HTMLButtonElement | null;
-      if (!btn || btn.disabled) return;
-      const text = (btn.innerText || btn.getAttribute('aria-label') || '').trim();
-      if (!text) return;
-
-      // Skip ConfirmModal (already handled cleanly via ConfirmModal handlers)
-      if (btn.closest('[role="dialog"]')) return;
-
-      if (
-        /(\bsave\b|\bupdate\b|\bpost\b|\bcommit\b|সেভ)/i.test(text) &&
-        !/(export|print|preview|download|pdf|excel|csv|cancel|delete|remove|close|reset|filter|search|whatsapp|email)/i.test(text)
-      ) {
-        speakVoiceAction('save', voiceLangChoice, true);
-      } else if (/^yes$/i.test(text) || /^হ্যাঁ$/.test(text)) {
-        speakVoiceAction('yes', voiceLangChoice, true);
-      } else if (/^no$/i.test(text) || /^না$/.test(text)) {
-        speakVoiceAction('no', voiceLangChoice, true);
-      }
-    };
-
-    const onSaveShortcutEvent = () => {
-      speakVoiceAction('save', voiceLangChoice, true);
-    };
-
-    document.addEventListener('click', onGlobalClick, true);
-    window.addEventListener('drc:form-save', onSaveShortcutEvent);
-    return () => {
-      document.removeEventListener('click', onGlobalClick, true);
-      window.removeEventListener('drc:form-save', onSaveShortcutEvent);
-    };
-  }, [erpSession, voiceEnabled, voiceLangChoice, isMasterSystemEnabled]);
 
   if (!isMasterSystemEnabled && !isEffectiveMasterAdmin) {
     return (
