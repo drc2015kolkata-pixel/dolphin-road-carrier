@@ -2999,6 +2999,7 @@ export function FoxProAutoMigrationPanel({
             ownerUid={ownerUid}
             adminUserId={adminUserId}
             isMasterAdmin={isMasterAdmin}
+            company={company}
             scanResult={scanResult}
             fileScanReport={fileScanReport}
             liveVerification={liveErpVerification}

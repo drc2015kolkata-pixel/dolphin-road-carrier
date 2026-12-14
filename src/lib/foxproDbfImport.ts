@@ -5,8 +5,10 @@ import {
   BusinessMode,
   ConsignmentNote,
   Driver,
+  EwbExtensionLog,
   FyOpeningBalanceEntry,
   Invoice,
+  KantaSlipRow,
   LogisticsDivisionCode,
   LogisticsDocket,
   LogisticsDriver,
@@ -26,7 +28,7 @@ import { extractTrailingSerialNumber, makeSafeDocId, normalizeFyLabel, resolveSa
 import { sheetToObjectsSmartHeader } from './excelImport';
 import { buildAutomaticNarration, extractPaymentMetadata } from './paymentNarration';
 import { extractCreditReceiptsFromRows } from './bankReceiptParser';
-import { inferGstStateCodeAndName, isBlockedDangerousFileName, validateIndianGstin } from './gstinValidator';
+import { GST_STATE_NAMES, inferGstStateCodeAndName, isBlockedDangerousFileName, validateIndianGstin } from './gstinValidator';
 import {
   cleanAndDeduplicateDrivers,
   cleanAndDeduplicateVehicles,
@@ -3233,6 +3235,265 @@ function composeStreetAddressOnly(row: Record<string, unknown>, consumed?: Set<s
   return unique.join(', ');
 }
 
+const DELIVERY_FLAG_PLACEHOLDERS = new Set([
+  '',
+  '-',
+  '--',
+  'N/A',
+  'NA',
+  'NIL',
+  'NONE',
+  'DELIVERY',
+  'DOOR DELIVERY',
+  'GODOWN',
+  'GODOWN DELIVERY',
+  'DOCK',
+  'DOCK DELIVERY',
+  'PARTY',
+  'PARTY DELIVERY',
+  'PORT',
+  'PORT DELIVERY',
+  'Y',
+  'N',
+  'YES',
+  'NO',
+  'D',
+  'P',
+  'G',
+  'TBB',
+  'PAID',
+  'TO PAY',
+  'TOPAY',
+  'DELIVERED',
+]);
+
+export function isDeliveryFlagPlaceholder(value: unknown): boolean {
+  const clean = String(value || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+  return DELIVERY_FLAG_PLACEHOLDERS.has(clean);
+}
+
+const PIN_3_CITY_STATE_MAP: Record<string, { city: string; gstCode: string }> = {
+  '110': { city: 'NEW DELHI', gstCode: '07' },
+  '121': { city: 'FARIDABAD', gstCode: '06' },
+  '122': { city: 'GURUGRAM', gstCode: '06' },
+  '131': { city: 'SONIPAT', gstCode: '06' },
+  '132': { city: 'KARNAL', gstCode: '06' },
+  '133': { city: 'AMBALA', gstCode: '06' },
+  '134': { city: 'PANCHKULA', gstCode: '06' },
+  '140': { city: 'MOHALI', gstCode: '03' },
+  '141': { city: 'LUDHIANA', gstCode: '03' },
+  '143': { city: 'AMRITSAR', gstCode: '03' },
+  '144': { city: 'JALANDHAR', gstCode: '03' },
+  '160': { city: 'CHANDIGARH', gstCode: '04' },
+  '173': { city: 'BADDI', gstCode: '02' },
+  '180': { city: 'JAMMU', gstCode: '01' },
+  '190': { city: 'SRINAGAR', gstCode: '01' },
+  '201': { city: 'NOIDA', gstCode: '09' },
+  '208': { city: 'KANPUR', gstCode: '09' },
+  '211': { city: 'PRAYAGRAJ', gstCode: '09' },
+  '221': { city: 'VARANASI', gstCode: '09' },
+  '226': { city: 'LUCKNOW', gstCode: '09' },
+  '248': { city: 'DEHRADUN', gstCode: '05' },
+  '249': { city: 'HARIDWAR', gstCode: '05' },
+  '263': { city: 'RUDRAPUR', gstCode: '05' },
+  '282': { city: 'AGRA', gstCode: '09' },
+  '301': { city: 'BHIWADI', gstCode: '08' },
+  '302': { city: 'JAIPUR', gstCode: '08' },
+  '313': { city: 'UDAIPUR', gstCode: '08' },
+  '324': { city: 'KOTA', gstCode: '08' },
+  '342': { city: 'JODHPUR', gstCode: '08' },
+  '360': { city: 'RAJKOT', gstCode: '24' },
+  '370': { city: 'GANDHIDHAM', gstCode: '24' },
+  '380': { city: 'AHMEDABAD', gstCode: '24' },
+  '390': { city: 'VADODARA', gstCode: '24' },
+  '395': { city: 'SURAT', gstCode: '24' },
+  '396': { city: 'VAPI', gstCode: '24' },
+  '400': { city: 'MUMBAI', gstCode: '27' },
+  '401': { city: 'THANE', gstCode: '27' },
+  '403': { city: 'PANAJI', gstCode: '30' },
+  '410': { city: 'NAVI MUMBAI', gstCode: '27' },
+  '411': { city: 'PUNE', gstCode: '27' },
+  '421': { city: 'BHIWANDI', gstCode: '27' },
+  '422': { city: 'NASHIK', gstCode: '27' },
+  '431': { city: 'CHHATRAPATI SAMBHAJINAGAR', gstCode: '27' },
+  '440': { city: 'NAGPUR', gstCode: '27' },
+  '452': { city: 'INDORE', gstCode: '23' },
+  '462': { city: 'BHOPAL', gstCode: '23' },
+  '474': { city: 'GWALIOR', gstCode: '23' },
+  '482': { city: 'JABALPUR', gstCode: '23' },
+  '490': { city: 'BHILAI', gstCode: '22' },
+  '491': { city: 'DURG', gstCode: '22' },
+  '492': { city: 'RAIPUR', gstCode: '22' },
+  '495': { city: 'BILASPUR', gstCode: '22' },
+  '496': { city: 'RAIGARH', gstCode: '22' },
+  '500': { city: 'HYDERABAD', gstCode: '36' },
+  '520': { city: 'VIJAYAWADA', gstCode: '37' },
+  '530': { city: 'VISAKHAPATNAM', gstCode: '37' },
+  '560': { city: 'BENGALURU', gstCode: '29' },
+  '575': { city: 'MANGALURU', gstCode: '29' },
+  '580': { city: 'HUBBALLI', gstCode: '29' },
+  '600': { city: 'CHENNAI', gstCode: '33' },
+  '605': { city: 'PUDUCHERRY', gstCode: '34' },
+  '625': { city: 'MADURAI', gstCode: '33' },
+  '635': { city: 'HOSUR', gstCode: '33' },
+  '641': { city: 'COIMBATORE', gstCode: '33' },
+  '682': { city: 'KOCHI', gstCode: '32' },
+  '695': { city: 'THIRUVANANTHAPURAM', gstCode: '32' },
+  '700': { city: 'KOLKATA', gstCode: '19' },
+  '711': { city: 'HOWRAH', gstCode: '19' },
+  '712': { city: 'HOOGHLY', gstCode: '19' },
+  '713': { city: 'DURGAPUR', gstCode: '19' },
+  '721': { city: 'HALDIA', gstCode: '19' },
+  '732': { city: 'MALDA', gstCode: '19' },
+  '734': { city: 'SILIGURI', gstCode: '19' },
+  '736': { city: 'COOCH BEHAR', gstCode: '19' },
+  '737': { city: 'GANGTOK', gstCode: '11' },
+  '741': { city: 'KRISHNANAGAR', gstCode: '19' },
+  '742': { city: 'BERHAMPORE', gstCode: '19' },
+  '743': { city: 'BARASAT', gstCode: '19' },
+  '751': { city: 'BHUBANESWAR', gstCode: '21' },
+  '753': { city: 'CUTTACK', gstCode: '21' },
+  '754': { city: 'PARADEEP', gstCode: '21' },
+  '756': { city: 'BALASORE', gstCode: '21' },
+  '758': { city: 'KEONJHAR', gstCode: '21' },
+  '759': { city: 'ANGUL', gstCode: '21' },
+  '768': { city: 'SAMBALPUR', gstCode: '21' },
+  '769': { city: 'ROURKELA', gstCode: '21' },
+  '781': { city: 'GUWAHATI', gstCode: '18' },
+  '784': { city: 'TEZPUR', gstCode: '18' },
+  '785': { city: 'JORHAT', gstCode: '18' },
+  '786': { city: 'TINSUKIA', gstCode: '18' },
+  '788': { city: 'SILCHAR', gstCode: '18' },
+  '793': { city: 'SHILLONG', gstCode: '17' },
+  '799': { city: 'AGARTALA', gstCode: '16' },
+  '800': { city: 'PATNA', gstCode: '10' },
+  '823': { city: 'GAYA', gstCode: '10' },
+  '826': { city: 'DHANBAD', gstCode: '20' },
+  '827': { city: 'BOKARO', gstCode: '20' },
+  '828': { city: 'JHARIA', gstCode: '20' },
+  '829': { city: 'RAMGARH', gstCode: '20' },
+  '831': { city: 'JAMSHEDPUR', gstCode: '20' },
+  '832': { city: 'GHATSHILA', gstCode: '20' },
+  '833': { city: 'CHAIBASA', gstCode: '20' },
+  '834': { city: 'RANCHI', gstCode: '20' },
+  '835': { city: 'LOHARDAGA', gstCode: '20' },
+  '842': { city: 'MUZAFFARPUR', gstCode: '10' },
+  '845': { city: 'RAXAUL', gstCode: '10' },
+};
+
+function resolveGstCodeFrom2DigitPin(pin6: string): string {
+  const p2 = Number(pin6.slice(0, 2));
+  const p3 = Number(pin6.slice(0, 3));
+  if (p2 === 11) return '07';
+  if (p2 === 12 || p2 === 13) return '06';
+  if (p3 === 160) return '04';
+  if (p2 >= 14 && p2 <= 16) return '03';
+  if (p2 === 17) return '02';
+  if (p2 === 18 || p2 === 19) return p3 === 194 ? '38' : '01';
+  if (p3 === 244 || (p3 >= 246 && p3 <= 249) || p3 === 262 || p3 === 263) return '05';
+  if (p2 >= 20 && p2 <= 28) return '09';
+  if (p2 >= 30 && p2 <= 34) return '08';
+  if (p3 === 396) return '26';
+  if (p2 >= 36 && p2 <= 39) return '24';
+  if (p3 === 403) return '30';
+  if (p2 >= 40 && p2 <= 44) return '27';
+  if (p2 >= 45 && p2 <= 48) return '23';
+  if (p2 === 49) return '22';
+  if (p2 === 50) return '36';
+  if (p2 >= 51 && p2 <= 53) return '37';
+  if (p2 >= 56 && p2 <= 59) return '29';
+  if (p3 === 605) return '34';
+  if (p2 >= 60 && p2 <= 64) return '33';
+  if (p2 >= 67 && p2 <= 69) return '32';
+  if (p3 === 737) return '11';
+  if (p3 === 744) return '35';
+  if (p2 >= 70 && p2 <= 74) return '19';
+  if (p2 >= 75 && p2 <= 77) return '21';
+  if (p2 === 78) return '18';
+  if (p3 >= 790 && p3 <= 792) return '12';
+  if (p3 === 793 || p3 === 794) return '17';
+  if (p3 === 795) return '14';
+  if (p3 === 796) return '15';
+  if (p3 === 797 || p3 === 798) return '13';
+  if (p3 === 799) return '16';
+  if (p3 >= 814 && p3 <= 835) return '20';
+  if (p2 >= 80 && p2 <= 85) return '10';
+  return '';
+}
+
+export function resolveIndianPinCityState(rawPin?: unknown): {
+  pin: string;
+  city: string;
+  stateCode: string;
+  stateName: string;
+  formattedState: string;
+} {
+  const digitsMatch = String(rawPin || '').match(/\b([1-8]\d{5})\b/) || String(rawPin || '').replace(/\D/g, '').match(/^([1-8]\d{5})$/);
+  if (!digitsMatch) {
+    return { pin: '', city: '', stateCode: '', stateName: '', formattedState: '' };
+  }
+  const pin = digitsMatch[1];
+  const p3 = pin.slice(0, 3);
+  const direct = PIN_3_CITY_STATE_MAP[p3];
+  const stateCode = direct?.gstCode || resolveGstCodeFrom2DigitPin(pin);
+  const stateName = stateCode ? GST_STATE_NAMES[stateCode] || '' : '';
+  const formattedState = stateCode && stateName ? `${stateCode} - ${stateName}` : stateName;
+  return {
+    pin,
+    city: direct?.city || '',
+    stateCode,
+    stateName,
+    formattedState,
+  };
+}
+
+function extractPinFromStrings(...inputs: unknown[]): string {
+  for (const raw of inputs) {
+    const m = String(raw || '').match(/\b([1-8]\d{5})\b/);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function extractCityFromAddressText(addr?: string): string {
+  const clean = String(addr || '').trim();
+  if (!clean) return '';
+  const tokens = clean
+    .split(/[,\n;|]+/)
+    .map((t) =>
+      t
+        .replace(/\bPIN\b\s*[:\-]?\s*\d{6}/gi, '')
+        .replace(/\b\d{6}\b/g, '')
+        .trim()
+    )
+    .filter((t) => t.length >= 2 && /[A-Za-z]{2,}/.test(t) && !isDeliveryFlagPlaceholder(t));
+  if (tokens.length === 0) return '';
+  const tail = tokens[tokens.length - 1];
+  return tail.length <= 36 ? tail.toUpperCase() : '';
+}
+
+function normalizeRateModeLabel(rawMode: string, ratePerUnit: number, chargedWeight: number, totalFreight: number): string {
+  const m = String(rawMode || '').trim();
+  if (m) {
+    if (/ton|mt|weight|wt|kg|unit/i.test(m)) return 'Per Ton (MT)';
+    if (/fixed|lump|trip|lorry/i.test(m)) return 'Fixed Lorry Freight (Lump Sum)';
+    if (/pkg|bag|box|pcs|qty/i.test(m)) return 'Per Package';
+    return m;
+  }
+  if (
+    ratePerUnit > 0 &&
+    chargedWeight > 0 &&
+    totalFreight > 0 &&
+    Math.abs(ratePerUnit * chargedWeight - totalFreight) <= Math.max(50, totalFreight * 0.15)
+  ) {
+    return 'Per Ton (MT)';
+  }
+  return 'Fixed Lorry Freight (Lump Sum)';
+}
+
 function extractAddressPartsSeparate(
   row: Record<string, unknown>,
   consumed?: Set<string>,
@@ -3245,30 +3506,35 @@ function extractAddressPartsSeparate(
   stateCode: string;
 } {
   const address = composeStreetAddressOnly(row, consumed);
-  const city = pickStrTracked(row, ['city', 'town', 'place', 'station', 'dist', 'district'], consumed);
+  let city = pickStrTracked(row, ['city', 'town', 'place', 'station', 'dist', 'district'], consumed);
+  if (isDeliveryFlagPlaceholder(city)) city = '';
   let pinCode = pickStrTracked(row, ['pin', 'pincode', 'pin_code', 'zip', 'zipcode'], consumed);
   if (!pinCode && address) {
     const pinMatch = address.match(/\b(\d{6})\b/);
     if (pinMatch) pinCode = pinMatch[1];
   }
   pinCode = pinCode.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 12);
+  const pinInfo = resolveIndianPinCityState(pinCode);
+  if (!city && pinInfo.city) {
+    city = pinInfo.city;
+  }
 
   let stateName = pickStrTracked(row, ['state', 'stname', 'statename', 'state_name'], consumed);
   const rawStCode = pickStrTracked(row, ['statecd', 'stcode', 'statecode', 'stcd', 'scode', 'gstcd'], consumed);
   const inf = inferGstStateCodeAndName({
     gstin: gstinFallback,
-    stateCode: rawStCode,
-    state: stateName,
+    stateCode: rawStCode || pinInfo.stateCode,
+    state: stateName || pinInfo.stateName,
     city,
     address,
   });
   const stateCode = rawStCode
     ? /^\d{1,2}$/.test(rawStCode.trim())
       ? rawStCode.trim().padStart(2, '0')
-      : inf.code || rawStCode.trim().slice(0, 10)
-    : inf.code || '';
-  if (!stateName && inf.name) {
-    stateName = inf.name;
+      : inf.code || pinInfo.stateCode || rawStCode.trim().slice(0, 10)
+    : inf.code || pinInfo.stateCode || '';
+  if (!stateName && (inf.name || pinInfo.stateName)) {
+    stateName = inf.name || pinInfo.stateName;
   }
   return {
     address,
@@ -3391,9 +3657,10 @@ function isItemMasterDbf(leaf: string): boolean {
 
 function isConsignmentDbf(leaf: string): boolean {
   return (
-    /^(courtran|cnmast|cnbook|bilty|lrmast).*\.dbf$/i.test(leaf) ||
+    /^(courtran|cnmast|cnnote|cnbook|bilty|lrmast|lrbook|lrtran).*\.dbf$/i.test(leaf) ||
     leaf.includes('courtran') ||
     leaf.includes('cnmast') ||
+    leaf.includes('cnnote') ||
     leaf.includes('cnbook') ||
     leaf.includes('bilty')
   );
@@ -17421,18 +17688,87 @@ export async function autoCollectOldDataFiles(params: {
           fallbackFy: activeTargetFy,
         });
 
-        const rawToCode = pickStrTracked(row, ['descode', 'destcd', 'tocity', 'to', 'dest'], consumed).toUpperCase();
-        const toCity =
-          destCodeToName.get(rawToCode) ||
-          pickStrTracked(row, ['tocity', 'destname', 'destination', 'to', 'station'], consumed) ||
-          rawToCode ||
-          'DELIVERY';
-        const totalFreight = roundPaise(pickNumTracked(row, ['totfrt', 'freight', 'totalfreight', 'frtamt', 'amount'], consumed));
+        const rawDesCode = pickStrTracked(row, ['descode', 'destcd', 'stncd', 'stationcd', 'routecd'], consumed).toUpperCase();
+        const explicitToCityRaw = pickStrTracked(
+          row,
+          ['tocity', 'destname', 'destination', 'station', 'stnname', 'place', 'deliverat', 'delplace', 'city', 'town', 'dest', 'to'],
+          consumed
+        );
+        const deliveryFlagRaw = pickStrTracked(row, ['delmode', 'deltype', 'delivery', 'delivtype', 'modeofdel'], consumed);
+        const deliveryOfficeRaw = pickStrTracked(row, ['deloffice', 'deliveryoffice', 'delbranch', 'destbranch'], consumed);
+        const packageModeRaw = pickStrTracked(row, ['pkgmode', 'packmode', 'packtype', 'uqc', 'pkgunit'], consumed);
+
+        const nettWeightRaw = pickNumTracked(
+          row,
+          ['nett', 'netwt', 'netwght', 'nwt', 'ntwt', 'actwt', 'actualwt', 'actwght', 'weight', 'wt', 'wtmt', 'mt', 'qtywt'],
+          consumed
+        );
+        const grossWeightRaw = pickNumTracked(
+          row,
+          ['gross', 'grosswt', 'grosswght', 'grwt', 'grswght', 'gwt'],
+          consumed
+        );
+        const chargedWeightRaw = pickNumTracked(
+          row,
+          ['chgwt', 'chargedwt', 'chargewt', 'chrgwt', 'chrgdwt', 'chgdwt', 'chgwght', 'cwt', 'billwt', 'paywt'],
+          consumed
+        );
+        const nettWeight = nettWeightRaw || chargedWeightRaw || grossWeightRaw || 0;
+        const grossWeight = grossWeightRaw || nettWeight || 0;
+        const chargedWeight = chargedWeightRaw || grossWeight || nettWeight || 0;
+
+        const ratePerUnitRaw = roundPaise(
+          pickNumTracked(row, ['rate', 'frtrate', 'rateamt', 'ratemt', 'cnrate', 'lrrate', 'perton', 'wtrate', 'rateperunit'], consumed)
+        );
+        const rateModeRaw = pickStrTracked(row, ['ratemode', 'ratetype', 'frtmode', 'ratebasis', 'basis'], consumed);
+
+        const loadingCharge = roundPaise(pickNumTracked(row, ['loading', 'ldchg', 'loadchg', 'hamali'], consumed));
+        const unloadingCharge = roundPaise(pickNumTracked(row, ['unloading', 'ulchg', 'unloadchg'], consumed));
+        const returnLorryCharge = roundPaise(pickNumTracked(row, ['return', 'retchg', 'detention'], consumed));
+        const sttCharge = roundPaise(pickNumTracked(row, ['stt', 'stchg', 'sur', 'stat', 'statchg'], consumed));
+        const otherCharge = roundPaise(pickNumTracked(row, ['othchg', 'otherchg', 'other', 'miscchg', 'misc', 'extra'], consumed));
+
+        const explicitTotalFreight = roundPaise(
+          pickNumTracked(row, ['totfrt', 'totalfreight', 'totalfrt', 'grandfrt', 'grandtot'], consumed)
+        );
+        const baseFreight = roundPaise(
+          pickNumTracked(row, ['basicfrt', 'basefrt', 'basic', 'frt', 'freight', 'frtamt', 'freightamt', 'netfrt', 'totalamt', 'netamt', 'billamt', 'amount'], consumed)
+        );
         const paidAmount = roundPaise(pickNumTracked(row, ['paidamt', 'advance', 'paid'], consumed));
-        const toPayAmount = roundPaise(pickNumTracked(row, ['topayamt', 'topay'], consumed) || Math.max(0, totalFreight - paidAmount));
-        const nettWeight = pickNumTracked(row, ['nett', 'netwt', 'weight', 'wt'], consumed);
-        const grossWeight = pickNumTracked(row, ['gross', 'grosswt', 'grwt'], consumed) || nettWeight;
-        const chargedWeight = pickNumTracked(row, ['chgwt', 'chargedwt', 'chargewt', 'cwt', 'billwt'], consumed) || grossWeight || nettWeight;
+        const explicitToPayAmt = roundPaise(pickNumTracked(row, ['topayamt', 'topay'], consumed));
+        const ancillaryTotal = roundPaise(
+          loadingCharge + unloadingCharge + returnLorryCharge + sttCharge + otherCharge
+        );
+
+        const tentativeFreight = explicitTotalFreight || baseFreight;
+        const rateMode = normalizeRateModeLabel(rateModeRaw, ratePerUnitRaw, chargedWeight, tentativeFreight);
+        let totalFreight = 0;
+        if (explicitTotalFreight > 0) {
+          totalFreight =
+            baseFreight > 0 && explicitTotalFreight < baseFreight
+              ? roundPaise(baseFreight + ancillaryTotal)
+              : explicitTotalFreight;
+        } else if (baseFreight > 0) {
+          totalFreight = roundPaise(baseFreight + ancillaryTotal);
+        } else if (ratePerUnitRaw > 0) {
+          const baseFromRate = /fixed|lump/i.test(rateMode)
+            ? ratePerUnitRaw
+            : roundPaise((chargedWeight || nettWeight || 1) * ratePerUnitRaw);
+          totalFreight = roundPaise(baseFromRate + ancillaryTotal);
+        } else if (ancillaryTotal > 0) {
+          totalFreight = ancillaryTotal;
+        } else {
+          totalFreight = roundPaise(paidAmount + explicitToPayAmt);
+        }
+
+        const ratePerUnit =
+          ratePerUnitRaw > 0
+            ? ratePerUnitRaw
+            : totalFreight > 0 && chargedWeight > 0 && /ton|mt|weight/i.test(rateMode)
+              ? roundPaise(totalFreight / chargedWeight)
+              : 0;
+        const toPayAmount = explicitToPayAmt || Math.max(0, roundPaise(totalFreight - paidAmount));
+
         const taxInvNo = pickStrTracked(row, ['invno', 'billno', 'taxinvno', 'pino'], consumed);
         const challanRefNo = pickStrTracked(row, ['chlno', 'challanno', 'chlnno', 'refcn', 'refcnno'], consumed);
 
@@ -17462,12 +17798,21 @@ export async function autoCollectOldDataFiles(params: {
           });
         }
 
-        const ownerName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname'], consumed);
-        const brokerName = pickStrTracked(row, ['bname', 'broker', 'brkrname', 'brokername'], consumed);
+        const rawOwnerField = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'owncd', 'ocode'], consumed);
+        const ownerName =
+          enrichByCode.get(rawOwnerField.toUpperCase())?.name ||
+          headCodeToName.get(rawOwnerField.toUpperCase()) ||
+          rawOwnerField;
+        const rawBrokerField = pickStrTracked(row, ['bname', 'broker', 'brkrname', 'brokername', 'bcode'], consumed);
+        const brokerName =
+          enrichByCode.get(rawBrokerField.toUpperCase())?.name ||
+          headCodeToName.get(rawBrokerField.toUpperCase()) ||
+          rawBrokerField;
 
         const cnorEnrich = enrichByCode.get(rawConsignorCode) || enrichByName.get(normalizePartyMatchKey(consignorName));
         const consignorAddress = pickStrTracked(row, ['cnoradd', 'consignoraddr', 'address'], consumed) || cnorEnrich?.address || '';
-        const consignorPinCode = pickStrTracked(row, ['cnorpin', 'opin'], consumed) || cnorEnrich?.pinCode || '';
+        const rawFromPin = pickStrTracked(row, ['frompin', 'origpin', 'opin', 'cnorpin'], consumed);
+        const consignorPinCode = extractPinFromStrings(rawFromPin, cnorEnrich?.pinCode, consignorAddress) || rawFromPin || cnorEnrich?.pinCode || '';
         const consignorGstin =
           pickGstinTracked(row, ['cnorgst', 'gstno', 'gstin', 'gst'], consumed) ||
           cnorEnrich?.gstin ||
@@ -17475,20 +17820,152 @@ export async function autoCollectOldDataFiles(params: {
         const consigneeName = pickStrTracked(row, ['cneename', 'consignee', 'cnee', 'rname'], consumed) || consignorName;
         const cneeEnrich = enrichByName.get(normalizePartyMatchKey(consigneeName));
         const consigneeAddress = pickStrTracked(row, ['cneeadd', 'consigneeaddr'], consumed) || cneeEnrich?.address || '';
-        const consigneePinCode = pickStrTracked(row, ['cneepin', 'dpin'], consumed) || cneeEnrich?.pinCode || '';
+        const rawToPin = pickStrTracked(row, ['topin', 'destpin', 'dpin', 'cneepin', 'pincode', 'pin'], consumed);
+        const consigneePinCode = extractPinFromStrings(rawToPin, cneeEnrich?.pinCode, consigneeAddress) || rawToPin || cneeEnrich?.pinCode || '';
         const consigneeGstin =
           pickGstinTracked(row, ['cneegst', 'cneegstin'], consumed) ||
           cneeEnrich?.gstin ||
           '';
+
+        const fromPinInfo = resolveIndianPinCityState(consignorPinCode);
+        const toPinInfo = resolveIndianPinCityState(consigneePinCode);
+
+        const rawFromCity = pickStrTracked(row, ['fromcity', 'origincity', 'origin', 'from'], consumed);
+        const fromCity =
+          (!isDeliveryFlagPlaceholder(rawFromCity) ? rawFromCity : '') ||
+          cnorEnrich?.city ||
+          fromPinInfo.city ||
+          'KOLKATA';
+        const fromPinCode = fromPinInfo.pin || consignorPinCode;
+        const rawFromState = pickStrTracked(row, ['fromstate', 'origstate', 'ostate', 'cnorstate'], consumed);
+        const fromStateInf = inferGstStateCodeAndName({
+          gstin: consignorGstin,
+          stateCode: fromPinInfo.stateCode,
+          state: rawFromState || fromPinInfo.stateName || cnorEnrich?.stateName,
+          city: fromCity,
+          address: consignorAddress,
+        });
+        const fromState = rawFromState || fromStateInf.formatted || fromPinInfo.formattedState || '19 - West Bengal';
+
+        const desmastCandidate = destCodeToName.get(rawDesCode) || '';
+        const toCityCandidates = [
+          !isDeliveryFlagPlaceholder(desmastCandidate) ? desmastCandidate : '',
+          !isDeliveryFlagPlaceholder(explicitToCityRaw) ? explicitToCityRaw : '',
+          rawDesCode && !/^\d+$/.test(rawDesCode) && rawDesCode.length >= 2 && !isDeliveryFlagPlaceholder(rawDesCode)
+            ? rawDesCode
+            : '',
+          !isDeliveryFlagPlaceholder(deliveryOfficeRaw) ? deliveryOfficeRaw : '',
+          !isDeliveryFlagPlaceholder(cneeEnrich?.city) ? cneeEnrich?.city || '' : '',
+          toPinInfo.city,
+          extractCityFromAddressText(consigneeAddress),
+        ].filter(Boolean);
+        const toCity = toCityCandidates[0] || '';
+        const toPinCode = toPinInfo.pin || consigneePinCode;
+        const rawToState = pickStrTracked(row, ['tostate', 'deststate', 'dstate', 'cneestate'], consumed);
+        const toStateInf = inferGstStateCodeAndName({
+          gstin: consigneeGstin,
+          stateCode: toPinInfo.stateCode,
+          state: rawToState || toPinInfo.stateName || cneeEnrich?.stateName,
+          city: toCity,
+          address: consigneeAddress,
+        });
+        const toState = rawToState || toStateInf.formatted || toPinInfo.formattedState || '';
+
+        const delCombined = `${deliveryFlagRaw} ${explicitToCityRaw}`.trim().toUpperCase();
+        const deliveryModeCode: 'P' | 'G' | 'D' =
+          delCombined.includes('GODOWN') || delCombined === 'G'
+            ? 'G'
+            : delCombined.includes('DOOR') || delCombined === 'D' || delCombined === 'DELIVERY'
+              ? 'D'
+              : 'P';
+        const deliveryType =
+          deliveryModeCode === 'G'
+            ? 'Godown Delivery'
+            : deliveryModeCode === 'D'
+              ? 'Door Delivery'
+              : 'Party Delivery';
+
         const packages = pickStrTracked(row, ['pkgs', 'packages', 'qty', 'nopkg'], consumed) || '1';
         const particulars = pickStrTracked(row, ['item', 'particulars', 'goods', 'desc', 'descr'], consumed) || 'Goods Consignment';
-        const loadingCharge = roundPaise(pickNumTracked(row, ['loading', 'ldchg', 'hamali'], consumed));
-        const unloadingCharge = roundPaise(pickNumTracked(row, ['unloading', 'ulchg'], consumed));
-        const returnLorryCharge = roundPaise(pickNumTracked(row, ['return', 'detention'], consumed));
-        const sttCharge = roundPaise(pickNumTracked(row, ['stt', 'stchg', 'sur'], consumed));
-        const ewayBillNo = pickStrTracked(row, ['eway', 'ewbno', 'ewaybill'], consumed);
+        const taxInvDateRaw = pickStrTracked(row, ['invdt', 'taxinvdt', 'taxinvdate', 'billdt', 'billdate'], consumed);
+        const taxInvDate = (taxInvDateRaw ? normOptionalDate(taxInvDateRaw) : '') || (taxInvNo && cnDate ? cnDate : '');
+        const ewayBillNo = pickStrTracked(row, ['eway', 'ewbno', 'ewaybill', 'ewb', 'ewayno'], consumed);
+        const ewayBillDateRaw = pickStrTracked(row, ['ewbdate', 'ewbdt', 'ewaydate', 'ewaydt', 'ewbissdt'], consumed);
+        const ewayBillDate = (ewayBillDateRaw ? normOptionalDate(ewayBillDateRaw) : '') || (ewayBillNo && cnDate ? cnDate : '');
+        const ewayBillValidRaw = pickStrTracked(row, ['ewbvalid', 'ewbvaliddt', 'ewbexp', 'ewayvalid', 'validupto', 'ewbupto', 'ewbexpdt'], consumed);
+        const ewayBillValidUpto = ewayBillValidRaw ? normOptionalDate(ewayBillValidRaw) : '';
+        const ewayPlace = pickStrTracked(row, ['ewbplace', 'ewayplace', 'dispatchplace'], consumed) || fromCity;
+        const ewayPinCode = extractPinFromStrings(pickStrTracked(row, ['ewbpin', 'ewaypin'], consumed), fromPinCode) || fromPinCode;
+        const ewbExtensions: EwbExtensionLog[] = [];
+        const extDtRaw = pickStrTracked(row, ['ewbextdt', 'extdt', 'extdate', 'extendeddt'], consumed);
+        const extValidRaw = pickStrTracked(row, ['ewbextvalid', 'extvalid', 'ewbextupto', 'extupto'], consumed);
+        const extNoRaw = pickNumTracked(row, ['ewbextno', 'extno'], consumed);
+        const extReasonRaw = pickStrTracked(row, ['ewbextrsn', 'extreason', 'extrsn'], consumed);
+        if (extDtRaw || extValidRaw || extNoRaw > 0) {
+          ewbExtensions.push({
+            extNo: extNoRaw > 0 ? extNoRaw : 1,
+            extendedDate: (extDtRaw ? normOptionalDate(extDtRaw) : '') || ewayBillDate || cnDate,
+            validUpto: (extValidRaw ? normOptionalDate(extValidRaw) : '') || ewayBillValidUpto,
+            ...(extReasonRaw ? { reason: extReasonRaw } : {}),
+          });
+        } else if (ewayBillNo && ewayBillValidUpto && ewayBillDate && ewayBillValidUpto !== ewayBillDate) {
+          ewbExtensions.push({
+            extNo: 1,
+            extendedDate: ewayBillDate,
+            validUpto: ewayBillValidUpto,
+            reason: 'Imported E-Way Bill Validity',
+          });
+        }
+        const kantaSlipNo = pickStrTracked(
+          row,
+          ['kantano', 'kantaslip', 'kantaslipno', 'katano', 'kataslip', 'wbslipno', 'wbno', 'slipno'],
+          consumed
+        );
+        const kantaDateRaw = pickStrTracked(row, ['kantadt', 'slipdt', 'wbdt', 'katadt'], consumed);
+        const kantaLoadedWt = pickNumTracked(row, ['loadwt', 'loadedwt', 'kantaloadwt', 'klwt', 'grosskanta', 'wbloadwt'], consumed);
+        const kantaUnloadedWt = pickNumTracked(row, ['unloadwt', 'unloadedwt', 'kantaunloadwt', 'kuwt', 'unldwt', 'wbunloadwt'], consumed);
+        const explicitKantaShortWt = pickNumTracked(row, ['shortwt', 'shortagewt', 'kantashortwt', 'kswt', 'shortagemt'], consumed);
+        const kantaShortageWt =
+          explicitKantaShortWt > 0
+            ? explicitKantaShortWt
+            : kantaLoadedWt > 0 && kantaUnloadedWt > 0
+              ? Math.max(0, Math.round((kantaLoadedWt - kantaUnloadedWt) * 1000) / 1000)
+              : 0;
+        const kantaSlips: KantaSlipRow[] = [];
+        if (kantaSlipNo || kantaLoadedWt > 0 || kantaUnloadedWt > 0 || kantaShortageWt > 0) {
+          kantaSlips.push({
+            slipNo: (kantaSlipNo || 'SLIP-1').toUpperCase(),
+            slipDate: (kantaDateRaw ? normOptionalDate(kantaDateRaw) : '') || cnDate,
+            loadedWtMt: kantaLoadedWt,
+            unloadedWtMt: kantaUnloadedWt,
+            shortageWtMt: kantaShortageWt,
+          });
+        }
+        const insurancePolicyNo = pickStrTracked(
+          row,
+          ['policyno', 'polno', 'insno', 'inspolicy', 'inspolno', 'policynos'],
+          consumed
+        );
+        const insurancePolicyDateRaw = pickStrTracked(row, ['policydt', 'policydate', 'poldt', 'insdt', 'insdate'], consumed);
+        const insurancePolicyDate = insurancePolicyDateRaw ? normOptionalDate(insurancePolicyDateRaw) : '';
+        const insuranceAmount = roundPaise(pickNumTracked(row, ['insamt', 'insamount', 'insuredamt', 'policyamt', 'insval'], consumed));
+        const insuranceCo = pickStrTracked(row, ['insco', 'inscomp', 'insuranceco', 'inscompany', 'insurer'], consumed);
+        const insuranceStatus = insurancePolicyNo
+          ? `Insured (Policy: ${insurancePolicyNo})`
+          : insuranceAmount > 0 || insuranceCo
+            ? 'Consignment Insured'
+            : 'The Customer has not insured the consignment';
+        const rawRiskBy = pickStrTracked(row, ['risk', 'riskby', 'risktakenby'], consumed).toUpperCase();
+        const riskTakenBy: 'O' | 'C' | 'I' =
+          rawRiskBy === 'C' || rawRiskBy.includes('CARRIER')
+            ? 'C'
+            : rawRiskBy === 'I' || rawRiskBy.includes('INSUR') || insurancePolicyNo || insuranceAmount > 0
+              ? 'I'
+              : 'O';
+        const consignorHsn = pickStrTracked(row, ['cnorhsn', 'hsn', 'hsncode'], consumed);
+        const consigneeHsn = pickStrTracked(row, ['cneehsn'], consumed) || consignorHsn;
+
         const valueOfGoods = roundPaise(pickNumTracked(row, ['valgoods', 'goodsval', 'invval', 'value'], consumed));
-        const fromCity = pickStrTracked(row, ['fromcity', 'from', 'origin'], consumed) || 'KOLKATA';
         const gstPaidBy = pickStrTracked(row, ['gstby', 'gstpaidby'], consumed) || 'Consignee';
         const baseRemarks = pickStrTracked(row, ['remarks', 'remark', 'rem', 'note'], consumed);
         const rowDivision = resolveRowDivisionHint(row, leaf, consumed);
@@ -17501,6 +17978,12 @@ export async function autoCollectOldDataFiles(params: {
           vfp_division: rowDivision,
           ...(ownerName ? { ownerName } : {}),
           ...(brokerName ? { brokerName } : {}),
+          ...(rawDesCode ? { rawDesCode } : {}),
+          ...(baseFreight > 0 ? { baseFreight } : {}),
+          ...(otherCharge > 0 ? { otherCharge } : {}),
+          ...(insuranceCo ? { insuranceCo } : {}),
+          ...(consignorHsn ? { consignorHsn, primaryHsn: consignorHsn } : {}),
+          ...(consigneeHsn ? { consigneeHsn } : {}),
         });
 
         if (rowDivision === 'FTL') {
@@ -17511,18 +17994,24 @@ export async function autoCollectOldDataFiles(params: {
             financialYear: resolvedFy,
             division: 'FTL',
             ...(challanRefNo ? { refCnNo: challanRefNo, isChallanAttached: true } : {}),
-            deliveryOffice: toCity,
+            deliveryOffice: (!isDeliveryFlagPlaceholder(deliveryOfficeRaw) ? deliveryOfficeRaw : '') || toCity,
+            deliverAt: toCity,
             billingPartyName: consignorName,
             consignorName,
             consignorAddress,
             ...(consignorPinCode ? { consignorPinCode } : {}),
             consignorGstin,
+            ...(consignorHsn ? { consignorHsn } : {}),
             consigneeName,
             consigneeAddress,
             ...(consigneePinCode ? { consigneePinCode } : {}),
             consigneeGstin,
+            ...(consigneeHsn ? { consigneeHsn } : {}),
             packages,
+            ...(packageModeRaw ? { packageMode: packageModeRaw.toUpperCase() } : {}),
             particulars,
+            rateMode,
+            ratePerUnit,
             nettWeight,
             grossWeight,
             chargedWeight,
@@ -17530,17 +18019,41 @@ export async function autoCollectOldDataFiles(params: {
             unloadingCharge,
             returnLorryCharge,
             sttCharge,
+            otherCharge,
             totalFreight,
             paidAmount,
             toPayAmount,
             taxInvNo,
-            taxInvDate: taxInvNo && cnDate ? cnDate : '',
+            taxInvDate,
             ewayBillNo,
-            ewayBillDate: ewayBillNo && cnDate ? cnDate : '',
+            ewayBillDate,
+            ...(ewayBillValidUpto ? { ewayBillValidUpto } : {}),
+            ...(ewayPlace ? { ewayPlace } : {}),
+            ...(ewayPinCode ? { ewayPinCode } : {}),
+            ...(ewbExtensions.length > 0 ? { ewbExtensions, hasMultiEwayBill: true } : {}),
+            ...(kantaSlipNo ? { kantaSlipNo } : {}),
+            ...(kantaLoadedWt > 0 ? { kantaLoadedWt } : {}),
+            ...(kantaUnloadedWt > 0 ? { kantaUnloadedWt } : {}),
+            ...(kantaShortageWt > 0 ? { kantaShortageWt } : {}),
+            ...(kantaSlips.length > 0 ? { kantaSlips, hasMultiKanta: kantaSlips.length > 1 } : {}),
+            ...(insurancePolicyNo ? { insurancePolicyNo } : {}),
+            ...(insurancePolicyDate ? { insurancePolicyDate } : {}),
+            ...(insuranceAmount > 0 ? { insuranceAmount } : {}),
+            ...(insuranceCo ? { insuranceCo } : {}),
+            insuranceStatus,
+            riskTakenBy,
             valueOfGoods,
             truckNo: realCnTruck || '-',
             fromCity,
+            ...(fromPinCode ? { fromPinCode } : {}),
+            ...(fromState ? { fromState } : {}),
+            ...(fromStateInf.code ? { originGstStateCode: fromStateInf.code } : {}),
             toCity,
+            ...(toPinCode ? { toPinCode } : {}),
+            ...(toState ? { toState } : {}),
+            ...(toStateInf.code ? { destGstStateCode: toStateInf.code } : {}),
+            deliveryModeCode,
+            deliveryType,
             ...(ownerName ? { ownerName } : {}),
             ...(brokerName ? { brokerName } : {}),
             driverName: cnDriverName,
@@ -17563,7 +18076,7 @@ export async function autoCollectOldDataFiles(params: {
             docketDate: cnDate,
             financialYear: resolvedFy,
             originBranch: fromCity,
-            destBranch: toCity,
+            destBranch: toCity || 'DESTINATION',
             deliveryMode: 'Door Delivery',
             payMode: paidAmount > 0 ? 'Paid' : toPayAmount > 0 ? 'To-Pay' : 'TBB',
             consignorName,
@@ -17579,8 +18092,8 @@ export async function autoCollectOldDataFiles(params: {
             goodsDesc: particulars,
             actualWeightKg: nettWeight || grossWeight || 0,
             chargedWeightKg: chargedWeight || grossWeight || nettWeight || 0,
-            rateBasis: 'Fixed',
-            ratePerUnit: 0,
+            rateBasis: /ton|mt|weight/i.test(rateMode) ? 'Per Kg' : 'Fixed',
+            ratePerUnit: ratePerUnit || 0,
             baseFreight: totalFreight,
             gstRate: 5,
             cgstAmt: 0,
@@ -17628,8 +18141,16 @@ export async function autoCollectOldDataFiles(params: {
         });
         const rowDivision = resolveRowDivisionHint(row, leaf, consumed);
 
-        const ownerName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'party'], consumed);
-        const brokerName = pickStrTracked(row, ['bname', 'broker', 'brkrname', 'brokername'], consumed);
+        const rawOwnerCodeOrName = pickStrTracked(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'owncd', 'ocode', 'party'], consumed);
+        const ownerName =
+          enrichByCode.get(rawOwnerCodeOrName.toUpperCase())?.name ||
+          headCodeToName.get(rawOwnerCodeOrName.toUpperCase()) ||
+          rawOwnerCodeOrName;
+        const rawBrokerCodeOrName = pickStrTracked(row, ['bname', 'broker', 'brkrname', 'brokername', 'bcode'], consumed);
+        const brokerName =
+          enrichByCode.get(rawBrokerCodeOrName.toUpperCase())?.name ||
+          headCodeToName.get(rawBrokerCodeOrName.toUpperCase()) ||
+          rawBrokerCodeOrName;
         const driverName = pickStrTracked(row, ['drvrname', 'drvname', 'drivername', 'driver', 'drv'], consumed);
         const driverDlNo = pickStrTracked(row, ['dlno', 'drvdl', 'drivdl', 'licno'], consumed);
         const driverMobile = pickStrTracked(row, ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob'], consumed);
@@ -17645,7 +18166,28 @@ export async function autoCollectOldDataFiles(params: {
           });
         }
 
-        const hireAmount = roundPaise(pickNumTracked(row, ['hireamt', 'lorryhire', 'hire', 'freight', 'amount'], consumed));
+        const challanWeightMt = pickNumTracked(
+          row,
+          ['nett', 'netwt', 'netwght', 'wt', 'weight', 'wtmt', 'chgwt', 'chargedwt'],
+          consumed
+        );
+        const challanRatePerUnit = roundPaise(
+          pickNumTracked(row, ['rate', 'hirerate', 'frtrate', 'rateamt', 'ratemt', 'perton'], consumed)
+        );
+        const challanRateMode = pickStrTracked(row, ['ratemode', 'ratetype', 'basis'], consumed);
+        const explicitHireAmt = roundPaise(
+          pickNumTracked(row, ['hireamt', 'lorryhire', 'grosshire', 'hire', 'freight', 'frtamt', 'totalamt', 'netamt', 'amount'], consumed)
+        );
+        const hireAmount =
+          explicitHireAmt > 0
+            ? explicitHireAmt
+            : challanRatePerUnit > 0
+              ? roundPaise(
+                  /fixed|lump/i.test(challanRateMode)
+                    ? challanRatePerUnit
+                    : (challanWeightMt || 1) * challanRatePerUnit
+                )
+              : 0;
 
         // Slot 1: Primary Advance + Receipt Challan
         const directAdvancePaid = roundPaise(pickNumTracked(row, ['advamt', 'advance', 'adv', 'advpaid'], consumed));
@@ -17682,78 +18224,117 @@ export async function autoCollectOldDataFiles(params: {
           payInstallments.reduce((sum, r) => sum + Number(r.amount || 0), 0)
         );
 
+        const rowOwnerMeta =
+          enrichByCode.get(rawOwnerCodeOrName.toUpperCase()) ||
+          enrichByName.get(normalizePartyMatchKey(ownerName));
+        const rowBrokerMeta =
+          enrichByCode.get(rawBrokerCodeOrName.toUpperCase()) ||
+          enrichByName.get(normalizePartyMatchKey(brokerName));
+        const rowBankName = pickStrTracked(row, ['bankname', 'bank', 'paybank', 'ownbank'], consumed);
+        const rowBankAcNo = pickStrTracked(row, ['bankac', 'acno', 'accountno', 'bankacno', 'ownacno'], consumed);
+        const rowBankIfsc = pickStrTracked(row, ['ifsc', 'ifsccode', 'bankifsc', 'ownifsc'], consumed).toUpperCase();
+
+        const attachPayeeBank = (adv: LorryAdvanceRow): LorryAdvanceRow => {
+          const meta =
+            adv.payeeType === 'Broker'
+              ? rowBrokerMeta
+              : adv.payeeType === 'Lorry Owner'
+                ? rowOwnerMeta
+                : enrichByName.get(normalizePartyMatchKey(adv.accountName || '')) || rowOwnerMeta;
+          const bName = adv.bankName || meta?.bankName || rowBankName || '';
+          const bAc = adv.bankAccountNo || meta?.bankAccountNo || rowBankAcNo || '';
+          const bIfsc = adv.bankIfsc || meta?.bankIfsc || rowBankIfsc || '';
+          return {
+            ...adv,
+            holderName: adv.holderName || adv.accountName || meta?.name || '',
+            ...(bName ? { bankName: bName } : {}),
+            ...(bAc ? { bankAccountNo: bAc } : {}),
+            ...(bIfsc ? { bankIfsc: bIfsc } : {}),
+          };
+        };
+
         // Slot 4: Multi-Payee Advance Splits (Owner / Broker / Driver / numbered multi-advances)
         const advances: LorryAdvanceRow[] = [];
         const ownSplitAmt = roundPaise(pickNumTracked(row, ['ownadv', 'owneradv', 'ownadvamt'], consumed));
         if (ownSplitAmt > 0) {
           const rDt = pickStrTracked(row, ['ownadvdt', 'owneradvdt'], consumed);
-          advances.push({
-            payeeType: 'Lorry Owner',
-            accountName: ownerName || 'Lorry Owner',
-            refNo: pickStrTracked(row, ['ownadvref', 'owneradvref'], consumed),
-            advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
-            mode: pickStrTracked(row, ['ownadvmode', 'owneradvmode'], consumed) || 'NEFT',
-            amount: ownSplitAmt,
-          });
+          advances.push(
+            attachPayeeBank({
+              payeeType: 'Lorry Owner',
+              accountName: ownerName || 'Lorry Owner',
+              refNo: pickStrTracked(row, ['ownadvref', 'owneradvref'], consumed),
+              advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
+              mode: pickStrTracked(row, ['ownadvmode', 'owneradvmode'], consumed) || 'NEFT',
+              amount: ownSplitAmt,
+            })
+          );
         }
         const brkSplitAmt = roundPaise(pickNumTracked(row, ['brkadv', 'brokeradv', 'brkadvamt'], consumed));
         if (brkSplitAmt > 0) {
           const rDt = pickStrTracked(row, ['brkadvdt', 'brokeradvdt'], consumed);
-          advances.push({
-            payeeType: 'Broker',
-            accountName: brokerName || 'Broker',
-            refNo: pickStrTracked(row, ['brkadvref', 'brokeradvref'], consumed),
-            advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
-            mode: pickStrTracked(row, ['brkadvmode', 'brokeradvmode'], consumed) || 'NEFT',
-            amount: brkSplitAmt,
-          });
+          advances.push(
+            attachPayeeBank({
+              payeeType: 'Broker',
+              accountName: brokerName || 'Broker',
+              refNo: pickStrTracked(row, ['brkadvref', 'brokeradvref'], consumed),
+              advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
+              mode: pickStrTracked(row, ['brkadvmode', 'brokeradvmode'], consumed) || 'NEFT',
+              amount: brkSplitAmt,
+            })
+          );
         }
         const drvSplitAmt = roundPaise(pickNumTracked(row, ['drvadv', 'driveradv', 'drvadvamt'], consumed));
         if (drvSplitAmt > 0) {
           const rDt = pickStrTracked(row, ['drvadvdt', 'driveradvdt'], consumed);
-          advances.push({
-            payeeType: 'Driver',
-            accountName: driverName || 'Driver',
-            refNo: pickStrTracked(row, ['drvadvref', 'driveradvref'], consumed),
-            advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
-            mode: pickStrTracked(row, ['drvadvmode', 'driveradvmode'], consumed) || 'Cash',
-            amount: drvSplitAmt,
-          });
+          advances.push(
+            attachPayeeBank({
+              payeeType: 'Driver',
+              accountName: driverName || 'Driver',
+              refNo: pickStrTracked(row, ['drvadvref', 'driveradvref'], consumed),
+              advanceDate: (rDt ? normOptionalDate(rDt) : '') || receiptChallanDate || cnDate,
+              mode: pickStrTracked(row, ['drvadvmode', 'driveradvmode'], consumed) || 'Cash',
+              amount: drvSplitAmt,
+            })
+          );
         }
         for (let m = 1; m <= 5; m += 1) {
           const mAmt = roundPaise(pickNumTracked(row, [`madv${m}amt`, `madv${m}`], consumed));
           if (mAmt > 0) {
             const mPayee = pickStrTracked(row, [`madv${m}to`, `madv${m}payee`, `madv${m}type`], consumed);
             const mDt = pickStrTracked(row, [`madv${m}dt`, `madv${m}date`], consumed);
-            advances.push({
-              payeeType: /broker/i.test(mPayee) ? 'Broker' : /drv|driver/i.test(mPayee) ? 'Driver' : 'Lorry Owner',
-              accountName: pickStrTracked(row, [`madv${m}acc`, `madv${m}name`], consumed) || mPayee || ownerName || 'Payee',
-              refNo: pickStrTracked(row, [`madv${m}ref`], consumed),
-              advanceDate: (mDt ? normOptionalDate(mDt) : '') || receiptChallanDate || cnDate,
-              mode: pickStrTracked(row, [`madv${m}mode`], consumed) || 'NEFT',
-              amount: mAmt,
-            });
+            advances.push(
+              attachPayeeBank({
+                payeeType: /broker/i.test(mPayee) ? 'Broker' : /drv|driver/i.test(mPayee) ? 'Driver' : 'Lorry Owner',
+                accountName: pickStrTracked(row, [`madv${m}acc`, `madv${m}name`], consumed) || mPayee || ownerName || 'Payee',
+                refNo: pickStrTracked(row, [`madv${m}ref`], consumed),
+                advanceDate: (mDt ? normOptionalDate(mDt) : '') || receiptChallanDate || cnDate,
+                mode: pickStrTracked(row, [`madv${m}mode`], consumed) || 'NEFT',
+                amount: mAmt,
+              })
+            );
           }
         }
         const advModePrimary = pickStrTracked(row, ['advmode', 'advpaymode'], consumed);
         const advRefPrimary = pickStrTracked(row, ['advrefno', 'advutr'], consumed);
         const totalSplitAdvAmt = roundPaise(advances.reduce((s, a) => s + a.amount, 0));
         const advancePaid = directAdvancePaid > 0 ? directAdvancePaid : totalSplitAdvAmt;
-        if (advances.length === 0 && advancePaid > 0 && (advModePrimary || advRefPrimary || receiptChallanNo || receiptChallanDate)) {
-          advances.push({
-            payeeType: 'Lorry Owner',
-            accountName: ownerName || brokerName || 'Lorry Owner',
-            refNo: advRefPrimary || receiptChallanNo,
-            advanceDate: receiptChallanDate || cnDate,
-            mode: advModePrimary || 'Cash',
-            amount: advancePaid,
-          });
+        if (advances.length === 0 && advancePaid > 0) {
+          advances.push(
+            attachPayeeBank({
+              payeeType: ownerName ? 'Lorry Owner' : brokerName ? 'Broker' : 'Driver',
+              accountName: ownerName || brokerName || driverName || 'Lorry Owner',
+              refNo: advRefPrimary || receiptChallanNo,
+              advanceDate: receiptChallanDate || cnDate,
+              mode: advModePrimary || 'NEFT',
+              amount: advancePaid,
+            })
+          );
         }
 
         // Slot 5 & 6: Deductions, TDS & Final Balance Settlement
         const commissionAmount = roundPaise(pickNumTracked(row, ['commamt', 'commission', 'brokercomm', 'comm'], consumed));
-        const loadingCharge = roundPaise(pickNumTracked(row, ['loading', 'ldchg'], consumed));
-        const unloadingCharge = roundPaise(pickNumTracked(row, ['unloading', 'ulchg'], consumed));
+        const loadingCharge = roundPaise(pickNumTracked(row, ['loading', 'ldchg', 'loadchg', 'hamali'], consumed));
+        const unloadingCharge = roundPaise(pickNumTracked(row, ['unloading', 'ulchg', 'unloadchg', 'ulamt'], consumed));
         const parkingCharge = roundPaise(pickNumTracked(row, ['parking', 'parkchg', 'parkamt'], consumed));
         const kataCharge = roundPaise(pickNumTracked(row, ['kata', 'katachg', 'kanta', 'kantachg'], consumed));
         const detentionCharge = roundPaise(pickNumTracked(row, ['detention', 'detamt', 'detentionchg', 'detn'], consumed));
@@ -17803,8 +18384,24 @@ export async function autoCollectOldDataFiles(params: {
             : reconciledDue;
 
         const podDt = pickStrTracked(row, ['poddt', 'poddate', 'recdt'], consumed);
-        const fromCity = pickStrTracked(row, ['fromcity', 'from', 'origin'], consumed) || 'KOLKATA';
-        const toCity = pickStrTracked(row, ['tocity', 'to', 'dest', 'destination'], consumed) || 'DELIVERY';
+        const lhFromPinRaw = pickStrTracked(row, ['frompin', 'origpin', 'opin'], consumed);
+        const lhToPinRaw = pickStrTracked(row, ['topin', 'destpin', 'dpin', 'pincode', 'pin'], consumed);
+        const lhFromPinInfo = resolveIndianPinCityState(lhFromPinRaw);
+        const lhToPinInfo = resolveIndianPinCityState(lhToPinRaw);
+        const rawLhFromCity = pickStrTracked(row, ['fromcity', 'from', 'origin'], consumed);
+        const fromCity =
+          (!isDeliveryFlagPlaceholder(rawLhFromCity) ? rawLhFromCity : '') ||
+          lhFromPinInfo.city ||
+          'KOLKATA';
+        const rawLhDesCode = pickStrTracked(row, ['descode', 'destcd', 'stncd'], consumed).toUpperCase();
+        const rawLhToCity = pickStrTracked(row, ['tocity', 'destname', 'destination', 'station', 'stnname', 'place', 'dest', 'to'], consumed);
+        const desmastLh = destCodeToName.get(rawLhDesCode) || '';
+        const toCity =
+          (!isDeliveryFlagPlaceholder(desmastLh) ? desmastLh : '') ||
+          (!isDeliveryFlagPlaceholder(rawLhToCity) ? rawLhToCity : '') ||
+          (rawLhDesCode && !/^\d+$/.test(rawLhDesCode) && !isDeliveryFlagPlaceholder(rawLhDesCode) ? rawLhDesCode : '') ||
+          lhToPinInfo.city ||
+          '';
         const baseRemarks = pickStrTracked(row, ['remarks', 'remark', 'rem', 'narration', 'note'], consumed);
         const memoText = collectUnconsumedMemoText(row, table.fields, consumed);
         const remarks = [baseRemarks, memoText].filter(Boolean).join(' | ');
@@ -17823,7 +18420,12 @@ export async function autoCollectOldDataFiles(params: {
           ...(driverMobile ? { driverMobile } : {}),
           ...(driverDlNo ? { driverDlNo } : {}),
           fromCity,
+          ...(lhFromPinInfo.pin || lhFromPinRaw ? { fromPinCode: lhFromPinInfo.pin || lhFromPinRaw } : {}),
           toCity,
+          ...(lhToPinInfo.pin || lhToPinRaw ? { toPinCode: lhToPinInfo.pin || lhToPinRaw } : {}),
+          ...(challanWeightMt > 0 ? { weightMt: challanWeightMt } : {}),
+          ...(challanRatePerUnit > 0 ? { ratePerUnit: challanRatePerUnit } : {}),
+          ...(challanRateMode ? { rateMode: challanRateMode } : {}),
           hireAmount,
           advancePaid,
           ...(extraAdvanceAmt > 0 ? { extraAdvanceAmt } : {}),
@@ -17858,6 +18460,8 @@ export async function autoCollectOldDataFiles(params: {
             vfp_fy: resolvedFy,
             vfp_table: table.fileName,
             vfp_division: rowDivision,
+            ...(rawLhFromCity && !isDeliveryFlagPlaceholder(rawLhFromCity) ? { fromCity: rawLhFromCity } : {}),
+            ...(rawLhToCity && !isDeliveryFlagPlaceholder(rawLhToCity) ? { toCity: rawLhToCity } : {}),
           }),
           branchCode: params.branchCode,
           createdByStaff: params.staffCode,
@@ -18751,6 +19355,19 @@ export async function autoCollectOldDataFiles(params: {
     }
   }
 
+  // Cross-link & repair Consignments (Bilty) <-> Lorry Hires / Challans + Weight/Freight + PIN City/State
+  if (result.consignments.length > 0 || result.lorryHires.length > 0) {
+    const linked = linkAndRepairConsignmentsAndLorryHires({
+      consignments: result.consignments,
+      lorryHires: result.lorryHires,
+      parties: result.parties,
+      vehicles: result.vehicles,
+      drivers: result.drivers,
+    });
+    result.consignments = linked.consignments;
+    result.lorryHires = linked.lorryHires;
+  }
+
   // Record complete Raw DBF Archive tables & exact 0-missed verification summary
   let totalActiveRows = 0;
   let totalImportedRows = 0;
@@ -19228,3 +19845,983 @@ export function extractHighestBillAndCnFromRawDbf(
     maxBillParty,
   };
 }
+
+export interface LinkRepairMigrationResult {
+  consignments: ConsignmentNote[];
+  lorryHires: LorryHire[];
+  repairedConsignmentIds: string[];
+  repairedLorryHireIds: string[];
+  linkedPairsCount: number;
+  weightFreightRepairedCount: number;
+  cityPinRepairedCount: number;
+  kantaInsuranceEwbRepairedCount: number;
+  bankAutoFilledCount: number;
+}
+
+function normCnLookupVariants(raw: unknown): string[] {
+  const trimmed = String(raw || '').trim().toUpperCase();
+  if (!trimmed) return [];
+  const alnum = trimmed.replace(/[^A-Z0-9]/g, '');
+  if (!alnum) return [];
+  const out = new Set<string>([alnum]);
+  const noLeadingZeros = alnum.replace(/^([A-Z]*)0+(\d+)$/, '$1$2');
+  if (noLeadingZeros) out.add(noLeadingZeros);
+  const digitsOnly = alnum.replace(/^[A-Z]+/, '');
+  if (digitsOnly.length >= 2) {
+    out.add(digitsOnly);
+    out.add(digitsOnly.replace(/^0+/, '') || digitsOnly);
+  }
+  return Array.from(out);
+}
+
+export function linkAndRepairConsignmentsAndLorryHires(params: {
+  consignments: ConsignmentNote[];
+  lorryHires: LorryHire[];
+  parties?: Party[];
+  vehicles?: Vehicle[];
+  drivers?: Driver[];
+  rawTables?: RawDbfTableDump[];
+}): LinkRepairMigrationResult {
+  const destCodeToName = new Map<string, string>();
+  const rawCnRowsByKey = new Map<string, Record<string, unknown>>();
+  const rawChallanRowsByCnKey = new Map<string, Record<string, unknown>>();
+  const rawChallanRowsByTruckDate = new Map<string, Record<string, unknown>>();
+  const partyCodeToName = new Map<string, string>();
+  const partyByCode = new Map<string, Party>();
+  const partyByNormName = new Map<string, Party>();
+  const ownerPartyByNormName = new Map<string, Party>();
+  const driverByNormName = new Map<string, Driver>();
+  const ownerNameByTruck = new Map<string, string>();
+
+  for (const p of params.parties || []) {
+    if (p.partyCode) {
+      const uc = String(p.partyCode).trim().toUpperCase();
+      partyCodeToName.set(uc, p.name);
+      if (!partyByCode.has(uc)) partyByCode.set(uc, p);
+    }
+    if (p.name) {
+      const k = normalizePartyMatchKey(p.name);
+      if (!partyByNormName.has(k) || (!partyByNormName.get(k)?.bankAccountNo && p.bankAccountNo)) {
+        partyByNormName.set(k, p);
+      }
+      if (p.partyType === 'TruckOwner' && (!ownerPartyByNormName.has(k) || (!ownerPartyByNormName.get(k)?.bankAccountNo && p.bankAccountNo))) {
+        ownerPartyByNormName.set(k, p);
+      }
+    }
+  }
+  for (const d of params.drivers || []) {
+    if (d.name) {
+      const k = normalizePartyMatchKey(d.name);
+      if (!driverByNormName.has(k) || (!driverByNormName.get(k)?.bankAccountNo && d.bankAccountNo)) {
+        driverByNormName.set(k, d);
+      }
+    }
+  }
+  for (const v of params.vehicles || []) {
+    const normTruck = normalizeTruckRegNo(v.truckNo);
+    if (
+      normTruck &&
+      isRealTruckRegistrationNo(normTruck) &&
+      v.ownerName &&
+      !/^market\s*\/\s*fleet\s*owner$/i.test(v.ownerName)
+    ) {
+      ownerNameByTruck.set(normTruck, v.ownerName);
+    }
+  }
+
+  for (const t of params.rawTables || []) {
+    const leaf =
+      String(t.fileName || '')
+        .split(/[\\/]/)
+        .pop()
+        ?.toLowerCase() || '';
+    if (!leaf) continue;
+    if (t.tableKind === 'destination' || isDesmastDbf(leaf)) {
+      for (const row of t.rows || []) {
+        const code = pickStr(row, ['descode', 'destcd', 'stncd', 'stationcd', 'routecd', 'code', 'id']).toUpperCase();
+        const name = pickStr(row, ['desname', 'destname', 'station', 'stnname', 'route', 'routename', 'destination', 'city', 'place', 'name']);
+        if (code && name && !isDeliveryFlagPlaceholder(name)) {
+          destCodeToName.set(code, name);
+        }
+      }
+    } else if (t.tableKind === 'consignment' || isConsignmentDbf(leaf)) {
+      for (const row of t.rows || []) {
+        const cnNo = pickStr(row, ['cnno', 'lrno', 'biltyno', 'grno', 'cno', 'docno']);
+        for (const k of normCnLookupVariants(cnNo)) {
+          if (!rawCnRowsByKey.has(k)) rawCnRowsByKey.set(k, row);
+        }
+      }
+    } else if (t.tableKind === 'challan' || isChallanDbf(leaf)) {
+      for (const row of t.rows || []) {
+        const cnField = pickStr(row, ['cnno', 'lrno', 'challanno', 'chlnno', 'docno']);
+        const multiStr = pickStr(row, ['linkedcnnos', 'cnnos', 'lrnos', 'biltynos', 'cns']);
+        const splitCns = `${cnField}${multiStr ? `,${multiStr}` : ''}`
+          .split(/[,;|]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const c of splitCns) {
+          for (const k of normCnLookupVariants(c)) {
+            if (!rawChallanRowsByCnKey.has(k)) rawChallanRowsByCnKey.set(k, row);
+          }
+        }
+        const trk = normalizeTruckRegNo(pickStr(row, ['vhlno', 'truckno', 'lorryno', 'vehicleno', 'vehno', 'regno']));
+        const dt = normOptionalDate(pickStr(row, ['chlndt', 'cndate', 'date', 'dt']));
+        if (trk && dt && !rawChallanRowsByTruckDate.has(`${trk}|${dt}`)) {
+          rawChallanRowsByTruckDate.set(`${trk}|${dt}`, row);
+        }
+      }
+    }
+  }
+
+  // First learn any existing truck->owner mappings from current consignments & lorryHires
+  for (const lh of params.lorryHires || []) {
+    const trk = normalizeTruckRegNo(lh.truckNo);
+    if (trk && isRealTruckRegistrationNo(trk) && lh.ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(lh.ownerName)) {
+      if (!ownerNameByTruck.has(trk)) ownerNameByTruck.set(trk, lh.ownerName);
+    }
+  }
+  for (const cn of params.consignments || []) {
+    const trk = normalizeTruckRegNo(cn.truckNo);
+    if (trk && isRealTruckRegistrationNo(trk) && cn.ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(cn.ownerName)) {
+      if (!ownerNameByTruck.has(trk)) ownerNameByTruck.set(trk, cn.ownerName);
+    }
+  }
+
+  let weightFreightRepairedCount = 0;
+  let cityPinRepairedCount = 0;
+  let linkedPairsCount = 0;
+  let kantaInsuranceEwbRepairedCount = 0;
+  let bankAutoFilledCount = 0;
+
+  // Step 1: Repair LorryHires from raw Challan rows / extra_data / master lookups
+  const repairedLorryHires: LorryHire[] = (params.lorryHires || []).map((origLh) => {
+    const ed = (origLh.extra_data && typeof origLh.extra_data === 'object' ? origLh.extra_data : {}) as Record<string, unknown>;
+    let rawRow: Record<string, unknown> | undefined;
+    for (const k of [origLh.cnNo, ...(origLh.linkedCnNos || [])].flatMap((c) => normCnLookupVariants(c))) {
+      const hit = rawChallanRowsByCnKey.get(k);
+      if (hit) {
+        rawRow = hit;
+        break;
+      }
+    }
+    if (!rawRow && origLh.truckNo && origLh.cnDate) {
+      rawRow = rawChallanRowsByTruckDate.get(`${normalizeTruckRegNo(origLh.truckNo)}|${origLh.cnDate}`);
+    }
+    const mergedSource: Record<string, unknown> = { ...ed, ...(rawRow || {}) };
+
+    const normTruck = normalizeTruckRegNo(origLh.truckNo);
+    const resolvedTruck =
+      (isRealTruckRegistrationNo(normTruck) ? normTruck : '') ||
+      extractRealTruckNoFromRow(mergedSource) ||
+      origLh.truckNo ||
+      '-';
+
+    const rawOwner =
+      origLh.ownerName ||
+      pickStr(mergedSource, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'owncd', 'ocode']) ||
+      ownerNameByTruck.get(normalizeTruckRegNo(resolvedTruck)) ||
+      '';
+    const ownerName = partyCodeToName.get(rawOwner.trim().toUpperCase()) || rawOwner;
+
+    const rawBroker =
+      origLh.brokerName ||
+      pickStr(mergedSource, ['bname', 'broker', 'brkrname', 'brokername', 'bcode']) ||
+      '';
+    const brokerName = partyCodeToName.get(rawBroker.trim().toUpperCase()) || rawBroker;
+
+    const driverName =
+      origLh.driverName ||
+      pickStr(mergedSource, ['drvrname', 'drvname', 'drivername', 'driver', 'drv']) ||
+      '';
+    const driverMobile =
+      origLh.driverMobile ||
+      pickStr(mergedSource, ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob']) ||
+      '';
+    const driverDlNo =
+      origLh.driverDlNo ||
+      pickStr(mergedSource, ['dlno', 'drvdl', 'drivdl', 'licno']) ||
+      '';
+
+    const weightMt =
+      Number(origLh.weightMt || 0) ||
+      pickNum(mergedSource, ['nett', 'netwt', 'netwght', 'wt', 'weight', 'wtmt', 'chgwt', 'chargedwt']);
+    const ratePerUnit =
+      Number(origLh.ratePerUnit || 0) ||
+      roundPaise(pickNum(mergedSource, ['rate', 'hirerate', 'frtrate', 'rateamt', 'ratemt', 'perton']));
+    const rateMode =
+      origLh.rateMode ||
+      pickStr(mergedSource, ['ratemode', 'ratetype', 'basis']) ||
+      '';
+
+    const explicitHireAmt = roundPaise(
+      pickNum(mergedSource, ['hireamt', 'lorryhire', 'grosshire', 'hire', 'freight', 'frtamt', 'totalamt', 'netamt', 'amount'])
+    );
+    const hireAmount =
+      Number(origLh.hireAmount || 0) > 0
+        ? roundPaise(origLh.hireAmount)
+        : explicitHireAmt > 0
+          ? explicitHireAmt
+          : ratePerUnit > 0
+            ? roundPaise(/fixed|lump/i.test(rateMode) ? ratePerUnit : (weightMt || 1) * ratePerUnit)
+            : 0;
+
+    const detentionCharge =
+      Number(origLh.detentionCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['detention', 'detamt', 'detentionchg', 'detn']));
+    const haltingCharge =
+      Number(origLh.haltingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['halting', 'haltamt', 'haltchg', 'halt']));
+    const commissionAmount =
+      Number(origLh.commissionAmount || 0) ||
+      roundPaise(pickNum(mergedSource, ['commamt', 'commission', 'brokercomm', 'comm']));
+    const loadingCharge =
+      Number(origLh.loadingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['loading', 'ldchg', 'loadchg', 'hamali']));
+    const unloadingCharge =
+      Number(origLh.unloadingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['unloading', 'ulchg', 'unloadchg', 'ulamt']));
+    const parkingCharge =
+      Number(origLh.parkingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['parking', 'parkchg', 'parkamt']));
+    const kataCharge =
+      Number(origLh.kataCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['kata', 'katachg', 'kanta', 'kantachg']));
+    const shortageCharge =
+      Number(origLh.shortageCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['shortage', 'shortamt', 'shortchg']));
+    const damageCharge =
+      Number(origLh.damageCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['damage', 'damamt', 'dmgchg']));
+    const tdsAmount =
+      Number(origLh.tdsAmount || 0) ||
+      roundPaise(pickNum(mergedSource, ['tds', 'tdsamt', 'paytdsamt']));
+
+    const advancePaid =
+      Number(origLh.advancePaid || 0) ||
+      roundPaise(pickNum(mergedSource, ['advamt', 'advance', 'adv', 'advpaid']));
+    const extraAdvanceAmt =
+      Number(origLh.extraAdvanceAmt || 0) ||
+      roundPaise(pickNum(mergedSource, ['extadv', 'extraadv', 'adv2amt', 'addladv', 'secadv']));
+    const receiptChallanNo =
+      origLh.receiptChallanNo ||
+      pickStr(mergedSource, ['recchlno', 'rcptchno', 'advchlno', 'advref', 'rctno', 'chlno', 'challanno', 'chlnno']) ||
+      '';
+    const receiptChallanDate =
+      origLh.receiptChallanDate ||
+      normOptionalDate(pickStr(mergedSource, ['recchldt', 'rcptchdt', 'advdt', 'advdate'])) ||
+      '';
+
+    const rowBankName = pickStr(mergedSource, ['bankname', 'bank', 'paybank', 'ownbank']);
+    const rowBankAcNo = pickStr(mergedSource, ['bankac', 'acno', 'accountno', 'bankacno', 'ownacno']);
+    const rowBankIfsc = pickStr(mergedSource, ['ifsc', 'ifsccode', 'bankifsc', 'ownifsc']).toUpperCase();
+    const ownerParty =
+      ownerPartyByNormName.get(normalizePartyMatchKey(ownerName)) ||
+      partyByNormName.get(normalizePartyMatchKey(ownerName)) ||
+      partyByCode.get(rawOwner.trim().toUpperCase());
+    const brokerParty =
+      partyByNormName.get(normalizePartyMatchKey(brokerName)) ||
+      partyByCode.get(rawBroker.trim().toUpperCase());
+    const driverRec = driverByNormName.get(normalizePartyMatchKey(driverName));
+
+    const enrichAdvanceBank = (adv: LorryAdvanceRow): LorryAdvanceRow => {
+      const accountMatchParty = partyByNormName.get(normalizePartyMatchKey(adv.accountName || ''));
+      const accountMatchDriver = driverByNormName.get(normalizePartyMatchKey(adv.accountName || ''));
+      const payeeBankMeta =
+        adv.payeeType === 'Broker'
+          ? accountMatchParty || brokerParty
+          : adv.payeeType === 'Driver'
+            ? accountMatchDriver || driverRec || accountMatchParty || ownerParty
+            : accountMatchParty || ownerParty;
+
+      const resolvedBankName = adv.bankName || payeeBankMeta?.bankName || rowBankName || ownerParty?.bankName || '';
+      const resolvedBankAc = adv.bankAccountNo || payeeBankMeta?.bankAccountNo || rowBankAcNo || ownerParty?.bankAccountNo || '';
+      const resolvedBankIfsc = (adv.bankIfsc || payeeBankMeta?.bankIfsc || rowBankIfsc || ownerParty?.bankIfsc || '').toUpperCase();
+      if (
+        (!adv.bankName && resolvedBankName) ||
+        (!adv.bankAccountNo && resolvedBankAc) ||
+        (!adv.bankIfsc && resolvedBankIfsc)
+      ) {
+        bankAutoFilledCount += 1;
+      }
+      return {
+        ...adv,
+        holderName: adv.holderName || adv.accountName || (payeeBankMeta as { name?: string } | undefined)?.name || ownerName || '',
+        ...(resolvedBankName ? { bankName: resolvedBankName } : {}),
+        ...(resolvedBankAc ? { bankAccountNo: resolvedBankAc } : {}),
+        ...(resolvedBankIfsc ? { bankIfsc: resolvedBankIfsc } : {}),
+      };
+    };
+
+    let advances: LorryAdvanceRow[] = Array.isArray(origLh.advances)
+      ? origLh.advances.map((a) => enrichAdvanceBank(a))
+      : [];
+    if (advances.length === 0 && advancePaid > 0) {
+      advances = [
+        enrichAdvanceBank({
+          payeeType: ownerName ? 'Lorry Owner' : brokerName ? 'Broker' : 'Driver',
+          accountName: ownerName || brokerName || driverName || 'Lorry Owner',
+          refNo: receiptChallanNo || '',
+          advanceDate: receiptChallanDate || origLh.cnDate || '',
+          mode: pickStr(mergedSource, ['advmode', 'advpaymode']) || 'NEFT',
+          amount: advancePaid,
+        }),
+      ];
+    }
+
+    const totalInstallmentsPaid = roundPaise(
+      (origLh.payInstallments || []).reduce((sum, r) => sum + Number(r.amount || 0), 0)
+    );
+    const balancePaidAmt =
+      Number(origLh.balancePaidAmt || 0) ||
+      roundPaise(pickNum(mergedSource, ['balpaid', 'balpaidamt', 'finalpaid', 'finpaid', 'balamtpaid'])) ||
+      totalInstallmentsPaid;
+
+    const grossWithDet = roundPaise(hireAmount + detentionCharge + haltingCharge);
+    const totalDeductions = roundPaise(
+      advancePaid +
+        extraAdvanceAmt +
+        commissionAmount +
+        loadingCharge +
+        unloadingCharge +
+        parkingCharge +
+        kataCharge +
+        shortageCharge +
+        damageCharge +
+        tdsAmount
+    );
+    const computedDue = roundPaise(Math.max(0, grossWithDet - totalDeductions - balancePaidAmt));
+    const balancePayable =
+      Number(origLh.balancePayable || 0) > 0
+        ? roundPaise(origLh.balancePayable)
+        : !origLh.balancePaid && computedDue > 0
+          ? computedDue
+          : roundPaise(origLh.balancePayable || 0);
+
+    const fromPinRaw = origLh.fromPinCode || pickStr(mergedSource, ['frompin', 'origpin', 'opin']);
+    const toPinRaw = origLh.toPinCode || pickStr(mergedSource, ['topin', 'destpin', 'dpin', 'pincode', 'pin']);
+    const fromPinInfo = resolveIndianPinCityState(fromPinRaw);
+    const toPinInfo = resolveIndianPinCityState(toPinRaw);
+
+    const rawFromCity = !isDeliveryFlagPlaceholder(origLh.fromCity) ? origLh.fromCity || '' : '';
+    const fromCity =
+      rawFromCity ||
+      (!isDeliveryFlagPlaceholder(pickStr(mergedSource, ['fromcity', 'from', 'origin']))
+        ? pickStr(mergedSource, ['fromcity', 'from', 'origin'])
+        : '') ||
+      fromPinInfo.city ||
+      'KOLKATA';
+
+    const lhDesCode = pickStr(mergedSource, ['descode', 'destcd', 'stncd', 'rawdescode']).toUpperCase();
+    const desmastTo = destCodeToName.get(lhDesCode) || '';
+    const rawToCandidate = !isDeliveryFlagPlaceholder(origLh.toCity) ? origLh.toCity || '' : '';
+    const extraToCandidate = pickStr(mergedSource, ['tocity', 'destname', 'destination', 'station', 'stnname', 'place', 'dest', 'to']);
+    const toCity =
+      rawToCandidate ||
+      (!isDeliveryFlagPlaceholder(desmastTo) ? desmastTo : '') ||
+      (!isDeliveryFlagPlaceholder(extraToCandidate) ? extraToCandidate : '') ||
+      toPinInfo.city ||
+      '';
+
+    return {
+      ...origLh,
+      truckNo: resolvedTruck,
+      ...(ownerName ? { ownerName } : {}),
+      ...(brokerName ? { brokerName } : {}),
+      ...(driverName ? { driverName } : {}),
+      ...(driverMobile ? { driverMobile } : {}),
+      ...(driverDlNo ? { driverDlNo } : {}),
+      fromCity,
+      ...(fromPinInfo.pin || fromPinRaw ? { fromPinCode: fromPinInfo.pin || fromPinRaw } : {}),
+      toCity,
+      ...(toPinInfo.pin || toPinRaw ? { toPinCode: toPinInfo.pin || toPinRaw } : {}),
+      ...(weightMt > 0 ? { weightMt } : {}),
+      ...(ratePerUnit > 0 ? { ratePerUnit } : {}),
+      ...(rateMode ? { rateMode } : {}),
+      hireAmount,
+      advancePaid,
+      ...(extraAdvanceAmt > 0 ? { extraAdvanceAmt } : {}),
+      ...(receiptChallanNo ? { receiptChallanNo } : {}),
+      ...(receiptChallanDate ? { receiptChallanDate } : {}),
+      ...(advances.length > 0 ? { advances, hasMultiAdvance: advances.length > 1 } : {}),
+      commissionAmount,
+      loadingCharge,
+      unloadingCharge,
+      ...(parkingCharge > 0 ? { parkingCharge } : {}),
+      ...(kataCharge > 0 ? { kataCharge } : {}),
+      detentionCharge,
+      haltingCharge,
+      ...(shortageCharge > 0 ? { shortageCharge } : {}),
+      ...(damageCharge > 0 ? { damageCharge } : {}),
+      ...(tdsAmount > 0 ? { tdsAmount, payTdsAmt: tdsAmount } : {}),
+      ...(balancePaidAmt > 0 ? { balancePaidAmt } : {}),
+      balancePayable,
+      paymentDueAmt: balancePayable,
+      balancePaid: origLh.balancePaid || (hireAmount > 0 && balancePayable <= 0 && balancePaidAmt > 0),
+    };
+  });
+
+  // Index repairedLorryHires for fast CN <-> Challan linking
+  const lhByExactLowerCn = new Map<string, number>();
+  const lhByNormCnKey = new Map<string, number>();
+  const lhByTruckDate = new Map<string, number[]>();
+  const lhByTruckOnly = new Map<string, number[]>();
+
+  repairedLorryHires.forEach((lh, idx) => {
+    const exactLower = String(lh.cnNo || '').trim().toLowerCase();
+    if (exactLower && !lhByExactLowerCn.has(exactLower)) {
+      lhByExactLowerCn.set(exactLower, idx);
+    }
+    for (const c of [lh.cnNo, ...(lh.linkedCnNos || [])]) {
+      for (const k of normCnLookupVariants(c)) {
+        if (!lhByNormCnKey.has(k)) lhByNormCnKey.set(k, idx);
+      }
+    }
+    const trk = normalizeTruckRegNo(lh.truckNo);
+    if (trk && isRealTruckRegistrationNo(trk)) {
+      if (lh.cnDate) {
+        const key = `${trk}|${lh.cnDate}`;
+        const list = lhByTruckDate.get(key) || [];
+        list.push(idx);
+        lhByTruckDate.set(key, list);
+      }
+      const tList = lhByTruckOnly.get(trk) || [];
+      tList.push(idx);
+      lhByTruckOnly.set(trk, tList);
+    }
+  });
+
+  // Step 2: Repair Consignments & Cross-Link matched LorryHire into Bilty Section 1 + Section 2
+  const repairedConsignments: ConsignmentNote[] = (params.consignments || []).map((origCn) => {
+    const ed = (origCn.extra_data && typeof origCn.extra_data === 'object' ? origCn.extra_data : {}) as Record<string, unknown>;
+    let rawRow: Record<string, unknown> | undefined;
+    for (const k of normCnLookupVariants(origCn.cnNo)) {
+      const hit = rawCnRowsByKey.get(k);
+      if (hit) {
+        rawRow = hit;
+        break;
+      }
+    }
+    const mergedSource: Record<string, unknown> = { ...ed, ...(rawRow || {}) };
+
+    // Weights, Rate, Charges & Freight valuation repair
+    const nettRaw =
+      Number(origCn.nettWeight || 0) ||
+      pickNum(mergedSource, ['nett', 'netwt', 'netwght', 'nwt', 'ntwt', 'actwt', 'actualwt', 'actwght', 'weight', 'wt', 'wtmt', 'mt', 'qtywt']);
+    const grossRaw =
+      Number(origCn.grossWeight || 0) ||
+      pickNum(mergedSource, ['gross', 'grosswt', 'grosswght', 'grwt', 'grswght', 'gwt']);
+    const chargedRaw =
+      Number(origCn.chargedWeight || 0) ||
+      pickNum(mergedSource, ['chgwt', 'chargedwt', 'chargewt', 'chrgwt', 'chrgdwt', 'chgdwt', 'chgwght', 'cwt', 'billwt', 'paywt']);
+
+    const nettWeight = nettRaw || chargedRaw || grossRaw || 0;
+    const grossWeight = grossRaw || nettWeight || 0;
+    const chargedWeight = chargedRaw || grossWeight || nettWeight || 0;
+
+    const rateRaw =
+      Number(origCn.ratePerUnit || 0) ||
+      roundPaise(pickNum(mergedSource, ['rate', 'frtrate', 'rateamt', 'ratemt', 'cnrate', 'lrrate', 'perton', 'wtrate', 'rateperunit']));
+    const rawRateMode = origCn.rateMode || pickStr(mergedSource, ['ratemode', 'ratetype', 'frtmode', 'ratebasis', 'basis']);
+
+    const loadingCharge =
+      Number(origCn.loadingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['loading', 'ldchg', 'loadchg', 'hamali']));
+    const unloadingCharge =
+      Number(origCn.unloadingCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['unloading', 'ulchg', 'unloadchg']));
+    const returnLorryCharge =
+      Number(origCn.returnLorryCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['return', 'retchg', 'detention']));
+    const sttCharge =
+      Number(origCn.sttCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['stt', 'stchg', 'sur', 'stat', 'statchg']));
+    const otherCharge =
+      Number(origCn.otherCharge || 0) ||
+      roundPaise(pickNum(mergedSource, ['othchg', 'otherchg', 'other', 'miscchg', 'misc', 'extra']));
+    const ancillaryTotal = roundPaise(loadingCharge + unloadingCharge + returnLorryCharge + sttCharge + otherCharge);
+
+    const explicitTotalFrt = roundPaise(pickNum(mergedSource, ['totfrt', 'totalfreight', 'totalfrt', 'grandfrt', 'grandtot']));
+    const baseFrt = roundPaise(
+      pickNum(mergedSource, ['basicfrt', 'basefrt', 'basic', 'frt', 'freight', 'frtamt', 'freightamt', 'netfrt', 'totalamt', 'netamt', 'billamt', 'amount'])
+    );
+    const rateMode = normalizeRateModeLabel(
+      rawRateMode || '',
+      rateRaw,
+      chargedWeight,
+      Number(origCn.totalFreight || 0) || explicitTotalFrt || baseFrt
+    );
+
+    let totalFreight = Number(origCn.totalFreight || 0) > 0 ? roundPaise(origCn.totalFreight) : 0;
+    if (totalFreight === 0) {
+      if (explicitTotalFrt > 0) {
+        totalFreight =
+          baseFrt > 0 && explicitTotalFrt < baseFrt ? roundPaise(baseFrt + ancillaryTotal) : explicitTotalFrt;
+      } else if (baseFrt > 0) {
+        totalFreight = roundPaise(baseFrt + ancillaryTotal);
+      } else if (rateRaw > 0) {
+        const baseFromRate = /fixed|lump/i.test(rateMode)
+          ? rateRaw
+          : roundPaise((chargedWeight || nettWeight || 1) * rateRaw);
+        totalFreight = roundPaise(baseFromRate + ancillaryTotal);
+      } else if (ancillaryTotal > 0) {
+        totalFreight = ancillaryTotal;
+      } else {
+        totalFreight = roundPaise(Number(origCn.paidAmount || 0) + Number(origCn.toPayAmount || 0));
+      }
+    }
+
+    const ratePerUnit =
+      rateRaw > 0
+        ? rateRaw
+        : totalFreight > 0 && chargedWeight > 0 && /ton|mt|weight/i.test(rateMode)
+          ? roundPaise(totalFreight / chargedWeight)
+          : 0;
+    const paidAmount = Number(origCn.paidAmount || 0) || roundPaise(pickNum(mergedSource, ['paidamt', 'advance', 'paid']));
+    const toPayAmount =
+      Number(origCn.toPayAmount || 0) > 0
+        ? roundPaise(origCn.toPayAmount)
+        : Math.max(0, roundPaise(totalFreight - paidAmount));
+
+    if (
+      nettWeight !== Number(origCn.nettWeight || 0) ||
+      chargedWeight !== Number(origCn.chargedWeight || 0) ||
+      totalFreight !== Number(origCn.totalFreight || 0) ||
+      ratePerUnit !== Number(origCn.ratePerUnit || 0)
+    ) {
+      weightFreightRepairedCount += 1;
+    }
+
+    // Destination City & 6-digit PIN auto-resolution
+    const cnorParty = partyByNormName.get(normalizePartyMatchKey(origCn.consignorName || ''));
+    const cneeParty = partyByNormName.get(normalizePartyMatchKey(origCn.consigneeName || ''));
+
+    const fromPinCode =
+      extractPinFromStrings(origCn.fromPinCode, origCn.consignorPinCode, cnorParty?.pinCode, origCn.consignorAddress, pickStr(mergedSource, ['frompin', 'origpin', 'opin', 'cnorpin'])) ||
+      origCn.fromPinCode ||
+      origCn.consignorPinCode ||
+      '';
+    const toPinCode =
+      extractPinFromStrings(origCn.toPinCode, origCn.consigneePinCode, cneeParty?.pinCode, origCn.consigneeAddress, pickStr(mergedSource, ['topin', 'destpin', 'dpin', 'cneepin', 'pincode', 'pin'])) ||
+      origCn.toPinCode ||
+      origCn.consigneePinCode ||
+      '';
+
+    const fromPinInfo = resolveIndianPinCityState(fromPinCode);
+    const toPinInfo = resolveIndianPinCityState(toPinCode);
+
+    const rawDesCode = pickStr(mergedSource, ['rawdescode', 'descode', 'destcd', 'stncd', 'stationcd', 'routecd']).toUpperCase();
+    const desmastDest = destCodeToName.get(rawDesCode) || '';
+    const extraDestCity = pickStr(mergedSource, ['tocity', 'destname', 'destination', 'station', 'stnname', 'place', 'deliverat', 'delplace', 'city', 'town', 'dest', 'to']);
+
+    const toCityCandidates = [
+      !isDeliveryFlagPlaceholder(origCn.toCity) ? origCn.toCity : '',
+      !isDeliveryFlagPlaceholder(desmastDest) ? desmastDest : '',
+      !isDeliveryFlagPlaceholder(extraDestCity) ? extraDestCity : '',
+      !isDeliveryFlagPlaceholder(origCn.deliveryOffice) ? origCn.deliveryOffice || '' : '',
+      !isDeliveryFlagPlaceholder(origCn.deliverAt) ? origCn.deliverAt || '' : '',
+      rawDesCode && !/^\d+$/.test(rawDesCode) && rawDesCode.length >= 2 && !isDeliveryFlagPlaceholder(rawDesCode)
+        ? rawDesCode
+        : '',
+      !isDeliveryFlagPlaceholder(cneeParty?.city) ? cneeParty?.city || '' : '',
+      toPinInfo.city,
+      extractCityFromAddressText(origCn.consigneeAddress),
+    ].filter(Boolean);
+
+    let toCity = toCityCandidates[0] || '';
+    const fromCity =
+      (!isDeliveryFlagPlaceholder(origCn.fromCity) ? origCn.fromCity : '') ||
+      (!isDeliveryFlagPlaceholder(cnorParty?.city) ? cnorParty?.city || '' : '') ||
+      fromPinInfo.city ||
+      'KOLKATA';
+
+    // Match LorryHire by exact CN -> normalized CN -> refCnNo -> truck + date/FY
+    let matchedLhIdx = lhByExactLowerCn.get(String(origCn.cnNo || '').trim().toLowerCase());
+    if (matchedLhIdx === undefined) {
+      for (const k of [...normCnLookupVariants(origCn.cnNo), ...normCnLookupVariants(origCn.refCnNo)]) {
+        const hit = lhByNormCnKey.get(k);
+        if (hit !== undefined) {
+          matchedLhIdx = hit;
+          break;
+        }
+      }
+    }
+    const cnTruckNorm = normalizeTruckRegNo(origCn.truckNo);
+    if (matchedLhIdx === undefined && cnTruckNorm && isRealTruckRegistrationNo(cnTruckNorm)) {
+      const sameDateMatches = origCn.cnDate ? lhByTruckDate.get(`${cnTruckNorm}|${origCn.cnDate}`) || [] : [];
+      if (sameDateMatches.length === 1) {
+        matchedLhIdx = sameDateMatches[0];
+      } else {
+        const truckMatches = lhByTruckOnly.get(cnTruckNorm) || [];
+        const fyMatches = truckMatches.filter(
+          (i) => !origCn.financialYear || !repairedLorryHires[i].financialYear || repairedLorryHires[i].financialYear === origCn.financialYear
+        );
+        if (fyMatches.length === 1) {
+          matchedLhIdx = fyMatches[0];
+        } else if (truckMatches.length === 1) {
+          matchedLhIdx = truckMatches[0];
+        }
+      }
+    }
+
+    let extraDataNext: Record<string, unknown> = { ...ed };
+    let nextTruckNo = origCn.truckNo || '-';
+    let nextOwnerName = origCn.ownerName || '';
+    let nextBrokerName = origCn.brokerName || '';
+    let nextDriverName = origCn.driverName || '';
+    let nextDriverMobile = origCn.driverMobile || '';
+    let nextDriverDlNo = origCn.driverDlNo || '';
+    let nextRefCnNo = origCn.refCnNo || '';
+    let nextIsChallanAttached = origCn.isChallanAttached;
+
+    if (matchedLhIdx !== undefined) {
+      const lh = repairedLorryHires[matchedLhIdx];
+      linkedPairsCount += 1;
+
+      if (!toCity && !isDeliveryFlagPlaceholder(lh.toCity)) {
+        toCity = lh.toCity || '';
+      }
+
+      // Sync exact lowercase cnNo match so ConsignmentModule Section 2 always auto-loads matchedLh
+      if (
+        (lh.cnNo || '').trim().toLowerCase() !== (origCn.cnNo || '').trim().toLowerCase() &&
+        (/^CHLN-/i.test(lh.cnNo || '') || normCnLookupVariants(lh.cnNo).some((k) => normCnLookupVariants(origCn.cnNo).includes(k)))
+      ) {
+        repairedLorryHires[matchedLhIdx] = {
+          ...lh,
+          receiptChallanNo: lh.receiptChallanNo || lh.cnNo,
+          cnNo: origCn.cnNo,
+          linkedCnNos: Array.from(new Set([origCn.cnNo, ...(lh.linkedCnNos || []), lh.cnNo])).slice(0, 50),
+        };
+      }
+
+      // Also backfill missing fields onto LorryHire from CN
+      const updatedLh = repairedLorryHires[matchedLhIdx];
+      repairedLorryHires[matchedLhIdx] = {
+        ...updatedLh,
+        fromCity: (!isDeliveryFlagPlaceholder(updatedLh.fromCity) ? updatedLh.fromCity : '') || fromCity,
+        ...((!isDeliveryFlagPlaceholder(updatedLh.toCity) ? updatedLh.toCity : '') || toCity
+          ? { toCity: (!isDeliveryFlagPlaceholder(updatedLh.toCity) ? updatedLh.toCity : '') || toCity }
+          : {}),
+        ...(!updatedLh.fromPinCode && fromPinCode ? { fromPinCode } : {}),
+        ...(!updatedLh.toPinCode && toPinCode ? { toPinCode } : {}),
+        ...(!Number(updatedLh.weightMt || 0) && (nettWeight || chargedWeight)
+          ? { weightMt: nettWeight || chargedWeight }
+          : {}),
+        ...(!updatedLh.ownerName && origCn.ownerName ? { ownerName: origCn.ownerName } : {}),
+        ...(!updatedLh.brokerName && origCn.brokerName ? { brokerName: origCn.brokerName } : {}),
+        ...(!updatedLh.driverName && origCn.driverName ? { driverName: origCn.driverName } : {}),
+        ...(!updatedLh.driverMobile && origCn.driverMobile ? { driverMobile: origCn.driverMobile } : {}),
+        ...(!updatedLh.driverDlNo && origCn.driverDlNo ? { driverDlNo: origCn.driverDlNo } : {}),
+        ...(updatedLh.truckNo === '-' && origCn.truckNo && origCn.truckNo !== '-' ? { truckNo: origCn.truckNo } : {}),
+      };
+
+      const linkedLh = repairedLorryHires[matchedLhIdx];
+      if ((!nextTruckNo || nextTruckNo === '-') && linkedLh.truckNo && linkedLh.truckNo !== '-') {
+        nextTruckNo = linkedLh.truckNo;
+      }
+      if (!nextOwnerName) nextOwnerName = linkedLh.ownerName || ownerNameByTruck.get(normalizeTruckRegNo(nextTruckNo)) || '';
+      if (!nextBrokerName) nextBrokerName = linkedLh.brokerName || '';
+      if (!nextDriverName) nextDriverName = linkedLh.driverName || '';
+      if (!nextDriverMobile) nextDriverMobile = linkedLh.driverMobile || '';
+      if (!nextDriverDlNo) nextDriverDlNo = linkedLh.driverDlNo || '';
+      if (!nextRefCnNo) {
+        const lhEd = (linkedLh.extra_data && typeof linkedLh.extra_data === 'object' ? linkedLh.extra_data : {}) as Record<string, unknown>;
+        nextRefCnNo = linkedLh.receiptChallanNo || String(lhEd.chlnno || lhEd.challanNo || '') || linkedLh.cnNo;
+      }
+      nextIsChallanAttached = true;
+
+      const prevLhd = (ed.lorryHireDetails && typeof ed.lorryHireDetails === 'object' ? ed.lorryHireDetails : {}) as Record<string, unknown>;
+      extraDataNext = {
+        ...extraDataNext,
+        lorryHireDetails: {
+          ...prevLhd,
+          challanDate: String(prevLhd.challanDate || linkedLh.cnDate || origCn.cnDate || ''),
+          challanNo: String(prevLhd.challanNo || nextRefCnNo || linkedLh.cnNo || ''),
+          detnFrom: String(prevLhd.detnFrom || linkedLh.detentionFromDate || ''),
+          detnTo: String(prevLhd.detnTo || linkedLh.detentionToDate || ''),
+          detnDays: Number(prevLhd.detnDays ?? linkedLh.detentionDays ?? 0),
+          detnTotal: Number(prevLhd.detnTotal ?? roundPaise((linkedLh.detentionCharge || 0) + (linkedLh.haltingCharge || 0))),
+          weight: Number(prevLhd.weight ?? linkedLh.weightMt ?? (nettWeight || chargedWeight || 0)),
+          rate: Number(prevLhd.rate ?? linkedLh.ratePerUnit ?? ratePerUnit ?? 0),
+          rateMode: String(
+            prevLhd.rateMode ||
+              (linkedLh.rateMode && /fixed|lump/i.test(linkedLh.rateMode) ? 'FIXED' : 'WEIGHT')
+          ),
+          loading: Number(prevLhd.loading ?? linkedLh.loadingCharge ?? 0),
+          unloadingDate: String(prevLhd.unloadingDate || linkedLh.unloadingDate || ''),
+          unloadingAmt: Number(prevLhd.unloadingAmt ?? linkedLh.unloadingCharge ?? 0),
+          kantaParking: Number(prevLhd.kantaParking ?? roundPaise((linkedLh.kataCharge || 0) + (linkedLh.parkingCharge || 0))),
+          shortage: Number(prevLhd.shortage ?? roundPaise((linkedLh.shortageCharge || 0) + (linkedLh.damageCharge || 0))),
+          detention: Number(prevLhd.detention ?? roundPaise((linkedLh.detentionCharge || 0) + (linkedLh.haltingCharge || 0))),
+          rctChlnDt: String(prevLhd.rctChlnDt || linkedLh.receiptChallanDate || ''),
+          tds: Number(prevLhd.tds ?? linkedLh.tdsAmount ?? linkedLh.payTdsAmt ?? 0),
+          balancePaid: Number(prevLhd.balancePaid ?? linkedLh.balancePaidAmt ?? 0),
+          extraAdvance: Number(prevLhd.extraAdvance ?? linkedLh.extraAdvanceAmt ?? 0),
+          extraAdvanceDate: String(prevLhd.extraAdvanceDate || linkedLh.advExDate || ''),
+          remarks: String(prevLhd.remarks || linkedLh.remarks || ''),
+          hireAmount: linkedLh.hireAmount || 0,
+          advancePaid: linkedLh.advancePaid || 0,
+          commissionAmount: linkedLh.commissionAmount || 0,
+          balancePayable: linkedLh.balancePayable || 0,
+        },
+      };
+    }
+
+    if (!nextOwnerName) {
+      nextOwnerName = ownerNameByTruck.get(normalizeTruckRegNo(nextTruckNo)) || '';
+    }
+
+    const fromStateInf = inferGstStateCodeAndName({
+      gstin: origCn.consignorGstin || '',
+      stateCode: fromPinInfo.stateCode,
+      state: origCn.fromState || fromPinInfo.stateName || cnorParty?.stateName,
+      city: fromCity,
+      address: origCn.consignorAddress,
+    });
+    const toStateInf = inferGstStateCodeAndName({
+      gstin: origCn.consigneeGstin || '',
+      stateCode: toPinInfo.stateCode,
+      state: origCn.toState || toPinInfo.stateName || cneeParty?.stateName,
+      city: toCity,
+      address: origCn.consigneeAddress,
+    });
+    const fromState = origCn.fromState || fromStateInf.formatted || fromPinInfo.formattedState || '19 - West Bengal';
+    const toState = origCn.toState || toStateInf.formatted || toPinInfo.formattedState || '';
+
+    const deliveryOffice = (!isDeliveryFlagPlaceholder(origCn.deliveryOffice) ? origCn.deliveryOffice || '' : '') || toCity;
+    const deliverAt = (!isDeliveryFlagPlaceholder(origCn.deliverAt) ? origCn.deliverAt || '' : '') || toCity;
+
+    // E-Way Bill, Kanta/Weighbridge Slip & Insurance/Statutory repair
+    const ewayBillNo =
+      origCn.ewayBillNo ||
+      pickStr(mergedSource, ['eway', 'ewbno', 'ewaybill', 'ewb', 'ewayno']) ||
+      '';
+    const ewayBillDate =
+      origCn.ewayBillDate ||
+      normOptionalDate(pickStr(mergedSource, ['ewbdate', 'ewbdt', 'ewaydate', 'ewaydt', 'ewbissdt'])) ||
+      (ewayBillNo && origCn.cnDate ? origCn.cnDate : '');
+    const ewayBillValidUpto =
+      origCn.ewayBillValidUpto ||
+      normOptionalDate(pickStr(mergedSource, ['ewbvalid', 'ewbvaliddt', 'ewbexp', 'ewayvalid', 'validupto', 'ewbupto', 'ewbexpdt'])) ||
+      '';
+    const ewayPlace = origCn.ewayPlace || pickStr(mergedSource, ['ewbplace', 'ewayplace', 'dispatchplace']) || fromCity;
+    const ewayPinCode =
+      origCn.ewayPinCode ||
+      extractPinFromStrings(pickStr(mergedSource, ['ewbpin', 'ewaypin']), fromPinCode) ||
+      fromPinCode;
+
+    let ewbExtensions = Array.isArray(origCn.ewbExtensions) ? [...origCn.ewbExtensions] : [];
+    if (ewbExtensions.length === 0) {
+      const extDt = normOptionalDate(pickStr(mergedSource, ['ewbextdt', 'extdt', 'extdate', 'extendeddt']));
+      const extValid = normOptionalDate(pickStr(mergedSource, ['ewbextvalid', 'extvalid', 'ewbextupto', 'extupto']));
+      const extNo = pickNum(mergedSource, ['ewbextno', 'extno']);
+      const extReason = pickStr(mergedSource, ['ewbextrsn', 'extreason', 'extrsn']);
+      if (extDt || extValid || extNo > 0) {
+        ewbExtensions.push({
+          extNo: extNo > 0 ? extNo : 1,
+          extendedDate: extDt || ewayBillDate || origCn.cnDate || '',
+          validUpto: extValid || ewayBillValidUpto,
+          ...(extReason ? { reason: extReason } : {}),
+        });
+      } else if (ewayBillNo && ewayBillValidUpto && ewayBillDate && ewayBillValidUpto !== ewayBillDate) {
+        ewbExtensions.push({
+          extNo: 1,
+          extendedDate: ewayBillDate,
+          validUpto: ewayBillValidUpto,
+          reason: 'Imported E-Way Bill Validity',
+        });
+      }
+    }
+
+    const kantaSlipNo =
+      origCn.kantaSlipNo ||
+      pickStr(mergedSource, ['kantano', 'kantaslip', 'kantaslipno', 'katano', 'kataslip', 'wbslipno', 'wbno', 'slipno']) ||
+      '';
+    const kantaLoadedWt =
+      Number(origCn.kantaLoadedWt || 0) ||
+      pickNum(mergedSource, ['loadwt', 'loadedwt', 'kantaloadwt', 'klwt', 'grosskanta', 'wbloadwt']);
+    const kantaUnloadedWt =
+      Number(origCn.kantaUnloadedWt || 0) ||
+      pickNum(mergedSource, ['unloadwt', 'unloadedwt', 'kantaunloadwt', 'kuwt', 'unldwt', 'wbunloadwt']);
+    const explicitKantaShortWt =
+      Number(origCn.kantaShortageWt || 0) ||
+      pickNum(mergedSource, ['shortwt', 'shortagewt', 'kantashortwt', 'kswt', 'shortagemt']);
+    const kantaShortageWt =
+      explicitKantaShortWt > 0
+        ? explicitKantaShortWt
+        : kantaLoadedWt > 0 && kantaUnloadedWt > 0
+          ? Math.max(0, Math.round((kantaLoadedWt - kantaUnloadedWt) * 1000) / 1000)
+          : 0;
+    const kantaDate = normOptionalDate(pickStr(mergedSource, ['kantadt', 'slipdt', 'wbdt', 'katadt'])) || origCn.cnDate || '';
+    let kantaSlips: KantaSlipRow[] = Array.isArray(origCn.kantaSlips) ? [...origCn.kantaSlips] : [];
+    if (kantaSlips.length === 0 && (kantaSlipNo || kantaLoadedWt > 0 || kantaUnloadedWt > 0 || kantaShortageWt > 0)) {
+      kantaSlips = [
+        {
+          slipNo: (kantaSlipNo || 'SLIP-1').toUpperCase(),
+          slipDate: kantaDate,
+          loadedWtMt: kantaLoadedWt,
+          unloadedWtMt: kantaUnloadedWt,
+          shortageWtMt: kantaShortageWt,
+        },
+      ];
+    }
+
+    const insurancePolicyNo =
+      origCn.insurancePolicyNo ||
+      pickStr(mergedSource, ['policyno', 'polno', 'insno', 'inspolicy', 'inspolno', 'policynos']) ||
+      '';
+    const insurancePolicyDate =
+      origCn.insurancePolicyDate ||
+      normOptionalDate(pickStr(mergedSource, ['policydt', 'policydate', 'poldt', 'insdt', 'insdate'])) ||
+      '';
+    const insuranceAmount =
+      Number(origCn.insuranceAmount || 0) ||
+      roundPaise(pickNum(mergedSource, ['insamt', 'insamount', 'insuredamt', 'policyamt', 'insval']));
+    const insuranceCo =
+      origCn.insuranceCo ||
+      String(ed.insuranceCo || '') ||
+      pickStr(mergedSource, ['insco', 'inscomp', 'insuranceco', 'inscompany', 'insurer']) ||
+      '';
+    const insuranceStatus =
+      insurancePolicyNo
+        ? `Insured (Policy: ${insurancePolicyNo})`
+        : insuranceAmount > 0 || insuranceCo
+          ? 'Consignment Insured'
+          : origCn.insuranceStatus || 'The Customer has not insured the consignment';
+    const rawRiskBy = pickStr(mergedSource, ['risk', 'riskby', 'risktakenby']).toUpperCase();
+    const origRisk: 'O' | 'C' | 'I' | undefined =
+      origCn.riskTakenBy === 'C' || origCn.riskTakenBy === 'I' || origCn.riskTakenBy === 'O'
+        ? origCn.riskTakenBy
+        : undefined;
+    const riskTakenBy: 'O' | 'C' | 'I' =
+      origRisk ||
+      (rawRiskBy === 'C' || rawRiskBy.includes('CARRIER')
+        ? 'C'
+        : rawRiskBy === 'I' || rawRiskBy.includes('INSUR') || insurancePolicyNo || insuranceAmount > 0
+          ? 'I'
+          : 'O');
+    const consignorHsn =
+      origCn.consignorHsn ||
+      String(ed.consignorHsn || ed.primaryHsn || '') ||
+      pickStr(mergedSource, ['cnorhsn', 'hsn', 'hsncode']);
+    const consigneeHsn =
+      origCn.consigneeHsn ||
+      String(ed.consigneeHsn || '') ||
+      pickStr(mergedSource, ['cneehsn']) ||
+      consignorHsn;
+    if (insuranceCo && !extraDataNext.insuranceCo) {
+      extraDataNext = { ...extraDataNext, insuranceCo };
+    }
+    if (consignorHsn && !extraDataNext.consignorHsn) {
+      extraDataNext = { ...extraDataNext, consignorHsn, primaryHsn: extraDataNext.primaryHsn || consignorHsn };
+    }
+    if (consigneeHsn && !extraDataNext.consigneeHsn) {
+      extraDataNext = { ...extraDataNext, consigneeHsn };
+    }
+
+    if (
+      (ewayBillValidUpto && !origCn.ewayBillValidUpto) ||
+      (kantaSlipNo && !origCn.kantaSlipNo) ||
+      (kantaLoadedWt > 0 && !origCn.kantaLoadedWt) ||
+      (insurancePolicyNo && !origCn.insurancePolicyNo) ||
+      (insuranceAmount > 0 && !origCn.insuranceAmount) ||
+      (insuranceCo && !origCn.insuranceCo)
+    ) {
+      kantaInsuranceEwbRepairedCount += 1;
+    }
+
+    if (
+      toCity !== origCn.toCity ||
+      (!origCn.toState && toState) ||
+      (!origCn.toPinCode && toPinCode)
+    ) {
+      cityPinRepairedCount += 1;
+    }
+
+    return {
+      ...origCn,
+      ...(nextRefCnNo ? { refCnNo: nextRefCnNo } : {}),
+      ...(nextIsChallanAttached !== undefined ? { isChallanAttached: nextIsChallanAttached } : {}),
+      deliveryOffice,
+      deliverAt,
+      ...(origCn.consignorPinCode || fromPinInfo.pin ? { consignorPinCode: origCn.consignorPinCode || fromPinInfo.pin } : {}),
+      ...(origCn.consigneePinCode || toPinInfo.pin ? { consigneePinCode: origCn.consigneePinCode || toPinInfo.pin } : {}),
+      ...(consignorHsn ? { consignorHsn } : {}),
+      ...(consigneeHsn ? { consigneeHsn } : {}),
+      rateMode,
+      ratePerUnit,
+      nettWeight,
+      grossWeight,
+      chargedWeight,
+      loadingCharge,
+      unloadingCharge,
+      returnLorryCharge,
+      sttCharge,
+      otherCharge,
+      totalFreight,
+      paidAmount,
+      toPayAmount,
+      ...(ewayBillNo ? { ewayBillNo } : {}),
+      ...(ewayBillDate ? { ewayBillDate } : {}),
+      ...(ewayBillValidUpto ? { ewayBillValidUpto } : {}),
+      ...(ewayPlace ? { ewayPlace } : {}),
+      ...(ewayPinCode ? { ewayPinCode } : {}),
+      ...(ewbExtensions.length > 0 ? { ewbExtensions, hasMultiEwayBill: true } : {}),
+      ...(kantaSlipNo ? { kantaSlipNo } : {}),
+      ...(kantaLoadedWt > 0 ? { kantaLoadedWt } : {}),
+      ...(kantaUnloadedWt > 0 ? { kantaUnloadedWt } : {}),
+      ...(kantaShortageWt > 0 ? { kantaShortageWt } : {}),
+      ...(kantaSlips.length > 0 ? { kantaSlips, hasMultiKanta: kantaSlips.length > 1 } : {}),
+      ...(insurancePolicyNo ? { insurancePolicyNo } : {}),
+      ...(insurancePolicyDate ? { insurancePolicyDate } : {}),
+      ...(insuranceAmount > 0 ? { insuranceAmount } : {}),
+      ...(insuranceCo ? { insuranceCo } : {}),
+      insuranceStatus,
+      riskTakenBy,
+      truckNo: nextTruckNo,
+      fromCity,
+      ...(fromPinCode ? { fromPinCode } : {}),
+      ...(fromState ? { fromState } : {}),
+      ...(origCn.originGstStateCode || fromStateInf.code ? { originGstStateCode: origCn.originGstStateCode || fromStateInf.code } : {}),
+      toCity,
+      ...(toPinCode ? { toPinCode } : {}),
+      ...(toState ? { toState } : {}),
+      ...(origCn.destGstStateCode || toStateInf.code ? { destGstStateCode: origCn.destGstStateCode || toStateInf.code } : {}),
+      ...(nextOwnerName ? { ownerName: nextOwnerName } : {}),
+      ...(nextBrokerName ? { brokerName: nextBrokerName } : {}),
+      ...(nextDriverName ? { driverName: nextDriverName } : {}),
+      ...(nextDriverMobile ? { driverMobile: nextDriverMobile } : {}),
+      ...(nextDriverDlNo ? { driverDlNo: nextDriverDlNo } : {}),
+      extra_data: extraDataNext,
+    };
+  });
+
+  const repairedConsignmentIds: string[] = [];
+  (params.consignments || []).forEach((before, i) => {
+    const after = repairedConsignments[i];
+    if (after && JSON.stringify(before) !== JSON.stringify(after)) {
+      repairedConsignmentIds.push(after.id);
+    }
+  });
+
+  const repairedLorryHireIds: string[] = [];
+  (params.lorryHires || []).forEach((before, i) => {
+    const after = repairedLorryHires[i];
+    if (after && JSON.stringify(before) !== JSON.stringify(after)) {
+      repairedLorryHireIds.push(after.id);
+    }
+  });
+
+  return {
+    consignments: repairedConsignments,
+    lorryHires: repairedLorryHires,
+    repairedConsignmentIds,
+    repairedLorryHireIds,
+    linkedPairsCount,
+    weightFreightRepairedCount,
+    cityPinRepairedCount,
+    kantaInsuranceEwbRepairedCount,
+    bankAutoFilledCount,
+  };
+}
+

@@ -5,6 +5,9 @@ import {
 } from 'firebase/firestore';
 import {
   AutoCollectedOldDataResult,
+  linkAndRepairConsignmentsAndLorryHires,
+  loadRawDbfArchiveFromIdb,
+  RawDbfTableDump,
 } from './foxproDbfImport';
 import {
   sealBackupPayloadWithSha256,
@@ -1294,3 +1297,67 @@ export function buildMigrationEngineReportText(res: MigrationExecutionResult): s
   }
   return lines.join('\n');
 }
+
+export interface ResyncRepairOutput {
+  changedConsignments: ConsignmentNote[];
+  changedLorryHires: LorryHire[];
+  totalConsignmentsScanned: number;
+  totalLorryHiresScanned: number;
+  linkedPairsCount: number;
+  weightFreightRepairedCount: number;
+  cityPinRepairedCount: number;
+  kantaInsuranceEwbRepairedCount: number;
+  bankAutoFilledCount: number;
+  rawTablesUsedCount: number;
+}
+
+/**
+ * Re-applies weights/freight valuation, destination city & 6-digit PIN lookup,
+ * E-Way Bill, Kanta/Weighbridge Slip, Insurance & Statutory codes, Owner Bank auto-fill,
+ * and CN/LR <-> Challan/LorryHire cross-linking directly onto already-imported
+ * live ERP ConsignmentNote and LorryHire records using cached raw DBF tables (if any)
+ * and existing extra_data, without re-uploading the 95 MB ZIP.
+ */
+export async function prepareResyncedMappedBiltyAndLorryHireRecords(params: {
+  consignments: ConsignmentNote[];
+  lorryHires: LorryHire[];
+  parties?: Party[];
+  vehicles?: Vehicle[];
+  drivers?: Driver[];
+  rawTables?: RawDbfTableDump[];
+}): Promise<ResyncRepairOutput> {
+  let rawTables = params.rawTables && params.rawTables.length > 0 ? params.rawTables : [];
+  if (rawTables.length === 0) {
+    try {
+      rawTables = await loadRawDbfArchiveFromIdb();
+    } catch {
+      rawTables = [];
+    }
+  }
+
+  const repaired = linkAndRepairConsignmentsAndLorryHires({
+    consignments: params.consignments || [],
+    lorryHires: params.lorryHires || [],
+    parties: params.parties || [],
+    vehicles: params.vehicles || [],
+    drivers: params.drivers || [],
+    rawTables,
+  });
+
+  const changedCnIdSet = new Set(repaired.repairedConsignmentIds);
+  const changedLhIdSet = new Set(repaired.repairedLorryHireIds);
+
+  return {
+    changedConsignments: repaired.consignments.filter((c) => changedCnIdSet.has(c.id)),
+    changedLorryHires: repaired.lorryHires.filter((l) => changedLhIdSet.has(l.id)),
+    totalConsignmentsScanned: repaired.consignments.length,
+    totalLorryHiresScanned: repaired.lorryHires.length,
+    linkedPairsCount: repaired.linkedPairsCount,
+    weightFreightRepairedCount: repaired.weightFreightRepairedCount,
+    cityPinRepairedCount: repaired.cityPinRepairedCount,
+    kantaInsuranceEwbRepairedCount: repaired.kantaInsuranceEwbRepairedCount,
+    bankAutoFilledCount: repaired.bankAutoFilledCount,
+    rawTablesUsedCount: rawTables.length,
+  };
+}
+
