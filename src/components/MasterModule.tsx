@@ -91,6 +91,7 @@ import { useDebouncedValue } from '../hooks/useDebounce';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { SearchableSelect } from './SearchableSelect';
 import { EditableSearchSelect } from './EditableSearchSelect';
+import { UnlimitedSearchMultiSelect } from './UnlimitedSearchMultiSelect';
 import {
   EntityQuickPreviewCard,
   extractCityFromAddress,
@@ -114,6 +115,14 @@ import { dataUrlToFile } from '../lib/cameraHelper';
 import { computeTallyRoleLedger, LedgerRoleType, TallyLedgerStatement } from '../lib/tallyLedgerEngine';
 import { MultiRoleEntitySelector } from './MultiRoleEntitySelector';
 import { compareDocNumbersNaturally } from '../lib/dedupeAndSort';
+import {
+  countMasterEntityReferences,
+  validateBrokerMasterInput,
+  validateDriverMasterInput,
+  validateOwnerMasterInput,
+  validatePartyMasterInput,
+  validateVehicleMasterInput,
+} from '../lib/masterValidation';
 
 export type MasterTabId = 'parties' | 'owners' | 'brokers' | 'vehicles' | 'drivers';
 type KycEntityRole = 'Lorry Owner' | 'Broker' | 'Vehicle' | 'Driver';
@@ -307,8 +316,14 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const [oPan, setOPan] = useState('');
   const [oGstin, setOGstin] = useState('');
   const [oBankName, setOBankName] = useState('');
+  const [oBankAddress, setOBankAddress] = useState('');
   const [oBankAcc, setOBankAcc] = useState('');
   const [oBankIfsc, setOBankIfsc] = useState('');
+  const [oVoterId, setOVoterId] = useState('');
+  const [oEditName, setOEditName] = useState('');
+  const [oSaveYn, setOSaveYn] = useState<'Y' | 'N'>('Y');
+  const [oShowOtherDetails, setOShowOtherDetails] = useState(false);
+  const [oMultiSelections, setOMultiSelections] = useState<Record<string, string[]>>({});
   const [oOpening, setOOpening] = useState('0');
 
   // Broker form + Inline Edit state
@@ -327,8 +342,15 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const [bAadhaar, setBAadhaar] = useState('');
   const [bPan, setBPan] = useState('');
   const [bBankName, setBBankName] = useState('');
+  const [bBankAddress, setBBankAddress] = useState('');
   const [bBankAcc, setBBankAcc] = useState('');
   const [bBankIfsc, setBBankIfsc] = useState('');
+  const [bVoterId, setBVoterId] = useState('');
+  const [bContactPerson, setBContactPerson] = useState('');
+  const [bEditName, setBEditName] = useState('');
+  const [bSaveYn, setBSaveYn] = useState<'Y' | 'N'>('Y');
+  const [bShowOtherDetails, setBShowOtherDetails] = useState(false);
+  const [bMultiSelections, setBMultiSelections] = useState<Record<string, string[]>>({});
   const [bOpening, setBOpening] = useState('0');
 
   // Vehicle (Lorry Register) form + Inline Edit state
@@ -349,6 +371,21 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const [vRc, setVRc] = useState('');
   const [vRoadTax, setVRoadTax] = useState('');
   const [vPuc, setVPuc] = useState('');
+  const [vRegDate, setVRegDate] = useState('');
+  const [vSelfOrMarket, setVSelfOrMarket] = useState<'S' | 'M' | ''>('S');
+  const [vTdsDeclaration, setVTdsDeclaration] = useState<'Y' | 'N' | ''>('N');
+  const [vRoadTaxNo, setVRoadTaxNo] = useState('');
+  const [vInsCompany, setVInsCompany] = useState('');
+  const [vInsCertNo, setVInsCertNo] = useState('');
+  const [vPermitNo, setVPermitNo] = useState('');
+  const [vPermitValidFrom, setVPermitValidFrom] = useState('');
+  const [vFitCertNo, setVFitCertNo] = useState('');
+  const [vPucCertNo, setVPucCertNo] = useState('');
+  const [vOwnerPan, setVOwnerPan] = useState('');
+  const [vOwnerAddr, setVOwnerAddr] = useState('');
+  const [vSaveYn, setVSaveYn] = useState<'Y' | 'N'>('Y');
+  const [vShowOtherDetails, setVShowOtherDetails] = useState(false);
+  const [vMultiSelections, setVMultiSelections] = useState<Record<string, string[]>>({});
 
   // Driver form + Inline Edit state
   const [editingDriverId, setEditingDriverId] = useState<string | null>(null);
@@ -366,8 +403,14 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const [dAadhaar, setDAadhaar] = useState('');
   const [dPan, setDPan] = useState('');
   const [dBankName, setDBankName] = useState('');
+  const [dBankAddress, setDBankAddress] = useState('');
   const [dBankAcc, setDBankAcc] = useState('');
   const [dBankIfsc, setDBankIfsc] = useState('');
+  const [dVoterId, setDVoterId] = useState('');
+  const [dEditName, setDEditName] = useState('');
+  const [dSaveYn, setDSaveYn] = useState<'Y' | 'N'>('Y');
+  const [dShowOtherDetails, setDShowOtherDetails] = useState(false);
+  const [dMultiSelections, setDMultiSelections] = useState<Record<string, string[]>>({});
 
   // Attached KYC document scan previews + USB Scanner Auto-Watch state for all 4 KYC sheets
   const [oKycImg, setOKycImg] = useState('');
@@ -611,14 +654,20 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setOPan('');
     setOGstin('');
     setOBankName('');
+    setOBankAddress('');
     setOBankAcc('');
     setOBankIfsc('');
+    setOVoterId('');
+    setOEditName('');
+    setOSaveYn('Y');
+    setOMultiSelections({});
     setOOpening('0');
     setOKycImg('');
   };
 
   const loadOwnerForEdit = (o: Party) => {
     const first = o.firstOwnerName || o.name || '';
+    const extra = (o.extra_data || {}) as Record<string, unknown>;
     setEditingOwnerId(o.id);
     setPickerOwnerId(o.id);
     setPickerOwnerText(o.name || first);
@@ -653,8 +702,17 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setOPan(o.pan || '');
     setOGstin(o.gstin || '');
     setOBankName(o.bankName || '');
+    setOBankAddress(typeof extra.bankAddress === 'string' ? extra.bankAddress : '');
     setOBankAcc(o.bankAccountNo || '');
     setOBankIfsc(o.bankIfsc || '');
+    setOVoterId(typeof extra.voterId === 'string' ? extra.voterId : '');
+    setOEditName(typeof extra.editName === 'string' ? extra.editName : first);
+    setOSaveYn('Y');
+    const savedMulti =
+      extra.multiFieldValues && typeof extra.multiFieldValues === 'object'
+        ? (extra.multiFieldValues as Record<string, string[]>)
+        : {};
+    setOMultiSelections(savedMulti);
     setOOpening(String(o.openingBalance ?? 0));
   };
 
@@ -676,8 +734,14 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setBAadhaar('');
     setBPan('');
     setBBankName('');
+    setBBankAddress('');
     setBBankAcc('');
     setBBankIfsc('');
+    setBVoterId('');
+    setBContactPerson('');
+    setBEditName('');
+    setBSaveYn('Y');
+    setBMultiSelections({});
     setBOpening('0');
     setBKycImg('');
   };
@@ -701,8 +765,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setBAadhaar(b.aadhaarNo || '');
     setBPan(b.pan || '');
     setBBankName(b.bankName || '');
+    const extra = (b.extra_data || {}) as Record<string, unknown>;
+    setBBankAddress(typeof extra.bankAddress === 'string' ? extra.bankAddress : '');
     setBBankAcc(b.bankAccountNo || '');
     setBBankIfsc(b.bankIfsc || '');
+    setBVoterId(typeof extra.voterId === 'string' ? extra.voterId : '');
+    setBContactPerson(typeof extra.contactPerson === 'string' ? extra.contactPerson : '');
+    setBEditName(typeof extra.editName === 'string' ? extra.editName : '');
+    setBSaveYn('Y');
+    const savedMulti =
+      extra.multiFieldValues && typeof extra.multiFieldValues === 'object' && !Array.isArray(extra.multiFieldValues)
+        ? (() => {
+            const cleaned: Record<string, string[]> = {};
+            for (const [k, val] of Object.entries(extra.multiFieldValues as Record<string, unknown>)) {
+              if (Array.isArray(val)) {
+                cleaned[k] = val.map((x) => String(x || '').trim()).filter(Boolean);
+              }
+            }
+            return cleaned;
+          })()
+        : {};
+    setBMultiSelections(savedMulti);
     setBOpening(String(b.openingBalance ?? 0));
   };
 
@@ -726,6 +809,20 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setVRc('');
     setVRoadTax('');
     setVPuc('');
+    setVRegDate('');
+    setVSelfOrMarket('S');
+    setVTdsDeclaration('N');
+    setVRoadTaxNo('');
+    setVInsCompany('');
+    setVInsCertNo('');
+    setVPermitNo('');
+    setVPermitValidFrom('');
+    setVFitCertNo('');
+    setVPucCertNo('');
+    setVOwnerPan('');
+    setVOwnerAddr('');
+    setVSaveYn('Y');
+    setVMultiSelections({});
     setVKycImg('');
   };
 
@@ -749,6 +846,37 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setVRc(v.rcExpiry || '');
     setVRoadTax(v.roadTaxExpiry || '');
     setVPuc(v.pucExpiry || '');
+    const extra = (v.extra_data || {}) as Record<string, unknown>;
+    setVRegDate(typeof extra.registrationDate === 'string' ? extra.registrationDate : '');
+    setVSelfOrMarket(
+      extra.selfOrMarket === 'M' ? 'M' : extra.selfOrMarket === 'S' ? 'S' : 'S'
+    );
+    setVTdsDeclaration(
+      extra.tdsDeclaration === 'Y' ? 'Y' : extra.tdsDeclaration === 'N' ? 'N' : 'N'
+    );
+    setVRoadTaxNo(typeof extra.roadTaxTokenNo === 'string' ? extra.roadTaxTokenNo : '');
+    setVInsCompany(typeof extra.insuranceCompany === 'string' ? extra.insuranceCompany : '');
+    setVInsCertNo(typeof extra.insuranceCertNo === 'string' ? extra.insuranceCertNo : '');
+    setVPermitNo(typeof extra.permitNo === 'string' ? extra.permitNo : '');
+    setVPermitValidFrom(typeof extra.permitValidFrom === 'string' ? extra.permitValidFrom : '');
+    setVFitCertNo(typeof extra.fitnessCertNo === 'string' ? extra.fitnessCertNo : '');
+    setVPucCertNo(typeof extra.pollutionCertNo === 'string' ? extra.pollutionCertNo : '');
+    setVOwnerPan(typeof extra.ownerPan === 'string' ? extra.ownerPan : '');
+    setVOwnerAddr(typeof extra.ownerAddress === 'string' ? extra.ownerAddress : '');
+    setVSaveYn('Y');
+    const savedMulti =
+      extra.multiFieldValues && typeof extra.multiFieldValues === 'object' && !Array.isArray(extra.multiFieldValues)
+        ? (() => {
+            const cleaned: Record<string, string[]> = {};
+            for (const [k, val] of Object.entries(extra.multiFieldValues as Record<string, unknown>)) {
+              if (Array.isArray(val)) {
+                cleaned[k] = val.map((x) => String(x || '').trim()).filter(Boolean);
+              }
+            }
+            return cleaned;
+          })()
+        : {};
+    setVMultiSelections(savedMulti);
   };
 
   const resetDriverForm = () => {
@@ -769,8 +897,13 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setDAadhaar('');
     setDPan('');
     setDBankName('');
+    setDBankAddress('');
     setDBankAcc('');
     setDBankIfsc('');
+    setDVoterId('');
+    setDEditName('');
+    setDSaveYn('Y');
+    setDMultiSelections({});
     setDKycImg('');
   };
 
@@ -793,8 +926,25 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     setDAadhaar(d.aadhaarNo || '');
     setDPan(d.panNo || '');
     setDBankName(d.bankName || '');
+    const extraData = (d.extra_data || {}) as Record<string, unknown>;
+    setDBankAddress(typeof extraData.bankAddress === 'string' ? extraData.bankAddress : '');
     setDBankAcc(d.bankAccountNo || '');
     setDBankIfsc(d.bankIfsc || '');
+    setDVoterId(typeof extraData.voterId === 'string' ? extraData.voterId : '');
+    setDEditName(typeof extraData.editName === 'string' ? extraData.editName : '');
+    setDSaveYn('Y');
+    const savedMulti = extraData.multiFieldValues;
+    if (savedMulti && typeof savedMulti === 'object' && !Array.isArray(savedMulti)) {
+      const cleaned: Record<string, string[]> = {};
+      for (const [k, val] of Object.entries(savedMulti as Record<string, unknown>)) {
+        if (Array.isArray(val)) {
+          cleaned[k] = val.map((x) => String(x || '').trim()).filter(Boolean);
+        }
+      }
+      setDMultiSelections(cleaned);
+    } else {
+      setDMultiSelections({});
+    }
   };
 
   const handleSeparatePartiesInline = async () => {
@@ -827,22 +977,43 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
   const handleSaveParty = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pName.trim() || readOnly) return;
-    const guard = validateAndNormalizeContact({
-      phone: pPhone,
-      email: pEmail,
+    const op = Number(pOpening) || 0;
+    const validation = validatePartyMasterInput({
+      existingParties: parties,
+      excludeId: editingPartyId,
+      activeFy,
+      partyCode: pCode,
+      name: pName,
+      partyType: pType,
+      address: pAddr,
+      city: pCity,
+      pinCode: pPinCode,
+      country: pCountry,
       gstin: pGstin,
       pan: pPan,
+      phone: pPhone,
+      email: pEmail,
+      contactPerson: pContactPerson,
+      openingBalance: op,
     });
-    if (!guard.isClean) {
+    if (!validation.ok || !validation.normalized) {
       playAlertBeep();
-      setPContactWarn(guard.warnings.join(' · '));
+      const msg = validation.errors.join(' · ');
+      setPContactWarn(msg);
+      setStatusMsg(`Blocked Save: ${msg}`);
       return;
     }
     setPContactWarn(null);
-    const op = Number(pOpening) || 0;
+    const norm = validation.normalized;
     const targetId = editingPartyId || makeSafeDocId('party');
     const isNew = !editingPartyId;
-    const inferredState = inferGstStateCodeAndName({ gstin: guard.normalizedGstin, address: pAddr.trim() });
+    const existingRecord = editingPartyId ? parties.find((p) => p.id === editingPartyId) : undefined;
+    const preservedCurrentBal = isNew
+      ? norm.openingBalance
+      : typeof existingRecord?.currentBalance === 'number'
+        ? existingRecord.currentBalance
+        : norm.openingBalance;
+    const inferredState = inferGstStateCodeAndName({ gstin: norm.gstin, address: norm.address });
     const finalStateCode = (pStateCode || inferredState.code || '').trim();
     const matchedStateOpt = GST_STATE_CODE_OPTIONS.find((s) => s.code === finalStateCode);
     const finalStateName = pStateName.trim() || matchedStateOpt?.name || inferredState.name || '';
@@ -850,23 +1021,23 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       'parties',
       targetId,
       {
-        partyCode: pCode.trim().toUpperCase(),
-        name: pName.trim(),
+        partyCode: norm.partyCode,
+        name: norm.name,
         partyType: pType,
-        address: pAddr.trim(),
-        city: (pCity.trim() || extractCityFromAddress(pAddr) || '').trim(),
-        pinCode: pPinCode.trim(),
+        address: norm.address,
+        city: (norm.city || extractCityFromAddress(norm.address) || '').trim(),
+        pinCode: norm.pinCode,
         country: pCountry,
         gstStateCode: finalStateCode,
         gstStateName: finalStateName,
-        gstin: guard.normalizedGstin,
-        pan: guard.normalizedPan,
-        phone: guard.normalizedPhone,
-        email: guard.normalizedEmail,
-        contactPerson: pContactPerson.trim(),
+        gstin: norm.gstin,
+        pan: norm.pan,
+        phone: norm.phone,
+        email: norm.email,
+        contactPerson: norm.contactPerson,
         preferredChannel: pPreferredChannel,
-        openingBalance: op,
-        currentBalance: op,
+        openingBalance: norm.openingBalance,
+        currentBalance: preservedCurrentBal,
         balanceType: pBalType,
         ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
@@ -874,161 +1045,265 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Party "${pName.trim()}" cleanly.`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Party "${norm.name}" cleanly.`);
     resetPartyForm();
   };
 
   const handleSaveOwner = async (e: React.FormEvent) => {
     e.preventDefault();
-    const primaryOwnerName = (oFirstOwner.trim() || oName.trim());
-    if (!primaryOwnerName || readOnly) return;
-    if (oGstin.trim()) {
-      const gstCheck = validateIndianGstin(oGstin);
-      if (!gstCheck.valid) {
-        playAlertBeep();
-        setStatusMsg(`Blocked Save: Lorry Owner GSTIN invalid — ${gstCheck.error}`);
-        return;
-      }
+    if (oSaveYn !== 'Y') {
+      setStatusMsg('Save (Y/N) is set to "N". Change Save (Y/N) to "Y" to save Lorry Owner record.');
+      return;
     }
+    const primaryOwnerName = (oFirstOwner.trim() || oName.trim());
+    if (!primaryOwnerName || readOnly || blockLocks.owners) return;
     const op = Number(oOpening) || 0;
+    const activeCoOwners =
+      oMode === 'M'
+        ? oAdditionalOwners.filter((ao) => ao.ownerName.trim() || ao.deedNo.trim())
+        : [];
+    const validation = validateOwnerMasterInput({
+      existingParties: parties,
+      excludeId: editingOwnerId,
+      activeFy,
+      primaryOwnerName,
+      transportName: oTransportName,
+      secondOwnerName: oSecondOwner,
+      deedNo: oDeedNo,
+      phone: oPhone,
+      address: oAddr,
+      pinCode: oPinCode,
+      country: oCountry,
+      aadhaarNo: oAadhaar,
+      pan: oPan,
+      gstin: oGstin,
+      bankName: oBankName,
+      bankAccountNo: oBankAcc,
+      bankIfsc: oBankIfsc,
+      tdsRatePct: Number(oTdsPct) || 0,
+      openingBalance: op,
+      additionalOwners: activeCoOwners,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setStatusMsg(`Blocked Save (Lorry Owner): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const targetId = editingOwnerId || makeSafeDocId('own');
     const isNew = !editingOwnerId;
+    const existingRecord = editingOwnerId ? parties.find((p) => p.id === editingOwnerId) : undefined;
+    const preservedCurrentBal = isNew
+      ? norm.openingBalance
+      : typeof existingRecord?.currentBalance === 'number'
+        ? existingRecord.currentBalance
+        : norm.openingBalance;
+    const prevExtra = (existingRecord?.extra_data || {}) as Record<string, unknown>;
     await upsertDocument(
       'parties',
       targetId,
       {
-        name: primaryOwnerName,
-        transportName: oTransportName.trim(),
-        firstOwnerName: primaryOwnerName,
-        secondOwnerName: oSecondOwner.trim(),
-        deedNo: oDeedNo.trim().toUpperCase(),
+        name: norm.name,
+        transportName: norm.transportName,
+        firstOwnerName: norm.name,
+        secondOwnerName: norm.secondOwnerName,
+        deedNo: norm.deedNo,
         deedDate: oDeedDate,
         additionalOwners:
           oMode === 'M'
-            ? oAdditionalOwners
-                .filter((ao) => ao.ownerName.trim() || ao.deedNo.trim())
-                .slice(0, 20)
-                .map((ao) => ({
-                  ownerName: ao.ownerName.trim(),
-                  deedNo: ao.deedNo.trim().toUpperCase(),
-                  deedDate: ao.deedDate || '',
-                  pan: ao.pan.trim().toUpperCase(),
-                  phone: ao.phone.trim(),
-                  aadhaarNo: (ao.aadhaarNo || '').trim(),
-                  bankName: (ao.bankName || '').trim(),
-                  bankAccountNo: (ao.bankAccountNo || '').trim(),
-                  bankIfsc: (ao.bankIfsc || '').trim().toUpperCase(),
-                  tdsRatePct: Number(ao.tdsRatePct) || 0,
-                }))
+            ? activeCoOwners.map((ao) => ({
+                ownerName: ao.ownerName.trim(),
+                deedNo: ao.deedNo.trim().toUpperCase(),
+                deedDate: ao.deedDate || '',
+                pan: ao.pan.trim().toUpperCase(),
+                phone: ao.phone.trim(),
+                aadhaarNo: (ao.aadhaarNo || '').trim(),
+                bankName: (ao.bankName || '').trim(),
+                bankAccountNo: (ao.bankAccountNo || '').trim(),
+                bankIfsc: (ao.bankIfsc || '').trim().toUpperCase(),
+                tdsRatePct: Number(ao.tdsRatePct) || 0,
+              }))
             : [],
         roleMode: oMode,
-        tdsRatePct: Number(oTdsPct) || 0,
+        tdsRatePct: norm.tdsRatePct,
         partyType: 'TruckOwner',
-        phone: oPhone.trim(),
-        address: oAddr.trim(),
-        pinCode: oPinCode.trim(),
+        phone: norm.phone,
+        address: norm.address,
+        pinCode: norm.pinCode,
         country: oCountry,
-        aadhaarNo: oAadhaar.trim(),
-        pan: oPan.trim().toUpperCase(),
-        gstin: oGstin.trim().toUpperCase(),
-        bankName: oBankName.trim(),
-        bankAccountNo: oBankAcc.trim(),
-        bankIfsc: oBankIfsc.trim().toUpperCase(),
+        aadhaarNo: norm.aadhaarNo,
+        pan: norm.pan,
+        gstin: norm.gstin,
+        bankName: norm.bankName,
+        bankAccountNo: norm.bankAccountNo,
+        bankIfsc: norm.bankIfsc,
         email: '',
-        openingBalance: op,
-        currentBalance: op,
+        openingBalance: norm.openingBalance,
+        currentBalance: preservedCurrentBal,
         balanceType: 'Cr',
+        extra_data: {
+          ...prevExtra,
+          voterId: oVoterId.trim().toUpperCase(),
+          bankAddress: oBankAddress.trim(),
+          editName: oEditName.trim(),
+          multiFieldValues: oMultiSelections,
+        },
         ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Lorry Owner "${primaryOwnerName}" to OWNER.DBF.`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Lorry Owner "${norm.name}" to OWNER.DBF.`);
     resetOwnerForm();
   };
 
   const handleSaveBroker = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bName.trim() || readOnly) return;
-    if (bGstin.trim()) {
-      const gstCheck = validateIndianGstin(bGstin);
-      if (!gstCheck.valid) {
-        playAlertBeep();
-        setStatusMsg(`Blocked Save: Broker GSTIN invalid — ${gstCheck.error}`);
-        return;
-      }
+    if (bSaveYn !== 'Y') {
+      setStatusMsg('Save (Y/N) is set to "N". Change Save (Y/N) to "Y" to save Broker record.');
+      return;
     }
+    if (!bName.trim() || readOnly || blockLocks.brokers) return;
     const op = Number(bOpening) || 0;
+    const activeCoBrokers =
+      bMode === 'M'
+        ? bAdditionalBrokers.filter((ab) => ab.name.trim())
+        : [];
+    const validation = validateBrokerMasterInput({
+      existingParties: parties,
+      excludeId: editingBrokerId,
+      activeFy,
+      name: bName,
+      transportName: bTransportName,
+      phone: bPhone,
+      address: bAddr,
+      pinCode: bPinCode,
+      country: bCountry,
+      gstin: bGstin,
+      tradeLicenseNo: bTradeLicense,
+      aadhaarNo: bAadhaar,
+      pan: bPan,
+      bankName: bBankName,
+      bankAccountNo: bBankAcc,
+      bankIfsc: bBankIfsc,
+      tdsRatePct: Number(bTdsPct) || 0,
+      openingBalance: op,
+      additionalBrokers: activeCoBrokers,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setStatusMsg(`Blocked Save (Broker): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const targetId = editingBrokerId || makeSafeDocId('brk');
     const isNew = !editingBrokerId;
+    const existingRecord = editingBrokerId ? parties.find((p) => p.id === editingBrokerId) : undefined;
+    const preservedCurrentBal = isNew
+      ? norm.openingBalance
+      : typeof existingRecord?.currentBalance === 'number'
+        ? existingRecord.currentBalance
+        : norm.openingBalance;
+    const prevExtra = (existingRecord?.extra_data || {}) as Record<string, unknown>;
     await upsertDocument(
       'parties',
       targetId,
       {
-        name: bName.trim(),
-        transportName: bTransportName.trim(),
+        name: norm.name,
+        transportName: norm.transportName,
         partyType: 'Broker',
         roleMode: bMode,
-        tdsRatePct: Number(bTdsPct) || 0,
+        tdsRatePct: norm.tdsRatePct,
         additionalBrokers:
           bMode === 'M'
-            ? bAdditionalBrokers
-                .filter((ab) => ab.name.trim())
-                .slice(0, 20)
-                .map((ab) => ({
-                  name: ab.name.trim(),
-                  pan: (ab.pan || '').trim().toUpperCase(),
-                  mobile: (ab.mobile || '').trim(),
-                  bankName: (ab.bankName || '').trim(),
-                  bankAccountNo: (ab.bankAccountNo || '').trim(),
-                  bankIfsc: (ab.bankIfsc || '').trim().toUpperCase(),
-                  tdsRatePct: Number(ab.tdsRatePct) || 0,
-                }))
+            ? activeCoBrokers.map((ab) => ({
+                name: ab.name.trim(),
+                pan: (ab.pan || '').trim().toUpperCase(),
+                mobile: (ab.mobile || '').trim(),
+                bankName: (ab.bankName || '').trim(),
+                bankAccountNo: (ab.bankAccountNo || '').trim(),
+                bankIfsc: (ab.bankIfsc || '').trim().toUpperCase(),
+                tdsRatePct: Number(ab.tdsRatePct) || 0,
+              }))
             : [],
-        phone: bPhone.trim(),
-        address: bAddr.trim(),
-        pinCode: bPinCode.trim(),
+        phone: norm.phone,
+        address: norm.address,
+        pinCode: norm.pinCode,
         country: bCountry,
-        gstin: bGstin.trim().toUpperCase(),
-        tradeLicenseNo: bTradeLicense.trim().toUpperCase(),
-        aadhaarNo: bAadhaar.trim(),
-        pan: bPan.trim().toUpperCase(),
-        bankName: bBankName.trim(),
-        bankAccountNo: bBankAcc.trim(),
-        bankIfsc: bBankIfsc.trim().toUpperCase(),
+        gstin: norm.gstin,
+        tradeLicenseNo: norm.tradeLicenseNo,
+        aadhaarNo: norm.aadhaarNo,
+        pan: norm.pan,
+        bankName: norm.bankName,
+        bankAccountNo: norm.bankAccountNo,
+        bankIfsc: norm.bankIfsc,
         email: '',
-        openingBalance: op,
-        currentBalance: op,
+        openingBalance: norm.openingBalance,
+        currentBalance: preservedCurrentBal,
         balanceType: 'Cr',
+        extra_data: {
+          ...prevExtra,
+          voterId: bVoterId.trim().toUpperCase(),
+          contactPerson: bContactPerson.trim(),
+          bankAddress: bBankAddress.trim(),
+          editName: bEditName.trim(),
+          multiFieldValues: bMultiSelections,
+        },
         ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Broker "${bName.trim()}" to BROKER.DBF.`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Broker "${norm.name}" to BROKER.DBF.`);
     resetBrokerForm();
   };
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!vTruck.trim() || !vOwner.trim() || readOnly) return;
+    if (vSaveYn !== 'Y') {
+      setStatusMsg('Save (Y/N) is set to "N". Change Save (Y/N) to "Y" to save Vehicle record.');
+      return;
+    }
+    if (!vTruck.trim() || !vOwner.trim() || readOnly || blockLocks.vehicles) return;
+    const validation = validateVehicleMasterInput({
+      existingVehicles: vehicles,
+      excludeId: editingVehicleId,
+      activeFy,
+      truckNo: vTruck,
+      ownerName: vOwner,
+      ownerPhone: vPhone,
+      vehicleType: vType,
+      vehicleMake: vMake,
+      bodyType: vBodyType,
+      vehicleColor: vColor,
+      engineNo: vEngine,
+      chassisNo: vChassis,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setStatusMsg(`Blocked Save (Vehicle): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const targetId = editingVehicleId || makeSafeDocId('veh');
     const isNew = !editingVehicleId;
+    const existingRecord = editingVehicleId ? vehicles.find((v) => v.id === editingVehicleId) : undefined;
+    const prevExtra = (existingRecord?.extra_data || {}) as Record<string, unknown>;
     await upsertDocument(
       'vehicles',
       targetId,
       {
-        truckNo: vTruck.trim().toUpperCase(),
-        vehicleMake: vMake.trim(),
-        bodyType: vBodyType.trim(),
-        vehicleColor: vColor.trim(),
-        vehicleType: vType.trim() || vBodyType.trim(),
-        ownerName: vOwner.trim(),
-        ownerPhone: vPhone.trim(),
-        engineNo: vEngine.trim(),
-        chassisNo: vChassis.trim(),
+        truckNo: norm.truckNo,
+        vehicleMake: norm.vehicleMake,
+        bodyType: norm.bodyType,
+        vehicleColor: norm.vehicleColor,
+        vehicleType: norm.vehicleType || norm.bodyType,
+        ownerName: norm.ownerName,
+        ownerPhone: norm.ownerPhone,
+        engineNo: norm.engineNo,
+        chassisNo: norm.chassisNo,
         fitnessExpiry: vFit,
         insuranceExpiry: vIns,
         permitExpiry: vPermit,
@@ -1036,64 +1311,120 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         rcExpiry: vRc,
         roadTaxExpiry: vRoadTax,
         pucExpiry: vPuc,
+        extra_data: {
+          ...prevExtra,
+          registrationDate: vRegDate,
+          selfOrMarket: vSelfOrMarket || 'S',
+          tdsDeclaration: vTdsDeclaration || 'N',
+          roadTaxTokenNo: vRoadTaxNo.trim().toUpperCase(),
+          insuranceCompany: vInsCompany.trim(),
+          insuranceCertNo: vInsCertNo.trim().toUpperCase(),
+          permitNo: vPermitNo.trim().toUpperCase(),
+          permitValidFrom: vPermitValidFrom,
+          fitnessCertNo: vFitCertNo.trim().toUpperCase(),
+          pollutionCertNo: vPucCertNo.trim().toUpperCase(),
+          ownerPan: vOwnerPan.trim().toUpperCase(),
+          ownerAddress: vOwnerAddr.trim(),
+          multiFieldValues: vMultiSelections,
+        },
         ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Vehicle "${vTruck.trim().toUpperCase()}" to VEHICLE.DBF.`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Vehicle "${norm.truckNo}" to VEHICLE.DBF.`);
     resetVehicleForm();
   };
 
   const handleSaveDriver = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!dName.trim() || !dDl.trim() || !dExp || readOnly) return;
+    if (dSaveYn !== 'Y') {
+      setStatusMsg('Save (Y/N) is set to "N". Change Save (Y/N) to "Y" to save Driver record.');
+      return;
+    }
+    if (!dName.trim() || !dDl.trim() || !dExp || readOnly || blockLocks.drivers) return;
+    const activeCoDrivers =
+      dMode === 'M'
+        ? dAdditionalDrivers.filter((ad) => ad.name.trim())
+        : [];
+    const validation = validateDriverMasterInput({
+      existingDrivers: drivers,
+      excludeId: editingDriverId,
+      activeFy,
+      name: dName,
+      fatherName: dFatherName,
+      dlNo: dDl,
+      dlExpiry: dExp,
+      requireDlExpiry: true,
+      phone: dPhone,
+      address: dAddr,
+      pinCode: dPinCode,
+      country: dCountry,
+      aadhaarNo: dAadhaar,
+      panNo: dPan,
+      bankName: dBankName,
+      bankAccountNo: dBankAcc,
+      bankIfsc: dBankIfsc,
+      tdsRatePct: Number(dTdsPct) || 0,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setStatusMsg(`Blocked Save (Driver): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const targetId = editingDriverId || makeSafeDocId('drv');
     const isNew = !editingDriverId;
+    const existingRecord = editingDriverId ? drivers.find((d) => d.id === editingDriverId) : undefined;
+    const prevExtra = (existingRecord?.extra_data || {}) as Record<string, unknown>;
     await upsertDocument(
       'drivers',
       targetId,
       {
-        name: dName.trim(),
-        fatherName: dFatherName.trim(),
+        name: norm.name,
+        fatherName: norm.fatherName,
         roleMode: dMode,
-        tdsRatePct: Number(dTdsPct) || 0,
+        tdsRatePct: norm.tdsRatePct,
         additionalDrivers:
           dMode === 'M'
-            ? dAdditionalDrivers
-                .filter((ad) => ad.name.trim())
-                .slice(0, 20)
-                .map((ad) => ({
-                  name: ad.name.trim(),
-                  pan: (ad.pan || '').trim().toUpperCase(),
-                  dlNo: (ad.dlNo || '').trim().toUpperCase(),
-                  dlExpiry: ad.dlExpiry || '',
-                  mobile: (ad.mobile || '').trim(),
-                  bankName: (ad.bankName || '').trim(),
-                  bankAccountNo: (ad.bankAccountNo || '').trim(),
-                  bankIfsc: (ad.bankIfsc || '').trim().toUpperCase(),
-                  tdsRatePct: Number(ad.tdsRatePct) || 0,
-                }))
+            ? activeCoDrivers.map((ad) => ({
+                name: ad.name.trim(),
+                pan: (ad.pan || '').trim().toUpperCase(),
+                dlNo: (ad.dlNo || '').trim().toUpperCase(),
+                dlExpiry: ad.dlExpiry || '',
+                mobile: (ad.mobile || '').trim(),
+                bankName: (ad.bankName || '').trim(),
+                bankAccountNo: (ad.bankAccountNo || '').trim(),
+                bankIfsc: (ad.bankIfsc || '').trim().toUpperCase(),
+                tdsRatePct: Number(ad.tdsRatePct) || 0,
+              }))
             : [],
-        dlNo: dDl.trim().toUpperCase(),
-        dlExpiry: dExp,
-        phone: dPhone.trim(),
-        address: dAddr.trim(),
-        pinCode: dPinCode.trim(),
+        dlNo: norm.dlNo,
+        dlExpiry: norm.dlExpiry,
+        phone: norm.phone,
+        address: norm.address,
+        pinCode: norm.pinCode,
         country: dCountry,
-        aadhaarNo: dAadhaar.trim(),
-        panNo: dPan.trim().toUpperCase(),
-        bankName: dBankName.trim(),
-        bankAccountNo: dBankAcc.trim(),
-        bankIfsc: dBankIfsc.trim().toUpperCase(),
+        aadhaarNo: norm.aadhaarNo,
+        panNo: norm.panNo,
+        bankName: norm.bankName,
+        bankAccountNo: norm.bankAccountNo,
+        bankIfsc: norm.bankIfsc,
+        extra_data: {
+          ...prevExtra,
+          voterId: dVoterId.trim().toUpperCase(),
+          bankAddress: dBankAddress.trim(),
+          editName: dEditName.trim(),
+          multiFieldValues: dMultiSelections,
+        },
         ...(isNew && activeFy ? { financialYear: normalizeFyLabel(activeFy) } : {}),
         ownerUid,
       },
       isNew
     );
     playVerifiedBeep();
-    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Driver "${dName.trim()}" to DRIVER.DBF.`);
+    setStatusMsg(`${isNew ? 'Added' : 'Updated'} Driver "${norm.name}" to DRIVER.DBF.`);
     resetDriverForm();
   };
 
@@ -1731,6 +2062,20 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     targetType: 'Customer' | 'Broker' | 'TruckOwner'
   ) => {
     if (readOnly || party.partyType === targetType) return;
+    const key = party.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    const conflict = fyScopedParties.find(
+      (other) =>
+        other.id !== party.id &&
+        other.partyType === targetType &&
+        other.name.trim().toLowerCase().replace(/\s+/g, ' ') === key
+    );
+    if (conflict) {
+      playAlertBeep();
+      setStatusMsg(
+        `Blocked Role Switch: "${party.name}" already exists under ${targetType} ("${conflict.name}"). Edit or merge duplicates cleanly instead.`
+      );
+      return;
+    }
     await upsertDocument(
       'parties',
       party.id,
@@ -1783,7 +2128,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
     }
 
     invoices
-      .filter((inv) => (inv.partyName || '').trim().toLowerCase() === targetKey)
+      .filter((inv) => inv.finalized !== false && (inv.partyName || '').trim().toLowerCase() === targetKey)
       .forEach((inv) => {
         const total = Number(inv.grandTotal || 0);
         const isCreditNote = inv.docKind === 'Credit Note';
@@ -1795,7 +2140,7 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
           debit: isCreditNote ? 0 : total,
           credit: isCreditNote ? total : 0,
         });
-        if (Number(inv.paidAmount || 0) > 0) {
+        if (!isCreditNote && Number(inv.paidAmount || 0) > 0) {
           rows.push({
             date: inv.invoiceDate || '',
             voucherNo: `RCPT-${inv.invoiceNo}`,
@@ -1805,11 +2150,41 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             credit: Number(inv.paidAmount || 0),
           });
         }
+        if (!isCreditNote && Number(inv.tdsAmount || 0) > 0) {
+          rows.push({
+            date: inv.invoiceDate || '',
+            voucherNo: `TDS-${inv.invoiceNo}`,
+            type: 'TDS 194C',
+            narration: `TDS u/s 194C deducted on ${inv.invoiceNo} (${inv.tdsRatePct || 0}%)`,
+            debit: 0,
+            credit: Number(inv.tdsAmount || 0),
+          });
+        }
       });
 
+    const invoiceNoSet = new Set(
+      invoices.map((i) => String(i.invoiceNo || '').trim().toUpperCase()).filter(Boolean)
+    );
     transactions
-      .filter((tx) => (tx.partyName || '').trim().toLowerCase() === targetKey && !tx.linkedInvoiceNo)
+      .filter((tx) => {
+        if ((tx.partyName || '').trim().toLowerCase() !== targetKey) return false;
+        if (tx.txType !== 'Income') return true;
+        const refs = new Set<string>([
+          ...String(tx.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...(Array.isArray(tx.extra_data?.linkedInvoiceNos)
+            ? (tx.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+            : []),
+        ]);
+        if (refs.size === 0) return true;
+        // Only hide receipt if at least one linked invoice is already shown in the active FY invoice list
+        return !Array.from(refs).some((r) => invoiceNoSet.has(r));
+      })
       .forEach((tx) => {
+        const amt = Number(tx.amount || 0);
+        const tds = tx.txType === 'Income' ? Number(tx.tdsAmount || 0) : 0;
         rows.push({
           date: tx.txDate || '',
           voucherNo: tx.txCode || '-',
@@ -1820,8 +2195,8 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 ? 'Credit (TRN)'
                 : tx.txType,
           narration: tx.narration || tx.ledgerAccount || tx.txType,
-          debit: tx.txType === 'Expense' ? Number(tx.amount || 0) : 0,
-          credit: tx.txType === 'Income' ? Number(tx.amount || 0) : 0,
+          debit: tx.txType === 'Expense' ? amt : 0,
+          credit: tx.txType === 'Income' ? Math.round((amt + tds) * 100) / 100 : 0,
         });
       });
 
@@ -2358,14 +2733,25 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
           : sheetKind === 'vehicles'
             ? 'Vehicle'
             : 'Driver';
+    const isLocked = blockLocks[sheetKind];
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         {!readOnly && (
           <button
             type="submit"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap"
+            disabled={isLocked}
+            title={
+              isLocked
+                ? 'Section auto-locked — click Unlock in banner first to edit & save'
+                : 'Save changes'
+            }
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-extrabold whitespace-nowrap ${
+              isLocked
+                ? 'bg-slate-600/60 text-slate-300 cursor-not-allowed opacity-70'
+                : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 cursor-pointer'
+            }`}
           >
-            <Save className="w-3 h-3" />
+            {isLocked ? <Lock className="w-3 h-3" /> : <Save className="w-3 h-3" />}
             Save
           </button>
         )}
@@ -2519,15 +2905,26 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const refs = countMasterEntityReferences({
+                    kind: 'party',
+                    name: p.name,
+                    consignments,
+                    invoices,
+                    lorryHires,
+                    transactions,
+                    vehicles,
+                  });
                   onShowConfirm({
                     title: `Delete Party ${p.name}?`,
-                    description: `Remove ${p.name} from Master Directory?`,
+                    description: refs.total > 0
+                      ? `Remove ${p.name} from Master Directory? ${refs.summaryText}`
+                      : `Remove ${p.name} from Master Directory?`,
                     confirmLabel: 'Delete',
                     variant: 'danger',
                     onConfirm: () => removeDocument('parties', p.id),
-                  })
-                }
+                  });
+                }}
                 className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2659,15 +3056,26 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const refs = countMasterEntityReferences({
+                    kind: 'owner',
+                    name: o.name,
+                    consignments,
+                    invoices,
+                    lorryHires,
+                    transactions,
+                    vehicles,
+                  });
                   onShowConfirm({
                     title: `Delete Lorry Owner ${o.name}?`,
-                    description: `Remove ${o.name} from Lorry Owner Master?`,
+                    description: refs.total > 0
+                      ? `Remove ${o.name} from Lorry Owner Master? ${refs.summaryText}`
+                      : `Remove ${o.name} from Lorry Owner Master?`,
                     confirmLabel: 'Delete',
                     variant: 'danger',
                     onConfirm: () => removeDocument('parties', o.id),
-                  })
-                }
+                  });
+                }}
                 className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2803,15 +3211,26 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const refs = countMasterEntityReferences({
+                    kind: 'broker',
+                    name: b.name,
+                    consignments,
+                    invoices,
+                    lorryHires,
+                    transactions,
+                    vehicles,
+                  });
                   onShowConfirm({
                     title: `Delete Broker ${b.name}?`,
-                    description: `Remove ${b.name} from Broker Master?`,
+                    description: refs.total > 0
+                      ? `Remove ${b.name} from Broker Master? ${refs.summaryText}`
+                      : `Remove ${b.name} from Broker Master?`,
                     confirmLabel: 'Delete',
                     variant: 'danger',
                     onConfirm: () => removeDocument('parties', b.id),
-                  })
-                }
+                  });
+                }}
                 className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -2899,15 +3318,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const refs = countMasterEntityReferences({
+                    kind: 'vehicle',
+                    name: v.ownerName,
+                    truckNo: v.truckNo,
+                    consignments,
+                    invoices,
+                    lorryHires,
+                    transactions,
+                    vehicles,
+                  });
                   onShowConfirm({
                     title: `Delete Vehicle ${v.truckNo}?`,
-                    description: `Remove ${v.truckNo} from Fleet Master?`,
+                    description: refs.total > 0
+                      ? `Remove ${v.truckNo} from Fleet Master? ${refs.summaryText}`
+                      : `Remove ${v.truckNo} from Fleet Master?`,
                     confirmLabel: 'Delete',
                     variant: 'danger',
                     onConfirm: () => removeDocument('vehicles', v.id),
-                  })
-                }
+                  });
+                }}
                 className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -3000,15 +3431,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  const refs = countMasterEntityReferences({
+                    kind: 'driver',
+                    name: d.name,
+                    dlNo: d.dlNo,
+                    consignments,
+                    invoices,
+                    lorryHires,
+                    transactions,
+                    vehicles,
+                  });
                   onShowConfirm({
                     title: `Delete Driver ${d.name}?`,
-                    description: `Remove ${d.name} from Driver Master?`,
+                    description: refs.total > 0
+                      ? `Remove ${d.name} from Driver Master? ${refs.summaryText}`
+                      : `Remove ${d.name} from Driver Master?`,
                     confirmLabel: 'Delete',
                     variant: 'danger',
                     onConfirm: () => removeDocument('drivers', d.id),
-                  })
-                }
+                  });
+                }}
                 className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -3195,17 +3638,34 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
         </>
       )}
 
-      {statusMsg && (
-        <div className="px-4 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5">
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-            {statusMsg}
-          </span>
-          <button type="button" onClick={() => setStatusMsg(null)} className="text-emerald-700 hover:text-emerald-950 cursor-pointer">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+      {statusMsg && (() => {
+        const isBlocked = /^Blocked\b|^Duplicate\b/i.test(statusMsg);
+        return (
+          <div
+            className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center justify-between gap-2 ${
+              isBlocked
+                ? 'bg-red-50 border border-red-300 text-red-900'
+                : 'bg-emerald-50 border border-emerald-200 text-emerald-900'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {isBlocked ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-700" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              {statusMsg}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusMsg(null)}
+              className={isBlocked ? 'text-red-700 hover:text-red-950 cursor-pointer' : 'text-emerald-700 hover:text-emerald-950 cursor-pointer'}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
 
       {/* PARTIES */}
       {tab === 'parties' && (
@@ -3771,17 +4231,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
           <form
             onSubmit={handleSaveOwner}
-            className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+            onKeyDown={(e) => {
+              if (e.key === 'F2') {
+                e.preventDefault();
+                setOShowOtherDetails((v) => !v);
+              }
+            }}
+            className="rounded-md border-[5px] border-[#4A80D4] shadow-md overflow-visible bg-[#4A80D4]"
           >
-            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold">
-                {editingOwnerId ? `Edit Lorry Owner: ${oFirstOwner || oName}` : `Lorry Owner Master & KYC Sheet (${filteredOwners.length})`}
+            {/* FoxPro Window Title Bar + Top Sheet Print/PDF Controls */}
+            <div className="bg-gradient-to-r from-[#C8DCF7] via-[#DDEAFB] to-[#C8DCF7] text-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#4A80D4]">
+              <span className="text-xs font-extrabold tracking-wide uppercase">
+                OWNER DETAILS ENTRY
+                {editingOwnerId ? ` · EDIT: ${oFirstOwner || oName}` : ` (${filteredOwners.length})`}
               </span>
               {renderTopRightSheetButtons('owners')}
             </div>
+
             {renderKycScanToolbar('Lorry Owner')}
+
             {blockLocks.owners && (
-              <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+              <div className="mx-3 my-2 px-3 py-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-amber-700" />
                   Lorry Owner Block Auto-Locked to prevent accidental edits.
@@ -3795,323 +4265,653 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 </button>
               </div>
             )}
-            <fieldset disabled={readOnly || blockLocks.owners} className="contents">
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">1st Owner Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={oFirstOwner || oName}
-                  onChange={(e) => {
-                    setOFirstOwner(e.target.value);
-                    setOName(e.target.value);
-                  }}
-                  placeholder="Primary Lorry Owner Name"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Transport / Fleet Name</label>
-                <input
-                  type="text"
-                  value={oTransportName}
-                  onChange={(e) => setOTransportName(e.target.value)}
-                  placeholder="Owner Transport / Fleet Co."
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">2nd Owner Name (Optional)</label>
-                <input
-                  type="text"
-                  value={oSecondOwner}
-                  onChange={(e) => setOSecondOwner(e.target.value)}
-                  placeholder="Co-owner / Partner Name"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Deed No (Optional)</label>
-                <input
-                  type="text"
-                  value={oDeedNo}
-                  onChange={(e) => setODeedNo(e.target.value.toUpperCase())}
-                  placeholder="Partnership / Sale Deed No"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Deed Date (Optional)</label>
-                <input
-                  type="date"
-                  value={oDeedDate}
-                  onChange={(e) => setODeedDate(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-4 space-y-2">
-                <MultiRoleEntitySelector
-                  roleLabel="Owner"
-                  mode={oMode}
-                  onModeChange={setOMode}
-                  rows={oAdditionalOwners.map((ao) => ({
-                    name: ao.ownerName,
-                    pan: ao.pan,
-                    mobile: ao.phone,
-                    aadhaarNo: ao.aadhaarNo,
-                    bankName: ao.bankName,
-                    bankAccountNo: ao.bankAccountNo,
-                    bankIfsc: ao.bankIfsc,
-                    tdsRatePct: ao.tdsRatePct,
-                    deedNo: ao.deedNo,
-                    deedDate: ao.deedDate,
-                  }))}
-                  onChangeRows={(nextRows) =>
-                    setOAdditionalOwners(
-                      nextRows.map((r) => ({
-                        ownerName: r.name,
-                        deedNo: r.deedNo || '',
-                        deedDate: r.deedDate || '',
-                        pan: r.pan || '',
-                        phone: r.mobile || '',
-                        aadhaarNo: r.aadhaarNo || '',
-                        bankName: r.bankName || '',
-                        bankAccountNo: r.bankAccountNo || '',
-                        bankIfsc: r.bankIfsc || '',
-                        tdsRatePct: r.tdsRatePct ?? 0,
-                      }))
-                    )
-                  }
-                  primarySummary={{
-                    name: oFirstOwner || oName,
-                    pan: oPan,
-                    mobile: oPhone,
-                    bankName: oBankName,
-                    bankAccountNo: oBankAcc,
-                    bankIfsc: oBankIfsc,
-                    tdsRatePct: Number(oTdsPct) || 0,
-                  }}
-                  disabled={readOnly || blockLocks.owners}
-                />
-                {oMode === 'M' && (
-                  <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-2.5 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] font-extrabold text-[#0D47A1]">
-                        Deed / Agreement Holders Sync ({oAdditionalOwners.length})
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOAdditionalOwners((prev) =>
-                            prev.length < 20
-                              ? [...prev, { ownerName: '', deedNo: '', deedDate: '', pan: '', phone: '' }]
-                              : prev
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        + Add Co-Owner / Deed
-                      </button>
+
+            {/* Photo-Exact Sub-Header Strip: "<Press F2 to Select and other details" | "OWNER DETAILS" */}
+            <div className="px-2 pt-1.5 pb-1 bg-[#4A80D4] flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setOShowOtherDetails((v) => !v)}
+                className="px-2.5 py-0.5 bg-[#1F2428] hover:bg-black text-[#F1F5F9] text-xs font-bold tracking-wide cursor-pointer"
+                title="Press F2 or click to show/hide Transport, 2nd Owner, Co-Owners, Deed, TDS %, PIN & Opening Balance details"
+              >
+                &lt;Press F2 to Select  and other details
+              </button>
+              <span className="px-2.5 py-0.5 bg-[#67E8F9] text-slate-950 text-xs font-extrabold tracking-wide uppercase">
+                OWNER DETAILS
+              </span>
+            </div>
+
+            {/* Optional F2 Drawer: Preserves all legacy Transport / 2nd Owner / Multi Co-Owners / Deed / TDS / PIN / Opening Balance without altering photo form */}
+            {oShowOtherDetails && (
+              <div className="mx-2 mb-1.5 p-3 bg-slate-100 border border-slate-300 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Transport / Fleet Name</label>
+                  <UnlimitedSearchMultiSelect
+                    ariaLabel="Owner Transport Fleet Name"
+                    value={oTransportName}
+                    onChange={setOTransportName}
+                    selectedValues={oMultiSelections.transportName || []}
+                    onChangeSelectedValues={(vals) =>
+                      setOMultiSelections((prev) => ({ ...prev, transportName: vals }))
+                    }
+                    options={Array.from(
+                      new Set(ownersList.map((o) => o.transportName || '').filter(Boolean))
+                    )}
+                    storageKey="drc_owner_opt_transport"
+                    placeholder="Owner Transport / Fleet Co."
+                    disabled={readOnly || blockLocks.owners}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">2nd Owner Name (Optional)</label>
+                  <UnlimitedSearchMultiSelect
+                    ariaLabel="2nd Owner Name"
+                    value={oSecondOwner}
+                    onChange={setOSecondOwner}
+                    selectedValues={oMultiSelections.secondOwnerName || []}
+                    onChangeSelectedValues={(vals) =>
+                      setOMultiSelections((prev) => ({ ...prev, secondOwnerName: vals }))
+                    }
+                    options={Array.from(
+                      new Set(
+                        ownersList
+                          .flatMap((o) => [o.secondOwnerName || '', o.firstOwnerName || '', o.name || ''])
+                          .filter(Boolean)
+                      )
+                    )}
+                    storageKey="drc_owner_opt_second_owner"
+                    placeholder="Co-owner / Partner Name"
+                    disabled={readOnly || blockLocks.owners}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Deed No (Optional)</label>
+                  <input
+                    type="text"
+                    value={oDeedNo}
+                    onChange={(e) => setODeedNo(e.target.value.toUpperCase())}
+                    placeholder="Partnership / Sale Deed No"
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Deed Date (Optional)</label>
+                  <input
+                    type="date"
+                    value={oDeedDate}
+                    onChange={(e) => setODeedDate(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Owner TDS %</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="30"
+                    value={oTdsPct}
+                    onChange={(e) => setOTdsPct(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹ Cr)</label>
+                  <input
+                    type="number"
+                    value={oOpening}
+                    onChange={(e) => setOOpening(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <PinCountryInputs
+                    labelPrefix="Owner"
+                    pinCode={oPinCode}
+                    country={oCountry}
+                    onPinChange={setOPinCode}
+                    onCountryChange={setOCountry}
+                    compact
+                  />
+                </div>
+                <div className="md:col-span-4 space-y-2">
+                  <MultiRoleEntitySelector
+                    roleLabel="Owner"
+                    mode={oMode}
+                    onModeChange={setOMode}
+                    rows={oAdditionalOwners.map((ao) => ({
+                      name: ao.ownerName,
+                      pan: ao.pan,
+                      mobile: ao.phone,
+                      aadhaarNo: ao.aadhaarNo,
+                      bankName: ao.bankName,
+                      bankAccountNo: ao.bankAccountNo,
+                      bankIfsc: ao.bankIfsc,
+                      tdsRatePct: ao.tdsRatePct,
+                      deedNo: ao.deedNo,
+                      deedDate: ao.deedDate,
+                    }))}
+                    onChangeRows={(nextRows) =>
+                      setOAdditionalOwners(
+                        nextRows.map((r) => ({
+                          ownerName: r.name,
+                          deedNo: r.deedNo || '',
+                          deedDate: r.deedDate || '',
+                          pan: r.pan || '',
+                          phone: r.mobile || '',
+                          aadhaarNo: r.aadhaarNo || '',
+                          bankName: r.bankName || '',
+                          bankAccountNo: r.bankAccountNo || '',
+                          bankIfsc: r.bankIfsc || '',
+                          tdsRatePct: r.tdsRatePct ?? 0,
+                        }))
+                      )
+                    }
+                    primarySummary={{
+                      name: oFirstOwner || oName,
+                      pan: oPan,
+                      mobile: oPhone,
+                      bankName: oBankName,
+                      bankAccountNo: oBankAcc,
+                      bankIfsc: oBankIfsc,
+                      tdsRatePct: Number(oTdsPct) || 0,
+                    }}
+                    disabled={readOnly || blockLocks.owners}
+                  />
+                  {oMode === 'M' && (
+                    <div className="rounded border border-blue-200 bg-blue-50/50 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-extrabold text-[#0D47A1]">
+                          Deed / Agreement Holders Sync ({oAdditionalOwners.length} · Unlimited)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOAdditionalOwners((prev) => [
+                              ...prev,
+                              { ownerName: '', deedNo: '', deedDate: '', pan: '', phone: '' },
+                            ])
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 bg-[#0D47A1] hover:bg-blue-900 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          + Add Co-Owner / Deed
+                        </button>
+                      </div>
+                      {oAdditionalOwners.map((ao, idx) => (
+                        <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center bg-white p-2 border border-slate-200">
+                          <input
+                            type="text"
+                            value={ao.ownerName}
+                            onChange={(e) =>
+                              setOAdditionalOwners((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, ownerName: e.target.value } : x))
+                              )
+                            }
+                            placeholder={`Co-Owner ${idx + 3} Name`}
+                            className="sm:col-span-2 px-2 py-1 border border-slate-300 text-xs"
+                          />
+                          <input
+                            type="text"
+                            value={ao.deedNo}
+                            onChange={(e) =>
+                              setOAdditionalOwners((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, deedNo: e.target.value.toUpperCase() } : x))
+                              )
+                            }
+                            placeholder="Deed No"
+                            className="px-2 py-1 border border-slate-300 text-xs font-mono-num uppercase"
+                          />
+                          <input
+                            type="date"
+                            value={ao.deedDate}
+                            onChange={(e) =>
+                              setOAdditionalOwners((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, deedDate: e.target.value } : x))
+                              )
+                            }
+                            className="px-2 py-1 border border-slate-300 text-xs font-mono-num"
+                          />
+                          <input
+                            type="text"
+                            value={ao.pan}
+                            onChange={(e) =>
+                              setOAdditionalOwners((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, pan: e.target.value.toUpperCase() } : x))
+                              )
+                            }
+                            placeholder="PAN No"
+                            className="px-2 py-1 border border-slate-300 text-xs font-mono-num uppercase"
+                          />
+                          <div className="flex gap-1">
+                            <input
+                              type="text"
+                              value={ao.phone}
+                              onChange={(e) =>
+                                setOAdditionalOwners((prev) =>
+                                  prev.map((x, i) => (i === idx ? { ...x, phone: e.target.value } : x))
+                                )
+                              }
+                              placeholder="Phone"
+                              className="flex-1 min-w-0 px-2 py-1 border border-slate-300 text-xs font-mono-num"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setOAdditionalOwners((prev) => prev.filter((_, i) => i !== idx))}
+                              className="px-2 py-1 bg-red-50 border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer"
+                              title="Remove Co-Owner"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                {oAdditionalOwners.map((ao, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-center bg-white p-2 rounded border border-slate-200">
-                    <input
-                      type="text"
-                      value={ao.ownerName}
-                      onChange={(e) =>
-                        setOAdditionalOwners((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, ownerName: e.target.value } : x))
-                        )
-                      }
-                      placeholder={`Co-Owner ${idx + 3} / Agreement Holder Name`}
-                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 text-xs"
-                    />
-                    <input
-                      type="text"
-                      value={ao.deedNo}
-                      onChange={(e) =>
-                        setOAdditionalOwners((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, deedNo: e.target.value.toUpperCase() } : x))
-                        )
-                      }
-                      placeholder="Deed / Agreement No"
-                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num uppercase"
-                    />
-                    <input
-                      type="date"
-                      value={ao.deedDate}
-                      onChange={(e) =>
-                        setOAdditionalOwners((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, deedDate: e.target.value } : x))
-                        )
-                      }
-                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num"
-                    />
-                    <input
-                      type="text"
-                      value={ao.pan}
-                      onChange={(e) =>
-                        setOAdditionalOwners((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, pan: e.target.value.toUpperCase() } : x))
-                        )
-                      }
-                      placeholder="PAN No"
-                      className="px-2 py-1 rounded border border-slate-300 text-xs font-mono-num uppercase"
-                    />
-                    <div className="flex gap-1">
+                  )}
+                </div>
+              </div>
+            )}
+
+            <fieldset disabled={readOnly || blockLocks.owners} className="contents">
+              {/* EXACT PHOTO FORM STRUCTURE: Grey Inner FoxPro Panel with White Border & 13 Exact Rows */}
+              <div className="mx-2 mb-2 bg-[#7E8285] border border-white/80 rounded-lg px-4 py-4 sm:px-8 sm:py-5">
+                <div className="max-w-3xl mx-auto space-y-2 text-xs">
+                  {/* 1. Name */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Name
+                    </label>
+                    <div className="w-full sm:w-[58%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Owner Name"
+                        required
+                        value={oFirstOwner || oName}
+                        onChange={(val) => {
+                          setOFirstOwner(val);
+                          setOName(val);
+                        }}
+                        selectedValues={oMultiSelections.name || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, name: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.flatMap((o) => [o.firstOwnerName || '', o.name || '']),
+                              ...vehicles.map((v) => v.ownerName || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_name"
+                        searchPlaceholder="Search Owner Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 2. PAN No */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      PAN No
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="PAN No"
+                        uppercase
+                        value={oPan}
+                        onChange={(val) => setOPan(val.toUpperCase())}
+                        selectedValues={oMultiSelections.pan || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, pan: vals }))
+                        }
+                        options={Array.from(
+                          new Set(ownersList.map((o) => o.pan || '').filter(Boolean))
+                        )}
+                        storageKey="drc_owner_opt_pan"
+                        searchPlaceholder="Search PAN No (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. Contact No */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Contact No
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Contact No"
+                        value={oPhone}
+                        onChange={setOPhone}
+                        selectedValues={oMultiSelections.phone || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, phone: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.map((o) => o.phone || ''),
+                              ...vehicles.map((v) => v.ownerPhone || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_contact"
+                        searchPlaceholder="Search Contact No (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4. Adhar No: */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Adhar No:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Adhar No:"
+                        value={oAadhaar}
+                        onChange={setOAadhaar}
+                        selectedValues={oMultiSelections.aadhaarNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, aadhaarNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(ownersList.map((o) => o.aadhaarNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_owner_opt_aadhaar"
+                        searchPlaceholder="Search Adhar No (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 5. Voter ID: */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Voter ID:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Voter ID:"
+                        uppercase
+                        value={oVoterId}
+                        onChange={(val) => setOVoterId(val.toUpperCase())}
+                        selectedValues={oMultiSelections.voterId || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, voterId: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            ownersList
+                              .map((o) => {
+                                const ex = (o.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.voterId === 'string' ? ex.voterId : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_voterid"
+                        searchPlaceholder="Search Voter ID (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 6. Address (4-line height matching photo) */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Address
+                    </label>
+                    <div className="w-full sm:w-[92%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Address"
+                        multiline
+                        rows={4}
+                        value={oAddr}
+                        onChange={setOAddr}
+                        selectedValues={oMultiSelections.address || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, address: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            parties.map((p) => p.address || '').filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_address"
+                        searchPlaceholder="Search Address / City (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Spacer before Bank block (matches FoxPro photo spacing) */}
+                  <div className="pt-2.5" />
+
+                  {/* 7. Bank Name */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank Name
+                    </label>
+                    <div className="w-full sm:w-[66%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Name"
+                        value={oBankName}
+                        onChange={setOBankName}
+                        selectedValues={oMultiSelections.bankName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, bankName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...effectiveBankNames,
+                              ...ownersList.map((o) => o.bankName || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_bankname"
+                        onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
+                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        searchPlaceholder="Search Bank Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 8. Bank Address (2-line box matching photo) */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank Address
+                    </label>
+                    <div className="w-full sm:w-[82%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Address"
+                        multiline
+                        rows={2}
+                        value={oBankAddress}
+                        onChange={setOBankAddress}
+                        selectedValues={oMultiSelections.bankAddress || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, bankAddress: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            ownersList
+                              .map((o) => {
+                                const ex = (o.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.bankAddress === 'string' ? ex.bankAddress : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_bankaddr"
+                        searchPlaceholder="Search Bank Address / Branch (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 9. Bank A/c No. */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank A/c No.
+                    </label>
+                    <div className="w-full sm:w-[82%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank A/c No."
+                        value={oBankAcc}
+                        onChange={setOBankAcc}
+                        selectedValues={oMultiSelections.bankAccountNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, bankAccountNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(ownersList.map((o) => o.bankAccountNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_owner_opt_bankacc"
+                        searchPlaceholder="Search Bank A/c No. (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 10. IFSC Code : */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      IFSC Code :
+                    </label>
+                    <div className="w-full sm:w-[82%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="IFSC Code :"
+                        uppercase
+                        value={oBankIfsc}
+                        onChange={(val) => setOBankIfsc(val.toUpperCase())}
+                        selectedValues={oMultiSelections.bankIfsc || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, bankIfsc: vals }))
+                        }
+                        options={Array.from(
+                          new Set(ownersList.map((o) => o.bankIfsc || '').filter(Boolean))
+                        )}
+                        storageKey="drc_owner_opt_ifsc"
+                        searchPlaceholder="Search IFSC Code (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 11. GSTIN */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      GSTIN
+                    </label>
+                    <div className="w-full sm:w-[44%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="GSTIN"
+                        uppercase
+                        value={oGstin}
+                        onChange={(val) => setOGstin(val.toUpperCase())}
+                        selectedValues={oMultiSelections.gstin || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, gstin: vals }))
+                        }
+                        options={Array.from(
+                          new Set(ownersList.map((o) => o.gstin || '').filter(Boolean))
+                        )}
+                        storageKey="drc_owner_opt_gstin"
+                        searchPlaceholder="Search GSTIN (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 12. Edit Name : */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Edit Name :
+                    </label>
+                    <div className="w-full sm:w-[60%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Edit Name :"
+                        value={oEditName}
+                        onChange={(val) => setOEditName(val)}
+                        selectedValues={oMultiSelections.editName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setOMultiSelections((prev) => ({ ...prev, editName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            ownersList
+                              .flatMap((o) => {
+                                const ex = (o.extra_data || {}) as Record<string, unknown>;
+                                return [
+                                  typeof ex.editName === 'string' ? ex.editName : '',
+                                  o.firstOwnerName || '',
+                                  o.name || '',
+                                ];
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_owner_opt_editname"
+                        searchPlaceholder="Search Edit Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.owners}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 13. Save (Y/N) */}
+                  <div className="grid grid-cols-[120px_1fr] sm:grid-cols-[150px_1fr] items-center gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Save (Y/N)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
                       <input
                         type="text"
-                        value={ao.phone}
-                        onChange={(e) =>
-                          setOAdditionalOwners((prev) =>
-                            prev.map((x, i) => (i === idx ? { ...x, phone: e.target.value } : x))
-                          )
-                        }
-                        placeholder="Phone"
-                        className="flex-1 min-w-0 px-2 py-1 rounded border border-slate-300 text-xs font-mono-num"
+                        aria-label="Save (Y/N)"
+                        maxLength={1}
+                        value={oSaveYn}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'N') setOSaveYn('N');
+                          else if (ch === 'Y' || ch === '') setOSaveYn('Y');
+                        }}
+                        onKeyDown={(e) => {
+                          const k = e.key.toLowerCase();
+                          if (k === 'y') {
+                            e.preventDefault();
+                            setOSaveYn('Y');
+                          } else if (k === 'n') {
+                            e.preventDefault();
+                            setOSaveYn('N');
+                          }
+                        }}
+                        className="w-9 h-[26px] bg-white text-slate-950 text-center font-extrabold text-xs border border-slate-600 rounded-none focus:outline-none focus:ring-2 focus:ring-cyan-400 uppercase"
                       />
+                      {editingOwnerId && (
+                        <button
+                          type="button"
+                          onClick={resetOwnerForm}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-900 border border-slate-500 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
                       <button
-                        type="button"
-                        onClick={() => setOAdditionalOwners((prev) => prev.filter((_, i) => i !== idx))}
-                        className="px-2 py-1 rounded bg-red-50 border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer"
-                        title="Remove Co-Owner"
+                        type="submit"
+                        disabled={readOnly || blockLocks.owners}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1 bg-[#0D47A1] hover:bg-blue-900 text-white border border-white/60 text-xs font-bold cursor-pointer disabled:opacity-50"
                       >
-                        ✕
+                        <Save className="w-3.5 h-3.5" />
+                        {editingOwnerId ? 'Update Owner' : 'Save Owner'}
                       </button>
                     </div>
                   </div>
-                ))}
-                  </div>
-                )}
+                </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Owner TDS %</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="30"
-                  value={oTdsPct}
-                  onChange={(e) => setOTdsPct(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Phone</label>
-                <input
-                  type="text"
-                  value={oPhone}
-                  onChange={(e) => setOPhone(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">Address / City (Auto-fills PIN &amp; Country)</label>
-                <input
-                  type="text"
-                  value={oAddr}
-                  onChange={(e) => setOAddr(e.target.value)}
-                  placeholder="City / Address (4-country PIN auto-fill)"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-                <PinCountryInputs
-                  labelPrefix="Owner"
-                  pinCode={oPinCode}
-                  country={oCountry}
-                  onPinChange={setOPinCode}
-                  onCountryChange={setOCountry}
-                  compact
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Aadhaar Number</label>
-                <input
-                  type="text"
-                  value={oAadhaar}
-                  onChange={(e) => setOAadhaar(e.target.value)}
-                  placeholder="12-digit Aadhaar"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">PAN Number</label>
-                <input
-                  type="text"
-                  value={oPan}
-                  onChange={(e) => setOPan(e.target.value.toUpperCase())}
-                  placeholder="ABCDE1234F"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <GstinInputField
-                  label="GST Number"
-                  value={oGstin}
-                  onChange={setOGstin}
-                  placeholder="15-char GSTIN (optional)"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹ Cr)</label>
-                <input
-                  type="number"
-                  value={oOpening}
-                  onChange={(e) => setOOpening(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Name</label>
-                <EditableSearchSelect
-                  ariaLabel="Lorry Owner Bank Name"
-                  value={oBankName}
-                  onChange={setOBankName}
-                  options={effectiveBankNames}
-                  onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
-                  onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  placeholder="SBI / PNB / HDFC..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Account No</label>
-                <input
-                  type="text"
-                  value={oBankAcc}
-                  onChange={(e) => setOBankAcc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">IFSC Code</label>
-                <input
-                  type="text"
-                  value={oBankIfsc}
-                  onChange={(e) => setOBankIfsc(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
-              {editingOwnerId && (
-                <button
-                  type="button"
-                  onClick={resetOwnerForm}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
-              <button
-                type="submit"
-                disabled={readOnly || blockLocks.owners}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {editingOwnerId ? 'Update Lorry Owner' : 'Save Lorry Owner'}
-              </button>
-            </div>
             </fieldset>
           </form>
 
@@ -4189,19 +4989,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
           <form
             onSubmit={handleSaveBroker}
-            className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+            onKeyDown={(e) => {
+              if (e.key === 'F2') {
+                e.preventDefault();
+                setBShowOtherDetails((v) => !v);
+              }
+            }}
+            className="rounded-md border-[5px] border-[#4A80D4] shadow-md overflow-visible bg-[#4A80D4]"
           >
-            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold">
-                {editingBrokerId
-                  ? `Edit Broker: ${bName}`
-                  : `Broker Master & KYC Sheet (GST + Trade License + Aadhaar + PAN + Bank) (${filteredBrokers.length})`}
+            {/* FoxPro Window Title Bar + Top Sheet Print/PDF Controls */}
+            <div className="bg-gradient-to-r from-[#C8DCF7] via-[#DDEAFB] to-[#C8DCF7] text-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#4A80D4]">
+              <span className="text-xs font-extrabold tracking-wide uppercase">
+                BROKER DETAILS ENTRY
+                {editingBrokerId ? ` · EDIT: ${bName}` : ` (${filteredBrokers.length})`}
               </span>
               {renderTopRightSheetButtons('brokers')}
             </div>
+
             {renderKycScanToolbar('Broker')}
+
             {blockLocks.brokers && (
-              <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+              <div className="mx-3 my-2 px-3 py-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-amber-700" />
                   Broker Block Auto-Locked to prevent accidental edits.
@@ -4215,185 +5023,537 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 </button>
               </div>
             )}
+
+            {/* Optional F2 Drawer: Preserves Transport/Agency, TDS %, Opening Balance, PIN/Country & Multi Co-Brokers without altering photo form */}
+            {bShowOtherDetails && (
+              <div className="mx-2 my-1.5 p-3 bg-slate-100 border border-slate-300 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Transport / Agency Name</label>
+                  <UnlimitedSearchMultiSelect
+                    ariaLabel="Transport / Agency Name"
+                    value={bTransportName}
+                    onChange={setBTransportName}
+                    selectedValues={bMultiSelections.transportName || []}
+                    onChangeSelectedValues={(vals) =>
+                      setBMultiSelections((prev) => ({ ...prev, transportName: vals }))
+                    }
+                    options={Array.from(
+                      new Set(brokersList.map((b) => b.transportName || '').filter(Boolean))
+                    )}
+                    storageKey="drc_broker_opt_transport"
+                    placeholder="Shree Ganesh Roadways"
+                    disabled={readOnly || blockLocks.brokers}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Broker TDS %</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="30"
+                    value={bTdsPct}
+                    onChange={(e) => setBTdsPct(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹ Cr)</label>
+                  <input
+                    type="number"
+                    value={bOpening}
+                    onChange={(e) => setBOpening(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <PinCountryInputs
+                    labelPrefix="Broker"
+                    pinCode={bPinCode}
+                    country={bCountry}
+                    onPinChange={setBPinCode}
+                    onCountryChange={setBCountry}
+                    compact
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <MultiRoleEntitySelector
+                    roleLabel="Broker"
+                    mode={bMode}
+                    onModeChange={setBMode}
+                    rows={bAdditionalBrokers}
+                    onChangeRows={setBAdditionalBrokers}
+                    primarySummary={{
+                      name: bName,
+                      pan: bPan,
+                      mobile: bPhone,
+                      bankName: bBankName,
+                      bankAccountNo: bBankAcc,
+                      bankIfsc: bBankIfsc,
+                      tdsRatePct: Number(bTdsPct) || 0,
+                    }}
+                    disabled={readOnly || blockLocks.brokers}
+                  />
+                </div>
+              </div>
+            )}
+
             <fieldset disabled={readOnly || blockLocks.brokers} className="contents">
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Broker Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={bName}
-                  onChange={(e) => setBName(e.target.value)}
-                  placeholder="Broker / Agent Name"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
+              {/* EXACT PHOTO FORM STRUCTURE: Mauve/Terracotta Rose Inner FoxPro Panel matching image_d9637ea6.png */}
+              <div className="mx-2 my-2 bg-[#B87373] border border-white/80 rounded-sm px-4 py-3 sm:px-7 sm:py-4">
+                {/* Photo-Exact Sub-Header Strip: "<Press F2 to Select and other details" | "BROKER DETAILS" */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBShowOtherDetails((v) => !v)}
+                    className="px-2.5 py-0.5 bg-[#6D2424] hover:bg-[#541A1A] text-[#F1F5F9] text-xs font-bold tracking-wide cursor-pointer"
+                    title="Press F2 or click to show/hide Transport/Agency, TDS %, PIN/Country, Opening Balance & Co-Brokers"
+                  >
+                    &lt;Press F2 to Select  and other details
+                  </button>
+                  <span className="px-2.5 py-0.5 bg-[#5B93E6] text-slate-950 text-xs font-extrabold italic tracking-wide uppercase">
+                    BROKER DETAILS
+                  </span>
+                </div>
+
+                <div className="max-w-3xl mx-auto space-y-1.5 text-xs">
+                  {/* 1. Name of Broker.: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Name of Broker.:
+                    </label>
+                    <div className="w-full sm:w-[66%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Name of Broker.:"
+                        required
+                        value={bName}
+                        onChange={setBName}
+                        selectedValues={bMultiSelections.name || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, name: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.name || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_name"
+                        searchPlaceholder="Search Broker Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 2. Broker's PAN No.: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Broker&apos;s PAN No.:
+                    </label>
+                    <div className="w-full sm:w-[38%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Broker's PAN No.:"
+                        uppercase
+                        value={bPan}
+                        onChange={(val) => setBPan(val.toUpperCase())}
+                        selectedValues={bMultiSelections.pan || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, pan: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.pan || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_pan"
+                        searchPlaceholder="Search PAN No (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. Broker's Contact No.: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Broker&apos;s Contact No.:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Broker's Contact No.:"
+                        value={bPhone}
+                        onChange={setBPhone}
+                        selectedValues={bMultiSelections.phone || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, phone: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.phone || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_contact"
+                        searchPlaceholder="Search Contact No (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4. Adhar No: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Adhar No:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Adhar No:"
+                        value={bAadhaar}
+                        onChange={setBAadhaar}
+                        selectedValues={bMultiSelections.aadhaarNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, aadhaarNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.aadhaarNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_aadhaar"
+                        searchPlaceholder="Search Adhar No (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 5. Voter ID: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Voter ID:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Voter ID:"
+                        uppercase
+                        value={bVoterId}
+                        onChange={(val) => setBVoterId(val.toUpperCase())}
+                        selectedValues={bMultiSelections.voterId || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, voterId: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            brokersList
+                              .map((b) => {
+                                const ex = (b.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.voterId === 'string' ? ex.voterId : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_broker_opt_voterid"
+                        searchPlaceholder="Search Voter ID (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 6. Broker's Address. : (4-line stacked white box matching photo) */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Broker&apos;s Address. :
+                    </label>
+                    <div className="w-full sm:w-[92%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Broker's Address. :"
+                        multiline
+                        rows={4}
+                        value={bAddr}
+                        onChange={setBAddr}
+                        selectedValues={bMultiSelections.address || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, address: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.address || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_address"
+                        searchPlaceholder="Search Address / City (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Spacer matching photo */}
+                  <div className="pt-1.5" />
+
+                  {/* 7. GST NO : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      GST NO :
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="GST NO :"
+                        uppercase
+                        value={bGstin}
+                        onChange={(val) => setBGstin(val.toUpperCase())}
+                        selectedValues={bMultiSelections.gstin || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, gstin: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.gstin || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_gstin"
+                        searchPlaceholder="Search GST NO (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 8. Trade License : (wide field matching photo) */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Trade License :
+                    </label>
+                    <div className="w-full sm:w-[92%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Trade License :"
+                        uppercase
+                        value={bTradeLicense}
+                        onChange={(val) => setBTradeLicense(val.toUpperCase())}
+                        selectedValues={bMultiSelections.tradeLicenseNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, tradeLicenseNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.tradeLicenseNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_tradelicense"
+                        searchPlaceholder="Search Trade License (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 9. Contact Person: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Contact Person:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Contact Person:"
+                        value={bContactPerson}
+                        onChange={setBContactPerson}
+                        selectedValues={bMultiSelections.contactPerson || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, contactPerson: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            brokersList
+                              .map((b) => {
+                                const ex = (b.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.contactPerson === 'string' ? ex.contactPerson : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_broker_opt_contactperson"
+                        searchPlaceholder="Search Contact Person (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 10. Bank Name */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Bank Name
+                    </label>
+                    <div className="w-full sm:w-[66%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Name"
+                        value={bBankName}
+                        onChange={setBBankName}
+                        selectedValues={bMultiSelections.bankName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, bankName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...effectiveBankNames,
+                              ...brokersList.map((b) => b.bankName || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_broker_opt_bankname"
+                        onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
+                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        searchPlaceholder="Search Bank Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 11. Bank Address (2-line stacked white box matching photo) */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Bank Address
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Address"
+                        multiline
+                        rows={2}
+                        value={bBankAddress}
+                        onChange={setBBankAddress}
+                        selectedValues={bMultiSelections.bankAddress || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, bankAddress: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            brokersList
+                              .map((b) => {
+                                const ex = (b.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.bankAddress === 'string' ? ex.bankAddress : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_broker_opt_bankaddr"
+                        searchPlaceholder="Search Bank Address / Branch (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 12. Bank A/c No. */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Bank A/c No.
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank A/c No."
+                        value={bBankAcc}
+                        onChange={setBBankAcc}
+                        selectedValues={bMultiSelections.bankAccountNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, bankAccountNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.bankAccountNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_bankacc"
+                        searchPlaceholder="Search Bank A/c No. (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 13. IFSC Code : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      IFSC Code :
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="IFSC Code :"
+                        uppercase
+                        value={bBankIfsc}
+                        onChange={(val) => setBBankIfsc(val.toUpperCase())}
+                        selectedValues={bMultiSelections.bankIfsc || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, bankIfsc: vals }))
+                        }
+                        options={Array.from(
+                          new Set(brokersList.map((b) => b.bankIfsc || '').filter(Boolean))
+                        )}
+                        storageKey="drc_broker_opt_ifsc"
+                        searchPlaceholder="Search IFSC Code (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 14. Edit Name : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white bg-[#3D67BA] px-1.5 leading-[26px]">
+                      Edit Name :
+                    </label>
+                    <div className="w-full sm:w-[58%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Edit Name :"
+                        value={bEditName}
+                        onChange={setBEditName}
+                        selectedValues={bMultiSelections.editName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setBMultiSelections((prev) => ({ ...prev, editName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            brokersList
+                              .flatMap((b) => {
+                                const ex = (b.extra_data || {}) as Record<string, unknown>;
+                                return [
+                                  typeof ex.editName === 'string' ? ex.editName : '',
+                                  b.name || '',
+                                ];
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_broker_opt_editname"
+                        searchPlaceholder="Search Edit Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.brokers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 15. Save (Y/N) : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-center gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white bg-[#2E1E22]/75 px-1.5 leading-[26px]">
+                      Save (Y/N) :
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="text"
+                        aria-label="Save (Y/N) :"
+                        maxLength={1}
+                        value={bSaveYn}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'N') setBSaveYn('N');
+                          else if (ch === 'Y' || ch === '') setBSaveYn('Y');
+                        }}
+                        onKeyDown={(e) => {
+                          const k = e.key.toLowerCase();
+                          if (k === 'y') {
+                            e.preventDefault();
+                            setBSaveYn('Y');
+                          } else if (k === 'n') {
+                            e.preventDefault();
+                            setBSaveYn('N');
+                          }
+                        }}
+                        className="w-9 h-[26px] bg-white text-slate-950 text-center font-extrabold text-xs border border-slate-600 rounded-none focus:outline-none focus:ring-2 focus:ring-cyan-400 uppercase"
+                      />
+                      {editingBrokerId && (
+                        <button
+                          type="button"
+                          onClick={resetBrokerForm}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-900 border border-slate-500 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={readOnly || blockLocks.brokers}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1 bg-[#0D47A1] hover:bg-blue-900 text-white border border-white/60 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {editingBrokerId ? 'Update Broker' : 'Save Broker'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Transport / Agency Name</label>
-                <input
-                  type="text"
-                  value={bTransportName}
-                  onChange={(e) => setBTransportName(e.target.value)}
-                  placeholder="Shree Ganesh Roadways"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Phone</label>
-                <input
-                  type="text"
-                  value={bPhone}
-                  onChange={(e) => setBPhone(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">Address / City (Auto-fills PIN &amp; Country)</label>
-                <input
-                  type="text"
-                  value={bAddr}
-                  onChange={(e) => setBAddr(e.target.value)}
-                  placeholder="City / Address (4-country PIN auto-fill)"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-                <PinCountryInputs
-                  labelPrefix="Broker"
-                  pinCode={bPinCode}
-                  country={bCountry}
-                  onPinChange={setBPinCode}
-                  onCountryChange={setBCountry}
-                  compact
-                />
-              </div>
-              <div>
-                <GstinInputField
-                  label="GST Number"
-                  value={bGstin}
-                  onChange={setBGstin}
-                  placeholder="19XXXXX..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-blue-900 mb-1">Trade License Number</label>
-                <input
-                  type="text"
-                  value={bTradeLicense}
-                  onChange={(e) => setBTradeLicense(e.target.value.toUpperCase())}
-                  placeholder="KMC/TL/..."
-                  className="w-full px-2.5 py-1.5 rounded border border-blue-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Aadhaar Number</label>
-                <input
-                  type="text"
-                  value={bAadhaar}
-                  onChange={(e) => setBAadhaar(e.target.value)}
-                  placeholder="12-digit Aadhaar"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">PAN Number</label>
-                <input
-                  type="text"
-                  value={bPan}
-                  onChange={(e) => setBPan(e.target.value.toUpperCase())}
-                  placeholder="ABCDE1234F"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Name</label>
-                <EditableSearchSelect
-                  ariaLabel="Broker Bank Name"
-                  value={bBankName}
-                  onChange={setBBankName}
-                  options={effectiveBankNames}
-                  onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
-                  onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  placeholder="SBI / PNB / HDFC..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Account No</label>
-                <input
-                  type="text"
-                  value={bBankAcc}
-                  onChange={(e) => setBBankAcc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">IFSC Code</label>
-                <input
-                  type="text"
-                  value={bBankIfsc}
-                  onChange={(e) => setBBankIfsc(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Broker TDS %</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="30"
-                  value={bTdsPct}
-                  onChange={(e) => setBTdsPct(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Opening Balance (₹ Cr)</label>
-                <input
-                  type="number"
-                  value={bOpening}
-                  onChange={(e) => setBOpening(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-4">
-                <MultiRoleEntitySelector
-                  roleLabel="Broker"
-                  mode={bMode}
-                  onModeChange={setBMode}
-                  rows={bAdditionalBrokers}
-                  onChangeRows={setBAdditionalBrokers}
-                  primarySummary={{
-                    name: bName,
-                    pan: bPan,
-                    mobile: bPhone,
-                    bankName: bBankName,
-                    bankAccountNo: bBankAcc,
-                    bankIfsc: bBankIfsc,
-                    tdsRatePct: Number(bTdsPct) || 0,
-                  }}
-                  disabled={readOnly || blockLocks.brokers}
-                />
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
-              {editingBrokerId && (
-                <button
-                  type="button"
-                  onClick={resetBrokerForm}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
-              <button
-                type="submit"
-                disabled={readOnly || blockLocks.brokers}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {editingBrokerId ? 'Update Broker' : 'Save Broker'}
-              </button>
-            </div>
             </fieldset>
           </form>
 
@@ -4469,19 +5629,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
           <form
             onSubmit={handleSaveVehicle}
-            className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+            onKeyDown={(e) => {
+              if (e.key === 'F2') {
+                e.preventDefault();
+                setVShowOtherDetails((v) => !v);
+              }
+            }}
+            className="rounded-md border-[5px] border-[#4A80D4] shadow-md overflow-visible bg-[#4A80D4]"
           >
-            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold">
-                {editingVehicleId
-                  ? `Edit Vehicle: ${vTruck}`
-                  : `Lorry Register & Compliance Expiry (${filteredVehicles.length})`}
+            {/* FoxPro Window Title Bar + Top Sheet Print/PDF Controls */}
+            <div className="bg-gradient-to-r from-[#C8DCF7] via-[#DDEAFB] to-[#C8DCF7] text-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#4A80D4]">
+              <span className="text-xs font-extrabold tracking-wide uppercase">
+                VEHICLE DETAILS ENTRY
+                {editingVehicleId ? ` · EDIT: ${vTruck}` : ` (${filteredVehicles.length})`}
               </span>
               {renderTopRightSheetButtons('vehicles')}
             </div>
+
             {renderKycScanToolbar('Vehicle')}
+
             {blockLocks.vehicles && (
-              <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+              <div className="mx-3 my-2 px-3 py-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-amber-700" />
                   Lorry Register Block Auto-Locked to prevent accidental edits.
@@ -4495,182 +5663,765 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 </button>
               </div>
             )}
-            <fieldset disabled={readOnly || blockLocks.vehicles} className="contents">
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Truck No *</label>
-                <input
-                  type="text"
-                  required
-                  value={vTruck}
-                  onChange={(e) => setVTruck(e.target.value)}
-                  placeholder="WB23C6597"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Owner Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={vOwner}
-                  onChange={(e) => setVOwner(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Vehicle Make (OEM)</label>
-                <EditableSearchSelect
-                  value={vMake}
-                  onChange={setVMake}
-                  options={VEHICLE_MAKE_OPTIONS}
-                  placeholder="Tata / Ashok Leyland / BharatBenz..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Body Type / Wheel</label>
-                <EditableSearchSelect
-                  ariaLabel="Vehicle Body Type"
-                  value={vBodyType}
-                  onChange={(val) => {
-                    setVBodyType(val);
-                    if (val) setVType(val);
-                  }}
-                  options={effectiveVehicleBodyTypes}
-                  onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', v)}
-                  onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', o, n)}
-                  onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', v)}
-                  placeholder="Full Dala Body / Container / Trailer..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Vehicle Color</label>
-                <EditableSearchSelect
-                  value={vColor}
-                  onChange={setVColor}
-                  options={VEHICLE_COLOR_OPTIONS}
-                  placeholder="Yellow-Black / Golden Yellow / White..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Capacity / Remarks Type</label>
-                <input
-                  type="text"
-                  value={vType}
-                  onChange={(e) => setVType(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Owner Phone</label>
-                <input
-                  type="text"
-                  value={vPhone}
-                  onChange={(e) => setVPhone(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Engine No</label>
-                <input
-                  type="text"
-                  value={vEngine}
-                  onChange={(e) => setVEngine(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Chassis No</label>
-                <input
-                  type="text"
-                  value={vChassis}
-                  onChange={(e) => setVChassis(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Fitness Expiry</label>
-                <input
-                  type="date"
-                  value={vFit}
-                  onChange={(e) => setVFit(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Insurance Expiry</label>
-                <input
-                  type="date"
-                  value={vIns}
-                  onChange={(e) => setVIns(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Permit Expiry</label>
-                <input
-                  type="date"
-                  value={vPermit}
-                  onChange={(e) => setVPermit(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Road Tax Expiry</label>
-                <input
-                  type="date"
-                  value={vRoadTax}
-                  onChange={(e) => setVRoadTax(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">PUC Expiry</label>
-                <input
-                  type="date"
-                  value={vPuc}
-                  onChange={(e) => setVPuc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">RC Expiry</label>
-                <input
-                  type="date"
-                  value={vRc}
-                  onChange={(e) => setVRc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">National Permit Expiry</label>
-                <input
-                  type="date"
-                  value={vNatPermit}
-                  onChange={(e) => setVNatPermit(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
-              {editingVehicleId && (
-                <button
-                  type="button"
-                  onClick={resetVehicleForm}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
+
+            {/* Photo-Exact Sub-Header Strip: "<Press F2 to Select and other details" | "VEHICLE DETAILS" */}
+            <div className="px-2 pt-1.5 pb-1 bg-[#5B98E2] flex flex-wrap items-center justify-between gap-2">
               <button
-                type="submit"
-                disabled={readOnly || blockLocks.vehicles}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setVShowOtherDetails((v) => !v)}
+                className="px-2.5 py-0.5 bg-[#7B2828] hover:bg-[#5E1C1C] text-[#F1F5F9] text-xs font-bold tracking-wide cursor-pointer"
+                title="Press F2 or click to show/hide Capacity / Remarks, RC Expiry & National Permit Expiry"
               >
-                <Save className="w-3.5 h-3.5" />
-                {editingVehicleId ? 'Update Vehicle' : 'Save Vehicle'}
+                &lt;Press F2 to Select  and other details
               </button>
+              <span className="px-2.5 py-0.5 bg-[#67E8F9] text-slate-950 text-xs font-extrabold italic tracking-wide uppercase">
+                VEHICLE DETAILS
+              </span>
+              <span className="w-16 hidden sm:inline-block" />
             </div>
+
+            {/* Optional F2 Drawer: Preserves Capacity / Remarks, RC Expiry & National Permit Expiry */}
+            {vShowOtherDetails && (
+              <div className="mx-2 mb-1.5 p-3 bg-slate-100 border border-slate-300 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Capacity / Remarks Type</label>
+                  <UnlimitedSearchMultiSelect
+                    ariaLabel="Capacity / Remarks Type"
+                    value={vType}
+                    onChange={setVType}
+                    selectedValues={vMultiSelections.vehicleType || []}
+                    onChangeSelectedValues={(vals) =>
+                      setVMultiSelections((prev) => ({ ...prev, vehicleType: vals }))
+                    }
+                    options={Array.from(
+                      new Set(
+                        [
+                          '22 FT Open Trailer',
+                          ...effectiveVehicleBodyTypes,
+                          ...vehicles.map((v) => v.vehicleType || ''),
+                        ].filter(Boolean)
+                      )
+                    )}
+                    storageKey="drc_vehicle_opt_capacity"
+                    placeholder="22 FT Open Trailer / 12 Wheeler..."
+                    disabled={readOnly || blockLocks.vehicles}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">RC Expiry</label>
+                  <input
+                    type="date"
+                    value={vRc}
+                    onChange={(e) => setVRc(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">National Permit Expiry</label>
+                  <input
+                    type="date"
+                    value={vNatPermit}
+                    onChange={(e) => setVNatPermit(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+              </div>
+            )}
+
+            <fieldset disabled={readOnly || blockLocks.vehicles} className="contents">
+              {/* EXACT PHOTO 3-BAND FOXPRO VEHICLE FORM STRUCTURE matching image_b16fae87.png */}
+              <div className="bg-[#5B98E2] px-2 pb-2 space-y-2 text-xs">
+                {/* BAND 1: VEHICLE PARTICULARS (Mauve/Rose Rounded Panel) */}
+                <div className="bg-[#B98B8B] border border-slate-700/40 rounded-xl px-3 py-2.5 sm:px-5 space-y-2">
+                  <div className="flex justify-center">
+                    <div className="bg-[#6E2626] text-white font-extrabold text-[11px] tracking-wider uppercase px-4 py-0.5 rounded-sm">
+                      &lt;—————— VEHICLE PARTICULARS ——————&gt;
+                    </div>
+                  </div>
+
+                  {/* Row 1: Vehicle No..: | Make : | Type : | Colour: */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-start">
+                    <div className="md:col-span-3 grid grid-cols-[100px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Vehicle No..:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Vehicle No..:"
+                        required
+                        uppercase
+                        value={vTruck}
+                        onChange={(val) => setVTruck(val.toUpperCase())}
+                        selectedValues={vMultiSelections.truckNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, truckNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(vehicles.map((v) => v.truckNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_vehicle_opt_truckno"
+                        searchPlaceholder="Search Vehicle No (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-4 grid grid-cols-[65px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Make :
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Make :"
+                        value={vMake}
+                        onChange={setVMake}
+                        selectedValues={vMultiSelections.vehicleMake || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, vehicleMake: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...VEHICLE_MAKE_OPTIONS,
+                              ...vehicles.map((v) => v.vehicleMake || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_make"
+                        searchPlaceholder="Search Make (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 grid grid-cols-[55px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Type :
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Type :"
+                        value={vBodyType}
+                        onChange={(val) => {
+                          setVBodyType(val);
+                          if (val) setVType(val);
+                        }}
+                        selectedValues={vMultiSelections.bodyType || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, bodyType: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...effectiveVehicleBodyTypes,
+                              ...vehicles.map((v) => v.bodyType || v.vehicleType || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_type"
+                        onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', v)}
+                        onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', o, n)}
+                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'vehicleBodyTypes', v)}
+                        searchPlaceholder="Search Type (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-2 grid grid-cols-[60px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Colour:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Colour:"
+                        value={vColor}
+                        onChange={setVColor}
+                        selectedValues={vMultiSelections.vehicleColor || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, vehicleColor: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...VEHICLE_COLOR_OPTIONS,
+                              ...vehicles.map((v) => v.vehicleColor || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_colour"
+                        searchPlaceholder="Search Colour..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Row 2: Engine No..: | Chassis No.: | (S)elf / (M)arket.: | TDS Declaration (Y/N) .: | Regn. Date : */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-start">
+                    <div className="md:col-span-3 grid grid-cols-[100px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Engine No..:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Engine No..:"
+                        uppercase
+                        value={vEngine}
+                        onChange={(val) => setVEngine(val.toUpperCase())}
+                        selectedValues={vMultiSelections.engineNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, engineNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(vehicles.map((v) => v.engineNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_vehicle_opt_engine"
+                        searchPlaceholder="Search Engine No (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-3 grid grid-cols-[90px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Chassis No.:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Chassis No.:"
+                        uppercase
+                        value={vChassis}
+                        onChange={(val) => setVChassis(val.toUpperCase())}
+                        selectedValues={vMultiSelections.chassisNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, chassisNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(vehicles.map((v) => v.chassisNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_vehicle_opt_chassis"
+                        searchPlaceholder="Search Chassis No (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-2 flex items-center gap-1">
+                      <label className="font-extrabold text-white bg-[#6E2626] px-1 leading-[26px] whitespace-nowrap">
+                        (S)elf / (M)arket.:
+                      </label>
+                      <input
+                        type="text"
+                        aria-label="(S)elf / (M)arket.:"
+                        maxLength={1}
+                        value={vSelfOrMarket}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'S' || ch === 'M' || ch === '') setVSelfOrMarket(ch);
+                        }}
+                        className="w-8 h-[26px] bg-white text-slate-950 text-center font-extrabold border border-slate-600 rounded-none uppercase"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2 flex items-center gap-1">
+                      <label className="font-extrabold text-white bg-[#6E2626] px-1 leading-[26px] whitespace-nowrap">
+                        TDS Declaration (Y/N) .:
+                      </label>
+                      <input
+                        type="text"
+                        aria-label="TDS Declaration (Y/N) .:"
+                        maxLength={1}
+                        value={vTdsDeclaration}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'Y' || ch === 'N' || ch === '') setVTdsDeclaration(ch);
+                        }}
+                        className="w-8 h-[26px] bg-white text-slate-950 text-center font-extrabold border border-slate-600 rounded-none uppercase"
+                      />
+                    </div>
+
+                    <div className="md:col-span-2 grid grid-cols-[75px_1fr] items-center gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px] whitespace-nowrap">
+                        Regn. Date :
+                      </label>
+                      <input
+                        type="date"
+                        aria-label="Registration Date"
+                        value={vRegDate}
+                        onChange={(e) => setVRegDate(e.target.value)}
+                        className="w-full h-[26px] px-1.5 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* BAND 2: ROAD TAX / INSURANCE / PERMIT / FITNESS / POLLUTION (Cream Rounded Panel) */}
+                <div className="bg-[#E7E5D0] border border-slate-700/40 rounded-xl px-3 py-2.5 sm:px-5">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-start">
+                    {/* COLUMN 1: ROAD TAX + INSURANCE */}
+                    <div className="space-y-3">
+                      <div className="space-y-1">
+                        <div className="flex justify-center">
+                          <span className="px-3 py-0.5 bg-[#2B253A] text-white font-extrabold uppercase tracking-wider text-[11px]">
+                            ROAD TAX
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-[125px_1fr] items-start gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Road Tax Token No
+                          </label>
+                          <UnlimitedSearchMultiSelect
+                            ariaLabel="Road Tax Token No"
+                            uppercase
+                            value={vRoadTaxNo}
+                            onChange={(val) => setVRoadTaxNo(val.toUpperCase())}
+                            selectedValues={vMultiSelections.roadTaxTokenNo || []}
+                            onChangeSelectedValues={(vals) =>
+                              setVMultiSelections((prev) => ({ ...prev, roadTaxTokenNo: vals }))
+                            }
+                            options={Array.from(
+                              new Set(
+                                vehicles
+                                  .map((v) => {
+                                    const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                    return typeof ex.roadTaxTokenNo === 'string' ? ex.roadTaxTokenNo : '';
+                                  })
+                                  .filter(Boolean)
+                              )
+                            )}
+                            storageKey="drc_vehicle_opt_roadtaxno"
+                            searchPlaceholder="Search Token No (Unlimited)..."
+                            disabled={readOnly || blockLocks.vehicles}
+                          />
+                        </div>
+                        <div className="grid grid-cols-[125px_1fr] items-center gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Road Tax valid Till
+                          </label>
+                          <input
+                            type="date"
+                            aria-label="Road Tax valid Till"
+                            value={vRoadTax}
+                            onChange={(e) => setVRoadTax(e.target.value)}
+                            className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-center">
+                          <span className="px-3 py-0.5 bg-[#2B253A] text-white font-extrabold uppercase tracking-wider text-[11px]">
+                            INSURANCE
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-[125px_1fr] items-start gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Insurance Company
+                          </label>
+                          <UnlimitedSearchMultiSelect
+                            ariaLabel="Insurance Company"
+                            value={vInsCompany}
+                            onChange={setVInsCompany}
+                            selectedValues={vMultiSelections.insuranceCompany || []}
+                            onChangeSelectedValues={(vals) =>
+                              setVMultiSelections((prev) => ({ ...prev, insuranceCompany: vals }))
+                            }
+                            options={Array.from(
+                              new Set(
+                                vehicles
+                                  .map((v) => {
+                                    const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                    return typeof ex.insuranceCompany === 'string' ? ex.insuranceCompany : '';
+                                  })
+                                  .filter(Boolean)
+                              )
+                            )}
+                            storageKey="drc_vehicle_opt_insco"
+                            searchPlaceholder="Search Insurance Co (Unlimited)..."
+                            disabled={readOnly || blockLocks.vehicles}
+                          />
+                        </div>
+                        <div className="grid grid-cols-[125px_1fr] items-start gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Certificate No
+                          </label>
+                          <UnlimitedSearchMultiSelect
+                            ariaLabel="Insurance Certificate No"
+                            uppercase
+                            value={vInsCertNo}
+                            onChange={(val) => setVInsCertNo(val.toUpperCase())}
+                            selectedValues={vMultiSelections.insuranceCertNo || []}
+                            onChangeSelectedValues={(vals) =>
+                              setVMultiSelections((prev) => ({ ...prev, insuranceCertNo: vals }))
+                            }
+                            options={Array.from(
+                              new Set(
+                                vehicles
+                                  .map((v) => {
+                                    const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                    return typeof ex.insuranceCertNo === 'string' ? ex.insuranceCertNo : '';
+                                  })
+                                  .filter(Boolean)
+                              )
+                            )}
+                            storageKey="drc_vehicle_opt_inscert"
+                            searchPlaceholder="Search Certificate No (Unlimited)..."
+                            disabled={readOnly || blockLocks.vehicles}
+                          />
+                        </div>
+                        <div className="grid grid-cols-[125px_1fr] items-center gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Valid Till
+                          </label>
+                          <input
+                            type="date"
+                            aria-label="Insurance Valid Till"
+                            value={vIns}
+                            onChange={(e) => setVIns(e.target.value)}
+                            className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* COLUMN 2: PERMIT + FITNESS */}
+                    <div className="space-y-3">
+                      <div className="space-y-1">
+                        <div className="flex justify-center">
+                          <span className="px-3 py-0.5 bg-[#2B253A] text-white font-extrabold uppercase tracking-wider text-[11px]">
+                            PERMIT
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-[105px_1fr] items-start gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Permit No
+                          </label>
+                          <UnlimitedSearchMultiSelect
+                            ariaLabel="Permit No"
+                            uppercase
+                            value={vPermitNo}
+                            onChange={(val) => setVPermitNo(val.toUpperCase())}
+                            selectedValues={vMultiSelections.permitNo || []}
+                            onChangeSelectedValues={(vals) =>
+                              setVMultiSelections((prev) => ({ ...prev, permitNo: vals }))
+                            }
+                            options={Array.from(
+                              new Set(
+                                vehicles
+                                  .map((v) => {
+                                    const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                    return typeof ex.permitNo === 'string' ? ex.permitNo : '';
+                                  })
+                                  .filter(Boolean)
+                              )
+                            )}
+                            storageKey="drc_vehicle_opt_permitno"
+                            searchPlaceholder="Search Permit No (Unlimited)..."
+                            disabled={readOnly || blockLocks.vehicles}
+                          />
+                        </div>
+                        <div className="grid grid-cols-[105px_1fr] items-center gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Valid From
+                          </label>
+                          <input
+                            type="date"
+                            aria-label="Permit Valid From"
+                            value={vPermitValidFrom}
+                            onChange={(e) => setVPermitValidFrom(e.target.value)}
+                            className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                          />
+                        </div>
+                        <div className="grid grid-cols-[105px_1fr] items-center gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            To
+                          </label>
+                          <input
+                            type="date"
+                            aria-label="Permit Valid To"
+                            value={vPermit}
+                            onChange={(e) => setVPermit(e.target.value)}
+                            className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-center">
+                          <span className="px-3 py-0.5 bg-[#2B253A] text-white font-extrabold uppercase tracking-wider text-[11px]">
+                            FITNESS
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-[105px_1fr] items-start gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Certificate No
+                          </label>
+                          <UnlimitedSearchMultiSelect
+                            ariaLabel="Fitness Certificate No"
+                            uppercase
+                            value={vFitCertNo}
+                            onChange={(val) => setVFitCertNo(val.toUpperCase())}
+                            selectedValues={vMultiSelections.fitnessCertNo || []}
+                            onChangeSelectedValues={(vals) =>
+                              setVMultiSelections((prev) => ({ ...prev, fitnessCertNo: vals }))
+                            }
+                            options={Array.from(
+                              new Set(
+                                vehicles
+                                  .map((v) => {
+                                    const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                    return typeof ex.fitnessCertNo === 'string' ? ex.fitnessCertNo : '';
+                                  })
+                                  .filter(Boolean)
+                              )
+                            )}
+                            storageKey="drc_vehicle_opt_fitcert"
+                            searchPlaceholder="Search Fitness Cert No (Unlimited)..."
+                            disabled={readOnly || blockLocks.vehicles}
+                          />
+                        </div>
+                        <div className="grid grid-cols-[105px_1fr] items-center gap-1">
+                          <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                            Valid Till
+                          </label>
+                          <input
+                            type="date"
+                            aria-label="Fitness Valid Till"
+                            value={vFit}
+                            onChange={(e) => setVFit(e.target.value)}
+                            className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* COLUMN 3: POLLUTION */}
+                    <div className="space-y-1">
+                      <div className="flex justify-center">
+                        <span className="px-3 py-0.5 bg-[#2B253A] text-white font-extrabold uppercase tracking-wider text-[11px]">
+                          POLLUTION
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-[105px_1fr] items-start gap-1">
+                        <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                          Certificate No
+                        </label>
+                        <UnlimitedSearchMultiSelect
+                          ariaLabel="Pollution Certificate No"
+                          uppercase
+                          value={vPucCertNo}
+                          onChange={(val) => setVPucCertNo(val.toUpperCase())}
+                          selectedValues={vMultiSelections.pollutionCertNo || []}
+                          onChangeSelectedValues={(vals) =>
+                            setVMultiSelections((prev) => ({ ...prev, pollutionCertNo: vals }))
+                          }
+                          options={Array.from(
+                            new Set(
+                              vehicles
+                                .map((v) => {
+                                  const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                  return typeof ex.pollutionCertNo === 'string' ? ex.pollutionCertNo : '';
+                                })
+                                .filter(Boolean)
+                            )
+                          )}
+                          storageKey="drc_vehicle_opt_puccert"
+                          searchPlaceholder="Search PUC Cert No (Unlimited)..."
+                          disabled={readOnly || blockLocks.vehicles}
+                        />
+                      </div>
+                      <div className="grid grid-cols-[105px_1fr] items-center gap-1">
+                        <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                          Valid Till
+                        </label>
+                        <input
+                          type="date"
+                          aria-label="Pollution Valid Till"
+                          value={vPuc}
+                          onChange={(e) => setVPuc(e.target.value)}
+                          className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* BAND 3: OWNERS'S DETAILS (Olive/Mustard-Brown Rounded Panel) */}
+                <div className="bg-[#8C7B26] border border-slate-700/40 rounded-xl px-3 py-2.5 sm:px-5 space-y-2">
+                  <div className="flex justify-center">
+                    <div className="bg-[#6E2626] text-white font-extrabold text-[11px] tracking-wider uppercase px-4 py-0.5 rounded-sm">
+                      &lt;—————— OWNERS&apos;S DETAILS ——————&gt;
+                    </div>
+                  </div>
+
+                  {/* Owner's Name.: | Owner's Ph. Nos.: | PAN No.: */}
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-start">
+                    <div className="md:col-span-4 grid grid-cols-[110px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Owner&apos;s Name.:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Owner's Name.:"
+                        required
+                        value={vOwner}
+                        onChange={(nextOwner) => {
+                          setVOwner(nextOwner);
+                          const matchedOwner = ownersList.find(
+                            (o) =>
+                              (o.firstOwnerName || o.name).trim().toLowerCase() ===
+                              nextOwner.trim().toLowerCase()
+                          );
+                          if (matchedOwner) {
+                            if (!vPhone.trim() && matchedOwner.phone) setVPhone(matchedOwner.phone);
+                            if (!vOwnerPan.trim() && matchedOwner.pan) setVOwnerPan(matchedOwner.pan);
+                            if (!vOwnerAddr.trim() && matchedOwner.address) setVOwnerAddr(matchedOwner.address);
+                          }
+                        }}
+                        selectedValues={vMultiSelections.ownerName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, ownerName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.map((o) => o.firstOwnerName || o.name || ''),
+                              ...vehicles.map((v) => v.ownerName || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_ownername"
+                        searchPlaceholder="Search Owner Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-4 grid grid-cols-[120px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        Owner&apos;s Ph. Nos.:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Owner's Ph. Nos.:"
+                        value={vPhone}
+                        onChange={setVPhone}
+                        selectedValues={vMultiSelections.ownerPhone || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, ownerPhone: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.map((o) => o.phone || ''),
+                              ...vehicles.map((v) => v.ownerPhone || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_ownerphone"
+                        searchPlaceholder="Search Owner Phone (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+
+                    <div className="md:col-span-4 grid grid-cols-[75px_1fr] items-start gap-1">
+                      <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                        PAN No.:
+                      </label>
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="PAN No.:"
+                        uppercase
+                        value={vOwnerPan}
+                        onChange={(val) => setVOwnerPan(val.toUpperCase())}
+                        selectedValues={vMultiSelections.ownerPan || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, ownerPan: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.map((o) => o.pan || ''),
+                              ...vehicles.map((v) => {
+                                const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.ownerPan === 'string' ? ex.ownerPan : '';
+                              }),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_ownerpan"
+                        searchPlaceholder="Search PAN No (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Owner's Address.: */}
+                  <div className="grid grid-cols-[120px_1fr] items-start gap-1">
+                    <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                      Owner&apos;s Address.:
+                    </label>
+                    <div className="w-full sm:w-[75%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Owner's Address.:"
+                        value={vOwnerAddr}
+                        onChange={setVOwnerAddr}
+                        selectedValues={vMultiSelections.ownerAddress || []}
+                        onChangeSelectedValues={(vals) =>
+                          setVMultiSelections((prev) => ({ ...prev, ownerAddress: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...ownersList.map((o) => o.address || ''),
+                              ...vehicles.map((v) => {
+                                const ex = (v.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.ownerAddress === 'string' ? ex.ownerAddress : '';
+                              }),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_vehicle_opt_owneraddr"
+                        searchPlaceholder="Search Owner Address (Unlimited)..."
+                        disabled={readOnly || blockLocks.vehicles}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Save (Y/N) : */}
+                  <div className="grid grid-cols-[120px_1fr] items-center gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white bg-[#6E2626] px-1 leading-[26px]">
+                      Save (Y/N) :
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="text"
+                        aria-label="Save (Y/N) :"
+                        maxLength={1}
+                        value={vSaveYn}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'N') setVSaveYn('N');
+                          else if (ch === 'Y' || ch === '') setVSaveYn('Y');
+                        }}
+                        onKeyDown={(e) => {
+                          const k = e.key.toLowerCase();
+                          if (k === 'y') {
+                            e.preventDefault();
+                            setVSaveYn('Y');
+                          } else if (k === 'n') {
+                            e.preventDefault();
+                            setVSaveYn('N');
+                          }
+                        }}
+                        className="w-9 h-[26px] bg-white text-slate-950 text-center font-extrabold text-xs border border-slate-600 rounded-none focus:outline-none focus:ring-2 focus:ring-cyan-400 uppercase"
+                      />
+                      {editingVehicleId && (
+                        <button
+                          type="button"
+                          onClick={resetVehicleForm}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-900 border border-slate-500 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={readOnly || blockLocks.vehicles}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1 bg-[#0D47A1] hover:bg-blue-900 text-white border border-white/60 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {editingVehicleId ? 'Update Vehicle' : 'Save Vehicle'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </fieldset>
           </form>
 
@@ -4746,19 +6497,27 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
 
           <form
             onSubmit={handleSaveDriver}
-            className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
+            onKeyDown={(e) => {
+              if (e.key === 'F2') {
+                e.preventDefault();
+                setDShowOtherDetails((v) => !v);
+              }
+            }}
+            className="rounded-md border-[5px] border-[#4A80D4] shadow-md overflow-visible bg-[#4A80D4]"
           >
-            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold">
-                {editingDriverId
-                  ? `Edit Driver: ${dName}`
-                  : `Driver Master, License Validity & KYC Sheet (${filteredDrivers.length})`}
+            {/* FoxPro Window Title Bar + Top Sheet Print/PDF Controls */}
+            <div className="bg-gradient-to-r from-[#C8DCF7] via-[#DDEAFB] to-[#C8DCF7] text-slate-900 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#4A80D4]">
+              <span className="text-xs font-extrabold tracking-wide uppercase">
+                DRIVERS DETAILS ENTRY
+                {editingDriverId ? ` · EDIT: ${dName}` : ` (${filteredDrivers.length})`}
               </span>
               {renderTopRightSheetButtons('drivers')}
             </div>
+
             {renderKycScanToolbar('Driver')}
+
             {blockLocks.drivers && (
-              <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
+              <div className="mx-3 my-2 px-3 py-2 rounded bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-amber-700" />
                   Driver Block Auto-Locked to prevent accidental edits.
@@ -4772,178 +6531,492 @@ const MasterModuleInner: React.FC<MasterModuleProps> = ({
                 </button>
               </div>
             )}
-            <fieldset disabled={readOnly || blockLocks.drivers} className="contents">
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Driver Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={dName}
-                  onChange={(e) => setDName(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Father Name</label>
-                <input
-                  type="text"
-                  value={dFatherName}
-                  onChange={(e) => setDFatherName(e.target.value)}
-                  placeholder="S/o Father Name"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">D/L Number *</label>
-                <input
-                  type="text"
-                  required
-                  value={dDl}
-                  onChange={(e) => setDDl(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">D/L Expiry Date *</label>
-                <input
-                  type="date"
-                  required
-                  value={dExp}
-                  onChange={(e) => setDExp(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Phone</label>
-                <input
-                  type="text"
-                  value={dPhone}
-                  onChange={(e) => setDPhone(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-2">
-                <label className="block font-semibold text-slate-700 mb-1">Address / City (Auto-fills PIN &amp; Country)</label>
-                <input
-                  type="text"
-                  value={dAddr}
-                  onChange={(e) => setDAddr(e.target.value)}
-                  placeholder="City / Address (4-country PIN auto-fill)"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                />
-                <PinCountryInputs
-                  labelPrefix="Driver"
-                  pinCode={dPinCode}
-                  country={dCountry}
-                  onPinChange={setDPinCode}
-                  onCountryChange={setDCountry}
-                  compact
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Aadhaar Number</label>
-                <input
-                  type="text"
-                  value={dAadhaar}
-                  onChange={(e) => setDAadhaar(e.target.value)}
-                  placeholder="12-digit Aadhaar"
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">PAN Number</label>
-                <input
-                  type="text"
-                  value={dPan}
-                  onChange={(e) => setDPan(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Name</label>
-                <EditableSearchSelect
-                  ariaLabel="Driver Bank Name"
-                  value={dBankName}
-                  onChange={setDBankName}
-                  options={effectiveBankNames}
-                  onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
-                  onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
-                  placeholder="SBI / PNB / HDFC..."
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Bank Account No</label>
-                <input
-                  type="text"
-                  value={dBankAcc}
-                  onChange={(e) => setDBankAcc(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">IFSC Code</label>
-                <input
-                  type="text"
-                  value={dBankIfsc}
-                  onChange={(e) => setDBankIfsc(e.target.value.toUpperCase())}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num uppercase"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Driver TDS %</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="30"
-                  value={dTdsPct}
-                  onChange={(e) => setDTdsPct(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                />
-              </div>
-              <div className="md:col-span-4">
-                <MultiRoleEntitySelector
-                  roleLabel="Driver"
-                  mode={dMode}
-                  onModeChange={setDMode}
-                  rows={dAdditionalDrivers}
-                  onChangeRows={setDAdditionalDrivers}
-                  primarySummary={{
-                    name: dName,
-                    pan: dPan,
-                    dlNo: dDl,
-                    dlExpiry: dExp,
-                    mobile: dPhone,
-                    bankName: dBankName,
-                    bankAccountNo: dBankAcc,
-                    bankIfsc: dBankIfsc,
-                    tdsRatePct: Number(dTdsPct) || 0,
-                  }}
-                  disabled={readOnly || blockLocks.drivers}
-                />
-              </div>
-            </div>
-            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
-              {editingDriverId && (
-                <button
-                  type="button"
-                  onClick={resetDriverForm}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                >
-                  Cancel Edit
-                </button>
-              )}
+
+            {/* Photo-Exact Sub-Header Strip: "<Press F2 to Select and other details" | "DRIVER DETAILS" */}
+            <div className="px-2 pt-1.5 pb-1 bg-[#4A80D4] flex flex-wrap items-center justify-between gap-2">
               <button
-                type="submit"
-                disabled={readOnly || blockLocks.drivers}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setDShowOtherDetails((v) => !v)}
+                className="px-2.5 py-0.5 bg-[#2F6F6D] hover:bg-[#235755] text-[#F1F5F9] text-xs font-bold tracking-wide cursor-pointer"
+                title="Press F2 or click to show/hide Father Name, Driver TDS %, PIN/Country & Multi Co-Drivers"
               >
-                <Save className="w-3.5 h-3.5" />
-                {editingDriverId ? 'Update Driver' : 'Save Driver'}
+                &lt;Press F2 to Select  and other details
               </button>
+              <span className="px-2.5 py-0.5 bg-[#709DE5] text-slate-950 text-xs font-extrabold italic tracking-wide uppercase">
+                DRIVER DETAILS
+              </span>
             </div>
+
+            {/* Optional F2 Drawer: Preserves Father Name, Driver TDS %, PIN/Country & Unlimited Co-Drivers without altering photo form */}
+            {dShowOtherDetails && (
+              <div className="mx-2 mb-1.5 p-3 bg-slate-100 border border-slate-300 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Father Name</label>
+                  <UnlimitedSearchMultiSelect
+                    ariaLabel="Father Name"
+                    value={dFatherName}
+                    onChange={setDFatherName}
+                    selectedValues={dMultiSelections.fatherName || []}
+                    onChangeSelectedValues={(vals) =>
+                      setDMultiSelections((prev) => ({ ...prev, fatherName: vals }))
+                    }
+                    options={Array.from(
+                      new Set(drivers.map((d) => d.fatherName || '').filter(Boolean))
+                    )}
+                    storageKey="drc_driver_opt_father"
+                    placeholder="S/o Father Name"
+                    disabled={readOnly || blockLocks.drivers}
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Driver TDS %</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0"
+                    max="30"
+                    value={dTdsPct}
+                    onChange={(e) => setDTdsPct(e.target.value)}
+                    className="w-full px-2.5 py-1.5 border border-slate-400 bg-white font-mono-num"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <PinCountryInputs
+                    labelPrefix="Driver"
+                    pinCode={dPinCode}
+                    country={dCountry}
+                    onPinChange={setDPinCode}
+                    onCountryChange={setDCountry}
+                    compact
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <MultiRoleEntitySelector
+                    roleLabel="Driver"
+                    mode={dMode}
+                    onModeChange={setDMode}
+                    rows={dAdditionalDrivers}
+                    onChangeRows={setDAdditionalDrivers}
+                    primarySummary={{
+                      name: dName,
+                      pan: dPan,
+                      dlNo: dDl,
+                      dlExpiry: dExp,
+                      mobile: dPhone,
+                      bankName: dBankName,
+                      bankAccountNo: dBankAcc,
+                      bankIfsc: dBankIfsc,
+                      tdsRatePct: Number(dTdsPct) || 0,
+                    }}
+                    disabled={readOnly || blockLocks.drivers}
+                  />
+                </div>
+              </div>
+            )}
+
+            <fieldset disabled={readOnly || blockLocks.drivers} className="contents">
+              {/* EXACT PHOTO FORM STRUCTURE: Blue Inner FoxPro Panel with White Border & 14 Exact Rows */}
+              <div className="mx-2 mb-2 bg-[#3478D7] border border-white/80 rounded-lg px-4 py-4 sm:px-8 sm:py-5">
+                <div className="max-w-3xl mx-auto space-y-2 text-xs">
+                  {/* 1. Name of Driver : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Name of Driver :
+                    </label>
+                    <div className="w-full sm:w-[58%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Name of Driver :"
+                        required
+                        value={dName}
+                        onChange={setDName}
+                        selectedValues={dMultiSelections.name || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, name: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.name || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_name"
+                        searchPlaceholder="Search Driver Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 2. Driver's Contact No.: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Driver&apos;s Contact No.:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Driver's Contact No.:"
+                        value={dPhone}
+                        onChange={setDPhone}
+                        selectedValues={dMultiSelections.phone || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, phone: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.phone || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_contact"
+                        searchPlaceholder="Search Contact No (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 3. Driver's Licence No..: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Driver&apos;s Licence No..:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Driver's Licence No..:"
+                        required
+                        uppercase
+                        value={dDl}
+                        onChange={(val) => setDDl(val.toUpperCase())}
+                        selectedValues={dMultiSelections.dlNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, dlNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.dlNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_dlno"
+                        searchPlaceholder="Search Licence No (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 4. Drvr. Licence validity : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Drvr. Licence validity :
+                    </label>
+                    <div className="w-full sm:w-[28%]">
+                      <input
+                        type="date"
+                        aria-label="Drvr. Licence validity :"
+                        required
+                        value={dExp}
+                        onChange={(e) => setDExp(e.target.value)}
+                        className="w-full h-[26px] px-2 bg-white text-slate-950 border border-slate-600 rounded-none font-mono-num text-xs focus:outline-none focus:ring-2 focus:ring-cyan-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 5. Adhar No: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Adhar No:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Adhar No:"
+                        value={dAadhaar}
+                        onChange={setDAadhaar}
+                        selectedValues={dMultiSelections.aadhaarNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, aadhaarNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.aadhaarNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_aadhaar"
+                        searchPlaceholder="Search Adhar No (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 6. Voter ID: */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Voter ID:
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Voter ID:"
+                        uppercase
+                        value={dVoterId}
+                        onChange={(val) => setDVoterId(val.toUpperCase())}
+                        selectedValues={dMultiSelections.voterId || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, voterId: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            drivers
+                              .map((d) => {
+                                const ex = (d.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.voterId === 'string' ? ex.voterId : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_driver_opt_voterid"
+                        searchPlaceholder="Search Voter ID (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 7. PAN NO */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      PAN NO
+                    </label>
+                    <div className="w-full sm:w-[36%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="PAN NO"
+                        uppercase
+                        value={dPan}
+                        onChange={(val) => setDPan(val.toUpperCase())}
+                        selectedValues={dMultiSelections.pan || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, pan: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.panNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_pan"
+                        searchPlaceholder="Search PAN NO (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 8. Driver's Address : (4-line height matching photo) */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Driver&apos;s Address :
+                    </label>
+                    <div className="w-full sm:w-[92%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Driver's Address :"
+                        multiline
+                        rows={4}
+                        value={dAddr}
+                        onChange={setDAddr}
+                        selectedValues={dMultiSelections.address || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, address: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.address || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_address"
+                        searchPlaceholder="Search Address / City (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Spacer before Bank block (matches FoxPro photo spacing) */}
+                  <div className="pt-2.5" />
+
+                  {/* 9. Bank Name */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank Name
+                    </label>
+                    <div className="w-full sm:w-[66%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Name"
+                        value={dBankName}
+                        onChange={setDBankName}
+                        selectedValues={dMultiSelections.bankName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, bankName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            [
+                              ...effectiveBankNames,
+                              ...drivers.map((d) => d.bankName || ''),
+                            ].filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_driver_opt_bankname"
+                        onAddOption={(v) => addDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        onEditOption={(o, n) => editDropdownItem(ownerUid, effectiveCompany, 'bankNames', o, n)}
+                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, effectiveCompany, 'bankNames', v)}
+                        searchPlaceholder="Search Bank Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 10. Bank Address (2-line box matching photo) */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank Address
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank Address"
+                        multiline
+                        rows={2}
+                        value={dBankAddress}
+                        onChange={setDBankAddress}
+                        selectedValues={dMultiSelections.bankAddress || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, bankAddress: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            drivers
+                              .map((d) => {
+                                const ex = (d.extra_data || {}) as Record<string, unknown>;
+                                return typeof ex.bankAddress === 'string' ? ex.bankAddress : '';
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_driver_opt_bankaddr"
+                        searchPlaceholder="Search Bank Address / Branch (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 11. Bank A/c No. */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Bank A/c No.
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Bank A/c No."
+                        value={dBankAcc}
+                        onChange={setDBankAcc}
+                        selectedValues={dMultiSelections.bankAccountNo || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, bankAccountNo: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.bankAccountNo || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_bankacc"
+                        searchPlaceholder="Search Bank A/c No. (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 12. IFSC Code : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      IFSC Code :
+                    </label>
+                    <div className="w-full sm:w-[84%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="IFSC Code :"
+                        uppercase
+                        value={dBankIfsc}
+                        onChange={(val) => setDBankIfsc(val.toUpperCase())}
+                        selectedValues={dMultiSelections.bankIfsc || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, bankIfsc: vals }))
+                        }
+                        options={Array.from(
+                          new Set(drivers.map((d) => d.bankIfsc || '').filter(Boolean))
+                        )}
+                        storageKey="drc_driver_opt_ifsc"
+                        searchPlaceholder="Search IFSC Code (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 13. Edit Name : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-start gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Edit Name :
+                    </label>
+                    <div className="w-full sm:w-[56%]">
+                      <UnlimitedSearchMultiSelect
+                        ariaLabel="Edit Name :"
+                        value={dEditName}
+                        onChange={(val) => setDEditName(val)}
+                        selectedValues={dMultiSelections.editName || []}
+                        onChangeSelectedValues={(vals) =>
+                          setDMultiSelections((prev) => ({ ...prev, editName: vals }))
+                        }
+                        options={Array.from(
+                          new Set(
+                            drivers
+                              .flatMap((d) => {
+                                const ex = (d.extra_data || {}) as Record<string, unknown>;
+                                return [
+                                  typeof ex.editName === 'string' ? ex.editName : '',
+                                  d.name || '',
+                                ];
+                              })
+                              .filter(Boolean)
+                          )
+                        )}
+                        storageKey="drc_driver_opt_editname"
+                        searchPlaceholder="Search Edit Name (Unlimited)..."
+                        disabled={readOnly || blockLocks.drivers}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 14. Save (Y/N) : */}
+                  <div className="grid grid-cols-[140px_1fr] sm:grid-cols-[175px_1fr] items-center gap-2 pt-1">
+                    <label className="text-right font-extrabold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)] leading-[26px]">
+                      Save (Y/N) :
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="text"
+                        aria-label="Save (Y/N) :"
+                        maxLength={1}
+                        value={dSaveYn}
+                        onChange={(e) => {
+                          const ch = e.target.value.trim().toUpperCase();
+                          if (ch === 'N') setDSaveYn('N');
+                          else if (ch === 'Y' || ch === '') setDSaveYn('Y');
+                        }}
+                        onKeyDown={(e) => {
+                          const k = e.key.toLowerCase();
+                          if (k === 'y') {
+                            e.preventDefault();
+                            setDSaveYn('Y');
+                          } else if (k === 'n') {
+                            e.preventDefault();
+                            setDSaveYn('N');
+                          }
+                        }}
+                        className="w-9 h-[26px] bg-white text-slate-950 text-center font-extrabold text-xs border border-slate-600 rounded-none focus:outline-none focus:ring-2 focus:ring-cyan-400 uppercase"
+                      />
+                      {editingDriverId && (
+                        <button
+                          type="button"
+                          onClick={resetDriverForm}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-900 border border-slate-500 text-xs font-bold cursor-pointer"
+                        >
+                          Cancel Edit
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={readOnly || blockLocks.drivers}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1 bg-[#0D47A1] hover:bg-blue-900 text-white border border-white/60 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        {editingDriverId ? 'Update Driver' : 'Save Driver'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </fieldset>
           </form>
 

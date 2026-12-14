@@ -947,30 +947,42 @@ const CATEGORY_DEFAULTS: Record<DropdownCategoryKey, string[]> = {
   vehicleBodyTypes: VEHICLE_BODY_TYPE_OPTIONS,
 };
 
+const MERGE_WITH_DEFAULTS_CATEGORIES = new Set<DropdownCategoryKey>([
+  'packageModes',
+  'goodsTypes',
+  'rateModes',
+  'deliveryPlaces',
+  'driverExpenses',
+  'invoiceExpenses',
+  'invoiceDescriptions',
+  'costCenters',
+  'plantCodes',
+  'accountGroups',
+  'paymentModes',
+]);
+
 export function getEffectiveDropdownList(
   company: CompanySettings,
   category: DropdownCategoryKey
 ): string[] {
   const custom = company.dropdownMaster?.[category];
+  const hiddenKeys = new Set(
+    (company.dropdownMaster?.deletedDefaults?.[category] || [])
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
   if (Array.isArray(custom)) {
-    if (
-      category === 'packageModes' ||
-      category === 'goodsTypes' ||
-      category === 'rateModes' ||
-      category === 'deliveryPlaces' ||
-      category === 'driverExpenses' ||
-      category === 'invoiceExpenses' ||
-      category === 'invoiceDescriptions' ||
-      category === 'costCenters' ||
-      category === 'plantCodes' ||
-      category === 'accountGroups' ||
-      category === 'paymentModes'
-    ) {
-      return mergeDropdownOptions(CATEGORY_DEFAULTS[category], custom);
+    if (MERGE_WITH_DEFAULTS_CATEGORIES.has(category)) {
+      const activeDefaults = CATEGORY_DEFAULTS[category].filter(
+        (item) => !hiddenKeys.has(item.trim().toLowerCase())
+      );
+      return mergeDropdownOptions(activeDefaults, custom);
     }
     return sortAlphaList(custom);
   }
-  return sortAlphaList(CATEGORY_DEFAULTS[category]);
+  return sortAlphaList(
+    CATEGORY_DEFAULTS[category].filter((item) => !hiddenKeys.has(item.trim().toLowerCase()))
+  );
 }
 
 export function getEffectiveDistrictsForState(
@@ -1029,20 +1041,39 @@ async function persistDropdownMaster(
   );
 }
 
+export interface DropdownMutationResult {
+  status: 'added' | 'updated' | 'deleted' | 'duplicate' | 'empty';
+  existingMatch?: string;
+}
+
 export async function addDropdownItem(
   ownerUid: string,
   company: CompanySettings,
   category: DropdownCategoryKey,
   newValue: string
-): Promise<void> {
+): Promise<DropdownMutationResult> {
   const clean = newValue.trim();
-  if (!clean) return;
+  if (!clean) return { status: 'empty' };
   const current = getEffectiveDropdownList(company, category);
+  const dup = current.find((item) => item.trim().toLowerCase() === clean.toLowerCase());
+  if (dup) {
+    return { status: 'duplicate', existingMatch: dup };
+  }
   const updated = mergeDropdownOptions(current, [clean]);
+  const prevDeleted = company.dropdownMaster?.deletedDefaults || {};
+  const nextDeletedCat = (prevDeleted[category] || []).filter(
+    (s) => s.trim().toLowerCase() !== clean.toLowerCase()
+  );
+  const nextDeleted = { ...prevDeleted };
+  if (nextDeletedCat.length > 0) nextDeleted[category] = nextDeletedCat;
+  else delete nextDeleted[category];
+
   await persistDropdownMaster(ownerUid, company, {
     ...(company.dropdownMaster || {}),
     [category]: updated,
+    ...(Object.keys(nextDeleted).length > 0 ? { deletedDefaults: nextDeleted } : { deletedDefaults: {} }),
   });
+  return { status: 'added' };
 }
 
 export async function editDropdownItem(
@@ -1051,15 +1082,45 @@ export async function editDropdownItem(
   category: DropdownCategoryKey,
   oldValue: string,
   newValue: string
-): Promise<void> {
+): Promise<DropdownMutationResult> {
   const clean = newValue.trim();
-  if (!clean) return;
+  if (!clean) return { status: 'empty' };
   const current = getEffectiveDropdownList(company, category);
-  const updated = current.map((item) => (item === oldValue ? clean : item));
+  const duplicateOther = current.find(
+    (item) =>
+      item.trim().toLowerCase() !== oldValue.trim().toLowerCase() &&
+      item.trim().toLowerCase() === clean.toLowerCase()
+  );
+  if (duplicateOther) {
+    return { status: 'duplicate', existingMatch: duplicateOther };
+  }
+
+  const updated = mergeDropdownOptions(
+    current.map((item) => (item === oldValue ? clean : item)),
+    []
+  );
+
+  const prevDeleted = { ...(company.dropdownMaster?.deletedDefaults || {}) };
+  const oldKey = oldValue.trim().toLowerCase();
+  const cleanKey = clean.toLowerCase();
+  const isBuiltInDefault = CATEGORY_DEFAULTS[category].some(
+    (d) => d.trim().toLowerCase() === oldKey
+  );
+  let nextDeletedCat = (prevDeleted[category] || []).filter(
+    (s) => s.trim().toLowerCase() !== cleanKey
+  );
+  if (isBuiltInDefault && oldKey !== cleanKey && !nextDeletedCat.some((s) => s.toLowerCase() === oldKey)) {
+    nextDeletedCat = [...nextDeletedCat, oldValue];
+  }
+  if (nextDeletedCat.length > 0) prevDeleted[category] = nextDeletedCat;
+  else delete prevDeleted[category];
+
   await persistDropdownMaster(ownerUid, company, {
     ...(company.dropdownMaster || {}),
     [category]: updated,
+    ...(Object.keys(prevDeleted).length > 0 ? { deletedDefaults: prevDeleted } : { deletedDefaults: {} }),
   });
+  return { status: 'updated' };
 }
 
 export async function deleteDropdownItem(
@@ -1067,13 +1128,28 @@ export async function deleteDropdownItem(
   company: CompanySettings,
   category: DropdownCategoryKey,
   targetValue: string
-): Promise<void> {
+): Promise<DropdownMutationResult> {
   const current = getEffectiveDropdownList(company, category);
-  const updated = current.filter((item) => item !== targetValue);
+  const targetKey = targetValue.trim().toLowerCase();
+  const updated = current.filter((item) => item.trim().toLowerCase() !== targetKey);
+
+  const prevDeleted = { ...(company.dropdownMaster?.deletedDefaults || {}) };
+  const isBuiltInDefault = CATEGORY_DEFAULTS[category].some(
+    (d) => d.trim().toLowerCase() === targetKey
+  );
+  if (isBuiltInDefault) {
+    const existingList = prevDeleted[category] || [];
+    if (!existingList.some((s) => s.trim().toLowerCase() === targetKey)) {
+      prevDeleted[category] = [...existingList, targetValue];
+    }
+  }
+
   await persistDropdownMaster(ownerUid, company, {
     ...(company.dropdownMaster || {}),
     [category]: updated,
+    ...(Object.keys(prevDeleted).length > 0 ? { deletedDefaults: prevDeleted } : { deletedDefaults: {} }),
   });
+  return { status: 'deleted' };
 }
 
 export async function upsertDistrictItem(
@@ -1081,20 +1157,35 @@ export async function upsertDistrictItem(
   company: CompanySettings,
   stateLabel: string,
   action: { type: 'add'; value: string } | { type: 'edit'; oldValue: string; newValue: string } | { type: 'delete'; value: string }
-): Promise<void> {
+): Promise<DropdownMutationResult> {
   const key = stateLabel.trim() || 'General';
   const current = getEffectiveDistrictsForState(company, key);
   let nextList = current;
+  let resultStatus: DropdownMutationResult['status'] = 'updated';
   if (action.type === 'add') {
     const clean = action.value.trim();
-    if (!clean) return;
+    if (!clean) return { status: 'empty' };
+    const dup = current.find((d) => d.trim().toLowerCase() === clean.toLowerCase());
+    if (dup) return { status: 'duplicate', existingMatch: dup };
     nextList = mergeDropdownOptions(current, [clean]);
+    resultStatus = 'added';
   } else if (action.type === 'edit') {
     const clean = action.newValue.trim();
-    if (!clean) return;
-    nextList = current.map((d) => (d === action.oldValue ? clean : d));
+    if (!clean) return { status: 'empty' };
+    const dup = current.find(
+      (d) =>
+        d.trim().toLowerCase() !== action.oldValue.trim().toLowerCase() &&
+        d.trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (dup) return { status: 'duplicate', existingMatch: dup };
+    nextList = mergeDropdownOptions(
+      current.map((d) => (d === action.oldValue ? clean : d)),
+      []
+    );
+    resultStatus = 'updated';
   } else if (action.type === 'delete') {
     nextList = current.filter((d) => d !== action.value);
+    resultStatus = 'deleted';
   }
   await persistDropdownMaster(ownerUid, company, {
     ...(company.dropdownMaster || {}),
@@ -1103,6 +1194,7 @@ export async function upsertDistrictItem(
       [key]: nextList,
     },
   });
+  return { status: resultStatus };
 }
 
 export async function resetDropdownCategory(
@@ -1112,6 +1204,12 @@ export async function resetDropdownCategory(
 ): Promise<void> {
   const next = { ...(company.dropdownMaster || {}) };
   delete next[category];
+  if (next.deletedDefaults) {
+    const nextDeleted = { ...next.deletedDefaults };
+    delete nextDeleted[category];
+    if (Object.keys(nextDeleted).length > 0) next.deletedDefaults = nextDeleted;
+    else delete next.deletedDefaults;
+  }
   await persistDropdownMaster(ownerUid, company, next);
 }
 

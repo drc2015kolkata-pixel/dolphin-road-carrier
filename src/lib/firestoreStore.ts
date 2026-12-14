@@ -29,6 +29,7 @@ import {
   enqueueOfflineOp,
   flushOfflineSyncQueue,
   markCloudSyncedNow,
+  registerOfflineQueueAuthHeadersProvider,
 } from './offlineSyncQueue';
 import {
   appendImmutableJournalEntry,
@@ -77,21 +78,128 @@ export interface CustomAuthSession {
   staffAccount: StaffAccount | null;
   loggedInAt: number;
   adminToken?: string;
+  sessionToken?: string;
 }
 
 const SESSION_STORAGE_KEY = 'drc_erp_auth_session_v1';
 const CACHE_STORAGE_KEY = 'drc_erp_offline_cache_v1';
-const LOCAL_ADMIN_STORAGE_KEY = 'drc_erp_local_admin_v1';
+const LEGACY_LOCAL_ADMIN_STORAGE_KEY = 'drc_erp_local_admin_v1';
+const LOCAL_ADMIN_V2_KEY = 'drc_erp_local_admin_v2';
 
-interface LocalAdminCreds {
-  userId: string;
-  password: string;
+// Module-memory bearer token only — never written to localStorage or sessionStorage
+let inMemoryErpToken: string | null = null;
+
+export function getInMemoryErpToken(): string | null {
+  return inMemoryErpToken;
 }
 
-const DEFAULT_LOCAL_ADMIN: LocalAdminCreds = {
-  userId: 'admin',
-  password: 'admin123',
-};
+export function hasActiveAdminSessionToken(): boolean {
+  return Boolean(inMemoryErpToken);
+}
+
+export function getErpAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  if (inMemoryErpToken) {
+    return {
+      ...extra,
+      Authorization: `Bearer ${inMemoryErpToken}`,
+    };
+  }
+  return { ...extra };
+}
+
+registerOfflineQueueAuthHeadersProvider(getErpAuthHeaders);
+
+interface StoredHashedLocalAdmin {
+  userId: string;
+  salt: string;
+  digestHex: string;
+}
+
+function sha256HexSync(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  const K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ]);
+  const H = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+  ]);
+  const bitLen = bytes.length * 8;
+  const totalLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const padded = new Uint8Array(totalLen);
+  padded.set(bytes);
+  padded[bytes.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  view.setUint32(totalLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(totalLen - 4, bitLen >>> 0, false);
+  const w = new Uint32Array(64);
+  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
+  for (let off = 0; off < totalLen; off += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) >>> 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) >>> 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) >>> 0;
+    }
+    H[0] = (H[0] + a) >>> 0;
+    H[1] = (H[1] + b) >>> 0;
+    H[2] = (H[2] + c) >>> 0;
+    H[3] = (H[3] + d) >>> 0;
+    H[4] = (H[4] + e) >>> 0;
+    H[5] = (H[5] + f) >>> 0;
+    H[6] = (H[6] + g) >>> 0;
+    H[7] = (H[7] + h) >>> 0;
+  }
+  return Array.from(H)
+    .map((n) => n.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+function hashLocalAdminSecret(salt: string, pwd: string): string {
+  return sha256HexSync(`drc_admin_v2:${salt}:${pwd}`);
+}
+
+function makeLocalSalt(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const arr = new Uint8Array(12);
+      crypto.getRandomValues(arr);
+      return Array.from(arr)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fallback
+  }
+  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2, 10)}`;
+}
+
+const DEFAULT_LOCAL_ADMIN_UID = 'admin';
+const DEFAULT_LOCAL_ADMIN_SECRET = 'admin123';
 
 const BUILTIN_DEFAULT_STAFF: StaffAccount[] = [
   {
@@ -118,25 +226,67 @@ const BUILTIN_DEFAULT_STAFF: StaffAccount[] = [
   },
 ];
 
-export function ensureLocalAdminCreds(): LocalAdminCreds {
-  try {
-    const raw = localStorage.getItem(LOCAL_ADMIN_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<LocalAdminCreds>;
-      if (parsed && typeof parsed.userId === 'string' && parsed.userId.trim() && typeof parsed.password === 'string' && parsed.password) {
-        return { userId: parsed.userId.trim(), password: parsed.password };
-      }
-    }
-    localStorage.setItem(LOCAL_ADMIN_STORAGE_KEY, JSON.stringify(DEFAULT_LOCAL_ADMIN));
-  } catch {
-    // Ignore storage unavailability
-  }
-  return { ...DEFAULT_LOCAL_ADMIN };
+function createHashedLocalAdminRecord(userId: string, plainPwd: string): StoredHashedLocalAdmin {
+  const salt = makeLocalSalt();
+  return {
+    userId: userId.trim() || DEFAULT_LOCAL_ADMIN_UID,
+    salt,
+    digestHex: hashLocalAdminSecret(salt, plainPwd),
+  };
 }
 
-function saveLocalAdminCreds(creds: LocalAdminCreds): void {
+function verifyHashedLocalAdminSecret(record: StoredHashedLocalAdmin, candidatePwd: string): boolean {
+  return hashLocalAdminSecret(record.salt, candidatePwd) === record.digestHex;
+}
+
+export function ensureLocalAdminCreds(): StoredHashedLocalAdmin {
   try {
-    localStorage.setItem(LOCAL_ADMIN_STORAGE_KEY, JSON.stringify(creds));
+    // Migrate & remove any legacy plaintext credential entry
+    const legacyRaw = localStorage.getItem(LEGACY_LOCAL_ADMIN_STORAGE_KEY);
+    if (legacyRaw) {
+      try {
+        const leg = JSON.parse(legacyRaw) as { userId?: string; password?: string };
+        if (leg?.userId && leg?.password) {
+          const migrated = createHashedLocalAdminRecord(leg.userId, leg.password);
+          localStorage.setItem(LOCAL_ADMIN_V2_KEY, JSON.stringify(migrated));
+        }
+      } catch {
+        // Ignore malformed legacy entry
+      }
+      localStorage.removeItem(LEGACY_LOCAL_ADMIN_STORAGE_KEY);
+    }
+
+    const raw = localStorage.getItem(LOCAL_ADMIN_V2_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<StoredHashedLocalAdmin>;
+      if (
+        parsed &&
+        typeof parsed.userId === 'string' &&
+        parsed.userId.trim() &&
+        typeof parsed.salt === 'string' &&
+        typeof parsed.digestHex === 'string' &&
+        parsed.digestHex.length === 64
+      ) {
+        return {
+          userId: parsed.userId.trim(),
+          salt: parsed.salt,
+          digestHex: parsed.digestHex,
+        };
+      }
+    }
+    const fresh = createHashedLocalAdminRecord(DEFAULT_LOCAL_ADMIN_UID, DEFAULT_LOCAL_ADMIN_SECRET);
+    localStorage.setItem(LOCAL_ADMIN_V2_KEY, JSON.stringify(fresh));
+    return fresh;
+  } catch {
+    return createHashedLocalAdminRecord(DEFAULT_LOCAL_ADMIN_UID, DEFAULT_LOCAL_ADMIN_SECRET);
+  }
+}
+
+function saveLocalAdminCreds(userId: string, plainPwd: string): void {
+  try {
+    const hashed = createHashedLocalAdminRecord(userId, plainPwd);
+    localStorage.setItem(LOCAL_ADMIN_V2_KEY, JSON.stringify(hashed));
+    localStorage.removeItem(LEGACY_LOCAL_ADMIN_STORAGE_KEY);
   } catch {
     // Ignore
   }
@@ -162,12 +312,22 @@ function buildAdminSession(userId: string): CustomAuthSession {
 export function loadSavedErpSession(): CustomAuthSession | null {
   try {
     // Enforce mandatory Login Lock across fresh Windows/Android/Tablet launches:
-    // keep active session strictly in sessionStorage and clear legacy persistent token.
+    // keep session metadata in sessionStorage only, never storing bearer tokens in web storage.
     localStorage.removeItem(SESSION_STORAGE_KEY);
     const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CustomAuthSession;
     if (!parsed || !parsed.userId || !parsed.workspaceUid) return null;
+    if (parsed.adminToken || parsed.sessionToken) {
+      if (!inMemoryErpToken) {
+        inMemoryErpToken = parsed.adminToken || parsed.sessionToken || null;
+      }
+      const cleanCopy: CustomAuthSession = { ...parsed };
+      delete cleanCopy.adminToken;
+      delete cleanCopy.sessionToken;
+      sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(cleanCopy));
+      return cleanCopy;
+    }
     return parsed;
   } catch {
     return null;
@@ -175,19 +335,43 @@ export function loadSavedErpSession(): CustomAuthSession | null {
 }
 
 export function saveErpSession(session: CustomAuthSession): void {
+  const token = session.adminToken || session.sessionToken;
+  if (token) {
+    inMemoryErpToken = token;
+  }
   try {
-    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    const cleanCopy: CustomAuthSession = { ...session };
+    delete cleanCopy.adminToken;
+    delete cleanCopy.sessionToken;
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(cleanCopy));
   } catch {
     // Ignore storage quota issues
   }
 }
 
 export function clearErpSession(): void {
+  inMemoryErpToken = null;
+  if (eventSource) {
+    try {
+      eventSource.close();
+    } catch {
+      // Ignore
+    }
+    eventSource = null;
+  }
+  initialFetchPromise = null;
+  serverLoaded = false;
   try {
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
     localStorage.removeItem(SESSION_STORAGE_KEY);
   } catch {
     // Ignore
+  }
+  if (typeof fetch === 'function') {
+    void fetch('/api/erp/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+    }).catch(() => {});
   }
 }
 
@@ -240,15 +424,11 @@ export function verifySessionPasswordInstant(
 ): boolean {
   const cleanPassword = String(password || '').trim();
   if (!cleanPassword) return false;
-  if (staffAccount) {
-    if (String(staffAccount.pinHash || '') === cleanPassword) return true;
+  if (staffAccount && staffAccount.pinHash) {
+    if (String(staffAccount.pinHash) === cleanPassword) return true;
   }
   const localAdmin = ensureLocalAdminCreds();
-  if (
-    session.isMasterAdmin &&
-    (cleanPassword === localAdmin.password ||
-      (cleanPassword === 'admin123' && localAdmin.userId.toLowerCase() === 'admin' && localAdmin.password === 'admin123'))
-  ) {
+  if (session.isMasterAdmin && verifyHashedLocalAdminSecret(localAdmin, cleanPassword)) {
     return true;
   }
   loadOfflineCache();
@@ -257,8 +437,9 @@ export function verifySessionPasswordInstant(
   const matched = staffPool.find(
     (s) =>
       s.active !== false &&
+      Boolean(s.pinHash) &&
       String(s.staffCode || '').trim().toLowerCase() === String(session.userId || '').trim().toLowerCase() &&
-      String(s.pinHash || '') === cleanPassword
+      String(s.pinHash) === cleanPassword
   );
   return Boolean(matched);
 }
@@ -274,16 +455,17 @@ export async function loginWithCredentials(
     throw new Error('Please enter both User ID and Password.');
   }
 
-  // Always auto-initialize default Master Admin credentials in fresh browser localStorage
+  // Always auto-initialize hashed default Master Admin credentials in fresh browser localStorage
   const localAdmin = ensureLocalAdminCreds();
 
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 1200) : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 1800) : null;
     let res: Response;
     try {
       res = await fetch('/api/erp/auth/login', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ userId: cleanUserId, password: cleanPassword }),
         signal: controller?.signal,
@@ -303,7 +485,7 @@ export async function loginWithCredentials(
 
       if (res.ok && json.session) {
         if (json.session.isMasterAdmin) {
-          saveLocalAdminCreds({ userId: json.session.userId, password: cleanPassword });
+          saveLocalAdminCreds(json.session.userId, cleanPassword);
         }
         saveErpSession(json.session);
         return json.session;
@@ -325,31 +507,19 @@ export async function loginWithCredentials(
     }
   }
 
-  // Guaranteed LocalStorage & Default Admin Auth (Fresh browser, Vercel static build, offline PWA)
+  // Offline / Static Fallback Auth (Vercel static build / offline PWA)
   const isDefaultPair =
-    cleanUserId.toLowerCase() === 'admin' && cleanPassword === 'admin123';
+    cleanUserId.toLowerCase() === DEFAULT_LOCAL_ADMIN_UID &&
+    cleanPassword === DEFAULT_LOCAL_ADMIN_SECRET;
   const matchesLocalAdmin =
     cleanUserId.toLowerCase() === localAdmin.userId.toLowerCase() &&
-    cleanPassword === localAdmin.password;
+    verifyHashedLocalAdminSecret(localAdmin, cleanPassword);
 
-  if (isDefaultPair || matchesLocalAdmin) {
-    if (isDefaultPair && (localAdmin.userId !== 'admin' || localAdmin.password !== 'admin123')) {
-      // Only use default pair if local admin wasn't intentionally changed, OR guarantee admin/admin123 if fresh
-      if (localAdmin.userId === 'admin' && localAdmin.password === 'admin123') {
-        const session = buildAdminSession('admin');
-        saveErpSession(session);
-        return session;
-      }
-    }
-    if (matchesLocalAdmin || isDefaultPair) {
-      const effectiveUid = matchesLocalAdmin ? localAdmin.userId : 'admin';
-      if (isDefaultPair && !matchesLocalAdmin) {
-        saveLocalAdminCreds({ userId: 'admin', password: 'admin123' });
-      }
-      const session = buildAdminSession(effectiveUid);
-      saveErpSession(session);
-      return session;
-    }
+  if (matchesLocalAdmin || (isDefaultPair && verifyHashedLocalAdminSecret(localAdmin, DEFAULT_LOCAL_ADMIN_SECRET))) {
+    const effectiveUid = matchesLocalAdmin ? localAdmin.userId : DEFAULT_LOCAL_ADMIN_UID;
+    const session = buildAdminSession(effectiveUid);
+    saveErpSession(session);
+    return session;
   }
 
   loadOfflineCache();
@@ -358,8 +528,9 @@ export async function loginWithCredentials(
   const matched = staffPool.find(
     (s) =>
       s.active !== false &&
+      Boolean(s.pinHash) &&
       String(s.staffCode || '').trim().toLowerCase() === cleanUserId.toLowerCase() &&
-      String(s.pinHash || '') === cleanPassword
+      String(s.pinHash) === cleanPassword
   );
   if (matched) {
     const offlineStaffSession: CustomAuthSession = {
@@ -376,28 +547,52 @@ export async function loginWithCredentials(
     return offlineStaffSession;
   }
 
-  throw new Error('Invalid User ID or Password. Check credentials or click Restore Default (admin123).');
+  throw new Error('Invalid User ID or Password. Check credentials or sign in as Master Admin.');
 }
 
 export async function resetAdminToDefaultAndLogin(): Promise<CustomAuthSession> {
-  saveLocalAdminCreds({ ...DEFAULT_LOCAL_ADMIN });
-  let session = buildAdminSession('admin');
-
   try {
     const res = await fetch('/api/erp/auth/reset-admin-default', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
     });
-    if (res.ok) {
-      const json = (await res.json().catch(() => ({}))) as { session?: CustomAuthSession };
-      if (json.session) {
-        session = json.session;
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        erpAuth?: boolean;
+        session?: CustomAuthSession;
+        error?: string;
+      };
+      if (res.ok && json.session) {
+        saveLocalAdminCreds(DEFAULT_LOCAL_ADMIN_UID, DEFAULT_LOCAL_ADMIN_SECRET);
+        saveErpSession(json.session);
+        return json.session;
+      }
+      if (json.erpAuth === true && res.status >= 400 && res.status < 500) {
+        throw new Error(json.error || 'Admin reset requires Master Admin authorization.');
       }
     }
-  } catch {
-    // Static / offline environments complete directly via localStorage reset
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      !/Failed to fetch|NetworkError|Load failed|fetch|JSON|Unexpected token|aborted/i.test(err.message)
+    ) {
+      throw err;
+    }
   }
 
+  // Offline / static environments fallback (only when default admin credentials are still active)
+  const localAdmin = ensureLocalAdminCreds();
+  const isLocalDefault =
+    localAdmin.userId.toLowerCase() === DEFAULT_LOCAL_ADMIN_UID &&
+    verifyHashedLocalAdminSecret(localAdmin, DEFAULT_LOCAL_ADMIN_SECRET);
+  if (!isLocalDefault) {
+    throw new Error('Custom Master Admin password is active. Sign in with your Master Admin password first.');
+  }
+  saveLocalAdminCreds(DEFAULT_LOCAL_ADMIN_UID, DEFAULT_LOCAL_ADMIN_SECRET);
+  const session = buildAdminSession(DEFAULT_LOCAL_ADMIN_UID);
   saveErpSession(session);
   return session;
 }
@@ -407,24 +602,25 @@ export async function getAuthLoginConfig(): Promise<{
   adminUserIdHint: string;
 }> {
   const localAdmin = ensureLocalAdminCreds();
+  const localIsDefault =
+    localAdmin.userId.toLowerCase() === DEFAULT_LOCAL_ADMIN_UID &&
+    verifyHashedLocalAdminSecret(localAdmin, DEFAULT_LOCAL_ADMIN_SECRET);
   try {
     const res = await fetch('/api/erp/auth/config', { cache: 'no-store' });
     if (!res.ok) {
       return {
-        isDefaultAdmin:
-          localAdmin.userId.toLowerCase() === 'admin' && localAdmin.password === 'admin123',
+        isDefaultAdmin: localIsDefault,
         adminUserIdHint: localAdmin.userId,
       };
     }
     const json = (await res.json()) as { isDefaultAdmin?: boolean; adminUserIdHint?: string };
     return {
       isDefaultAdmin: json.isDefaultAdmin !== false,
-      adminUserIdHint: json.adminUserIdHint || localAdmin.userId || 'admin',
+      adminUserIdHint: json.adminUserIdHint || localAdmin.userId || DEFAULT_LOCAL_ADMIN_UID,
     };
   } catch {
     return {
-      isDefaultAdmin:
-        localAdmin.userId.toLowerCase() === 'admin' && localAdmin.password === 'admin123',
+      isDefaultAdmin: localIsDefault,
       adminUserIdHint: localAdmin.userId,
     };
   }
@@ -440,7 +636,8 @@ export async function updateMasterAdminCredentials(params: {
   try {
     const res = await fetch('/api/erp/auth/update-admin', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     });
 
@@ -453,11 +650,11 @@ export async function updateMasterAdminCredentials(params: {
       };
 
       if (res.ok && json.session) {
-        saveLocalAdminCreds({ userId: json.session.userId, password: cleanNewPwd });
+        saveLocalAdminCreds(json.session.userId, cleanNewPwd);
         saveErpSession(json.session);
         return json.session;
       }
-      if (res.status === 400) {
+      if (res.status >= 400 && res.status < 500) {
         throw new Error(json.error || 'Failed to update Master Admin credentials.');
       }
     }
@@ -469,10 +666,10 @@ export async function updateMasterAdminCredentials(params: {
 
   // Offline / static Vercel localStorage update
   const localAdmin = ensureLocalAdminCreds();
-  if (params.currentPassword.trim() !== localAdmin.password) {
+  if (!verifyHashedLocalAdminSecret(localAdmin, params.currentPassword.trim())) {
     throw new Error('Current Master Admin password is incorrect.');
   }
-  saveLocalAdminCreds({ userId: cleanNewUid, password: cleanNewPwd });
+  saveLocalAdminCreds(cleanNewUid, cleanNewPwd);
   const updated = buildAdminSession(cleanNewUid);
   saveErpSession(updated);
   return updated;
@@ -669,7 +866,11 @@ export async function forceTwoWaySyncAndMerge(): Promise<{
   let pushedLocalRecords = 0;
 
   try {
-    const res = await fetch('/api/erp/state', { cache: 'no-store' });
+    const res = await fetch('/api/erp/state', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders(),
+    });
     if (res.ok) {
       const json = (await res.json()) as { ok?: boolean; state?: Record<string, unknown> };
       if (json.state) {
@@ -681,7 +882,8 @@ export async function forceTwoWaySyncAndMerge(): Promise<{
             try {
               const upRes = await fetch('/api/erp/bulk-upsert', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                credentials: 'same-origin',
+                headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ collection: col, items: rows }),
               });
               if (upRes.ok) {
@@ -711,7 +913,10 @@ async function ensureServerSyncStarted(): Promise<void> {
   hydrateFromIndexedDb();
 
   if (!initialFetchPromise) {
-    initialFetchPromise = fetch('/api/erp/state')
+    initialFetchPromise = fetch('/api/erp/state', {
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders(),
+    })
       .then(async (res) => {
         if (!res.ok) return;
         const json = (await res.json()) as { ok?: boolean; state?: Record<string, unknown> };
@@ -729,7 +934,7 @@ async function ensureServerSyncStarted(): Promise<void> {
 
   if (typeof window !== 'undefined' && typeof EventSource !== 'undefined' && !eventSource) {
     try {
-      eventSource = new EventSource('/api/erp/stream');
+      eventSource = new EventSource('/api/erp/stream', { withCredentials: true });
       eventSource.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data) as {
@@ -917,7 +1122,8 @@ export async function upsertDocument(
   try {
     const res = await fetch('/api/erp/upsert', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         collection: collectionName,
         id: safeId,
@@ -1056,7 +1262,8 @@ export async function bulkUpsertDocuments(
   try {
     const res = await fetch('/api/erp/bulk-upsert', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ collection: collectionName, items }),
     });
     if (res.ok) {
@@ -1144,7 +1351,8 @@ export async function saveSettingsDocument(
   try {
     const res = await fetch('/api/erp/settings', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ settingId: safeId, payload }),
     });
     if (res.ok) {
@@ -1196,7 +1404,8 @@ export async function removeDocument(collectionName: string, id: string) {
   try {
     const res = await fetch('/api/erp/delete', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ collection: collectionName, id }),
     });
     if (res.ok) {
@@ -1243,7 +1452,8 @@ export async function bulkRemoveDocuments(
         try {
           const res = await fetch('/api/erp/delete', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ collection: collectionName, id }),
           });
           if (!res.ok) {
@@ -1297,7 +1507,8 @@ export async function reserveNextSerialNumber(rawParams: {
   try {
     const res = await fetch('/api/erp/counter/next', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     });
 
@@ -1351,7 +1562,8 @@ export async function upsertStaffPresence(params: {
   try {
     await fetch('/api/erp/presence', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     });
   } catch {
@@ -1372,7 +1584,8 @@ export async function logBranchActivity(params: {
   try {
     await fetch('/api/erp/activity', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(params),
     });
   } catch {
@@ -1383,7 +1596,8 @@ export async function logBranchActivity(params: {
 export async function seedSampleDataset(ownerUid: string): Promise<void> {
   const res = await fetch('/api/erp/seed', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ ownerUid }),
   });
 
@@ -1408,13 +1622,23 @@ export async function restoreErpBackupBundle(payload: Record<string, unknown>): 
     ['bank_receipts', ['bankReceipts', 'bank_receipts']],
     ['staff_commissions', ['staffCommissions', 'staff_commissions']],
     ['staff_accounts', ['staffAccounts', 'staff_accounts']],
+    ['counters', ['counters']],
+    ['logistics_parties', ['logistics_parties', 'logisticsParties']],
+    ['logistics_vehicles', ['logistics_vehicles', 'logisticsVehicles']],
+    ['logistics_drivers', ['logistics_drivers', 'logisticsDrivers']],
+    ['logistics_dockets', ['logistics_dockets', 'logisticsDockets']],
+    ['logistics_manifests', ['logistics_manifests', 'logisticsManifests']],
+    ['logistics_invoices', ['logistics_invoices', 'logisticsInvoices']],
+    ['logistics_ledgers', ['logistics_ledgers', 'logisticsLedgers']],
   ];
 
   // Always hydrate local cache + IndexedDB + Firestore mirror even when static Vercel has no Express backend
+  const normalizedServerPayload: Record<string, unknown> = { ...payload };
   for (const [targetCol, candidateKeys] of collectionMapping) {
     for (const key of candidateKeys) {
       const arr = payload[key];
       if (Array.isArray(arr) && arr.length > 0) {
+        normalizedServerPayload[targetCol] = arr;
         await bulkUpsertDocuments(targetCol, arr as Array<Record<string, unknown>>);
         break;
       }
@@ -1428,8 +1652,9 @@ export async function restoreErpBackupBundle(payload: Record<string, unknown>): 
   try {
     const res = await fetch('/api/erp/restore', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(normalizedServerPayload),
     });
     if (res.ok) {
       markCloudSyncedNow();
@@ -1466,7 +1691,8 @@ export async function restoreLogisticsBackupBundle(payload: Record<string, unkno
   try {
     const res = await fetch('/api/erp/restore', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(normalizedPayload),
     });
     if (res.ok) {
@@ -1573,13 +1799,10 @@ export async function clearAllErpDataCleanSlate(
 
   // 1) Try backend /api/erp/wipe when Express server is running (only if collections selected or auth verify)
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (session.adminToken) {
-      headers.Authorization = `Bearer ${session.adminToken}`;
-    }
     const res = await fetch('/api/erp/wipe', {
       method: 'POST',
-      headers,
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         adminPassword: pwd,
         collections: targetCollections,
@@ -1647,6 +1870,9 @@ export async function clearAllErpDataCleanSlate(
   // 5) Clear counters, drafts, migration flags & DBF verification caches in localStorage (preserve Admin auth & kill-switch)
   if (wipeLocalStorageCaches) {
     const preservedKeys = new Set<string>([
+      SESSION_STORAGE_KEY,
+      LOCAL_ADMIN_V2_KEY,
+      'drc_admin_pin_v1',
       'drc_erp_custom_session_v1',
       'drc_master_admin_pin_v1',
       MASTER_SYSTEM_ENABLED_KEY,

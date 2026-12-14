@@ -289,17 +289,35 @@ const PROFILE_ALLOWED_EXTS: Record<SafeUploadProfile, string[]> = {
   image_only: ['jpg', 'jpeg', 'png', 'webp'],
   media_docs: ['jpg', 'jpeg', 'png', 'pdf', 'webp'],
   spreadsheet: ['csv', 'xlsx', 'xls'],
-  foxpro_batch: ['dbf', 'fpt', 'dbt', 'xlsx', 'xls', 'csv'],
+  foxpro_batch: ['dbf', 'fpt', 'dbt', 'zip', 'xlsx', 'xls', 'csv'],
   json_backup: ['json', 'gz'],
 };
+
+const HIGH_RISK_DOUBLE_EXTS = new Set([
+  'exe',
+  'msi',
+  'bat',
+  'cmd',
+  'ps1',
+  'vbs',
+  'js',
+  'mjs',
+  'cjs',
+  'scr',
+  'dll',
+  'apk',
+  'pif',
+]);
 
 export function isBlockedDangerousFileName(fileName: string): boolean {
   const cleanName = String(fileName || '').trim().toLowerCase();
   if (!cleanName) return true;
   const parts = cleanName.split('.').filter(Boolean);
   if (parts.length <= 1) return true;
-  // Block both trailing extension and embedded executable extensions (e.g. backup.json.exe)
-  return parts.slice(1).some((segment) => BLOCKED_DANGEROUS_EXTS.has(segment));
+  const finalExt = parts[parts.length - 1];
+  if (BLOCKED_DANGEROUS_EXTS.has(finalExt)) return true;
+  // Block disguised double-extension executables (e.g. data.exe.zip, sheet.vbs.dbf)
+  return parts.slice(1, -1).some((segment) => HIGH_RISK_DOUBLE_EXTS.has(segment));
 }
 
 export function validateSafeUploadFile(

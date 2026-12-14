@@ -70,6 +70,7 @@ import {
   StaffCommissionEntry,
   StaffRole,
   TransactionRecord,
+  TripExpenseRecord,
   Vehicle,
   getLogisticsDivisionFromId,
 } from '../types/erp';
@@ -113,20 +114,33 @@ import {
 import {
   AutoCollectedOldDataResult,
   autoCollectOldDataFiles,
+  buildMigrationSimulationReportCsv,
+  buildMigrationSimulationReportText,
+  CalculationAuditCategory,
   DbfVerificationSummary,
   deleteUnusedScratchFilesFromIdb,
+  DuplicateAuditDomain,
   extractBillingPartiesFromDbfTables,
+  FieldMappingStatus,
   isFoxProProgramOrIndexFile,
   isScratchFoxProFileName,
   loadRawDbfArchiveFromIdb,
+  PreRejectedSourceEntry,
   RawDbfTableDump,
+  runReadOnlyMigrationSimulationFromIdbArchive,
+  saveRawDbfArchiveToIdb,
   scanUnusedScratchFilesInIdb,
   UnusedScratchFileEntry,
 } from '../lib/foxproDbfImport';
 import {
+  FOXPRO_ARCHIVE_MAX_MB,
+  FOXPRO_SINGLE_FILE_MAX_MB,
+} from '../lib/foxproUploadStaging';
+import {
   analyzeAndSeparateMisclassifiedParties,
   cleanAndDeduplicateDrivers,
   cleanAndDeduplicateVehicles,
+  normalizePartyMatchKey,
   restoreHeadPartiesToBillingCustomers,
 } from '../lib/partySeparation';
 import { autoSortAllDbfDataToExactRoles } from '../lib/dbfRoleAutoSort';
@@ -166,6 +180,9 @@ import {
   clearAllErpDataCleanSlate,
   CustomAuthSession,
   forceTwoWaySyncAndMerge,
+  getCollectionSnapshot,
+  getErpAuthHeaders,
+  hasActiveAdminSessionToken,
   loadSavedErpSession,
   removeDocument,
   restoreErpBackupBundle,
@@ -228,6 +245,7 @@ import {
   updateCreditDayPresets,
   upsertDistrictItem,
 } from '../lib/dropdownMasterStore';
+import { validateCompanyBankAccountsAndBranches } from '../lib/masterValidation';
 import { formatINR, makeSafeDocId, normalizeFyLabel, PRECREATED_FYS, todayISO } from '../lib/formatters';
 import { DEFAULT_BHOLE_BABA_IMAGE, DEFAULT_KHATU_SHYAM_IMAGE } from '../lib/sacredDefaults';
 import { useDebouncedValue } from '../hooks/useDebounce';
@@ -259,6 +277,7 @@ interface BackupSettingsModuleProps {
     lorryHires: LorryHire[];
     transactions: TransactionRecord[];
     declarations: Declaration194C[];
+    tripExpenses?: TripExpenseRecord[];
     bankReceipts?: BankReceiptRecord[];
     staffCommissions?: StaffCommissionEntry[];
   };
@@ -389,6 +408,14 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   const [autoCollectTargetFy, setAutoCollectTargetFy] = useState<string | null>(null);
   const [autoCollecting, setAutoCollecting] = useState(false);
   const [autoCollectImporting, setAutoCollectImporting] = useState(false);
+  const [calcAuditCategoryFilter, setCalcAuditCategoryFilter] = useState<'ALL' | CalculationAuditCategory>('ALL');
+  const [dupAuditDomainFilter, setDupAuditDomainFilter] = useState<'ALL' | DuplicateAuditDomain>('ALL');
+  const [fieldMapStatusFilter, setFieldMapStatusFilter] = useState<'ALL' | FieldMappingStatus>('ALL');
+  const [fieldMapTableFilter, setFieldMapTableFilter] = useState<string>('ALL');
+  const [fieldMapSearch, setFieldMapSearch] = useState<string>('');
+  const [simActiveTab, setSimActiveTab] = useState<
+    'ALL' | 'EXPECTED' | 'REJECTED' | 'DUPLICATES' | 'MISSING' | 'FINANCIAL'
+  >('ALL');
   const [idbScratchFiles, setIdbScratchFiles] = useState<UnusedScratchFileEntry[]>([]);
   const [cleaningScratch, setCleaningScratch] = useState(false);
   const [cleaningParties, setCleaningParties] = useState(false);
@@ -731,7 +758,11 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
   useEffect(() => {
     if (mode !== 'settings' || !isMasterAdmin || activeStaffSession) return;
     let active = true;
-    fetch('/api/ai/status', { cache: 'no-store' })
+    fetch('/api/ai/status', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders(),
+    })
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data) return;
@@ -759,6 +790,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     exportedAt: new Date().toISOString(),
     company: compState,
     ...allData,
+    counters: getCollectionSnapshot('counters'),
     ...(logisticsData
       ? {
           logisticsParties: logisticsData.parties,
@@ -912,6 +944,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
             return;
           }
           await restoreErpBackupBundle(res.bundle);
+          await restoreLogisticsBackupBundle(res.bundle);
           playVerifiedBeep();
           setDriveStatus(
             `Restored from Structured Drive Folders (FYs: ${res.restoredFyFolders.join(', ') || 'None'}): Drivers [${res.restoredCounts.drivers}], Owners [${res.restoredCounts.owners}], Brokers [${res.restoredCounts.brokers}], Vehicles [${res.restoredCounts.vehicles}], Docs & Tx [${res.restoredCounts.transactionsAndDocs}].`
@@ -1036,6 +1069,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         quotations: allData.quotations,
         lorryHires: allData.lorryHires.filter((l) => matchFy(l.financialYear)),
         transactions: allData.transactions.filter((t) => matchFy(t.financialYear)),
+        tripExpenses: (allData.tripExpenses || []).filter((te) => matchFy(te.financialYear)),
         bankReceipts: (allData.bankReceipts || []).filter((b) => matchFy(b.financialYear)),
         staffCommissions: (allData.staffCommissions || []).filter((s) => matchFy(s.financialYear)),
       };
@@ -1174,13 +1208,13 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       rawFiles.some((f) => Boolean((f as File & { webkitRelativePath?: string }).webkitRelativePath));
 
     // Security allowlist check: in VFP/KURVFP folder upload, skip core VFP program/index files (.exe, .fxp, .app, .dll, .prg, .cdx, .dbc)
-    // cleanly without aborting; still block malicious scripts/executables on standalone non-VFP uploads.
+    // cleanly without aborting; allow .dbf, .fpt, .dbt, .zip, .xlsx, .xls, .csv up to 200 MB.
     for (const f of rawFiles) {
       if (isFolderSelection && (isFoxProProgramOrIndexFile(f.name) || isScratchFoxProFileName(f.name))) {
         continue;
       }
       if (isBlockedDangerousFileName(f.name)) {
-        const chk = validateSafeUploadFile(f, 'foxpro_batch');
+        const chk = validateSafeUploadFile(f, 'foxpro_batch', FOXPRO_SINGLE_FILE_MAX_MB);
         playAlertBeep();
         setDriveError(
           chk.reason ||
@@ -1190,11 +1224,45 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       }
     }
 
-    const safeFiles = rawFiles.filter(
-      (f) =>
-        (isFolderSelection && (isFoxProProgramOrIndexFile(f.name) || isScratchFoxProFileName(f.name))) ||
-        validateSafeUploadFile(f, 'foxpro_batch').valid
-    );
+    const rejectedNonFolderFiles: string[] = [];
+    const preRejectedAuditEntries: PreRejectedSourceEntry[] = [];
+    const safeFiles = rawFiles.filter((f) => {
+      if (isFolderSelection && (isFoxProProgramOrIndexFile(f.name) || isScratchFoxProFileName(f.name))) {
+        return true;
+      }
+      const isZip = f.name.toLowerCase().endsWith('.zip');
+      const chk = validateSafeUploadFile(
+        f,
+        'foxpro_batch',
+        isZip ? FOXPRO_ARCHIVE_MAX_MB : FOXPRO_SINGLE_FILE_MAX_MB
+      );
+      if (!chk.valid) {
+        const rel = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name || '').replace(/\\/g, '/');
+        const folder = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : 'ROOT';
+        const reason = chk.reason || `Unsupported or oversized file: ${f.name}`;
+        preRejectedAuditEntries.push({
+          path: rel,
+          folder,
+          sizeBytes: f.size || 0,
+          reason,
+          category: reason.includes('safety limit') ? 'unreadable' : 'blocked_or_unsupported',
+        });
+        if (!isFolderSelection) {
+          rejectedNonFolderFiles.push(reason);
+        }
+      }
+      return chk.valid;
+    });
+
+    if (safeFiles.length === 0) {
+      playAlertBeep();
+      setDriveError(
+        rejectedNonFolderFiles[0] ||
+          preRejectedAuditEntries[0]?.reason ||
+          'No supported .DBF, .FPT, .DBT, .ZIP or Excel/CSV files were found in the selection.'
+      );
+      return;
+    }
 
     setAutoCollectTargetFy(normalizedForcedFy || null);
     setAutoCollecting(true);
@@ -1211,29 +1279,47 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         branchCode: 'KOL-HQ',
         staffCode: adminUserId || 'ADMIN',
         existingInvoices: allData.invoices,
+        existingParties: allData.parties,
+        existingVehicles: allData.vehicles,
+        existingDrivers: allData.drivers,
+        existingConsignments: allData.consignments,
+        existingLorryHires: allData.lorryHires,
+        existingTransactions: allData.transactions,
+        preRejectedEntries: preRejectedAuditEntries,
+        previewOnly: true,
       });
+      if (rejectedNonFolderFiles.length > 0) {
+        res.warnings.unshift(...rejectedNonFolderFiles);
+      }
       setAutoCollectResult(res);
       const idbScratch = await scanUnusedScratchFilesInIdb().catch(() => []);
       setIdbScratchFiles(idbScratch);
       if (res.verificationSummary) {
         setDbfVerification(res.verificationSummary);
-        try {
-          localStorage.setItem('drc_last_dbf_verify_v1', JSON.stringify(res.verificationSummary));
-        } catch {
-          // Ignore storage quota issues
-        }
       }
       if (res.processedFiles.length === 0) {
         setDriveError(
-          `No .DBF or spreadsheet files found in the selected ${normalizedForcedFy ? `${normalizedForcedFy} KURVFP ` : ''}folder.`
+          res.warnings[0] ||
+            `No .DBF, .ZIP or spreadsheet files found in the selected ${normalizedForcedFy ? `${normalizedForcedFy} KURVFP ` : ''}upload.`
         );
       } else {
         const skippedMsg =
           res.skippedProgramFiles.length > 0
-            ? ` · Skipped ${res.skippedProgramFiles.length} VFP program/index file(s) (.exe/.fxp/.app/.dll/.prg/.cdx/.dbc)`
+            ? ` · Skipped ${res.skippedProgramFiles.length} VFP program/index file(s)`
+            : '';
+        const zipMsg =
+          res.zipSummaries.length > 0
+            ? ` · Unpacked ${res.zipSummaries.length} ZIP archive(s)`
+            : '';
+        const missingMemoCount = res.memoAudit.filter((m) => m.status === 'MISSING_MEMO_FILE').length;
+        const damagedMemoCount = res.memoAudit.filter((m) => m.status === 'DAMAGED_MEMO_FILE').length;
+        const unmatchedMemoCount = res.unmatchedMemoFiles?.length || 0;
+        const memoMsg =
+          missingMemoCount > 0 || damagedMemoCount > 0 || unmatchedMemoCount > 0
+            ? ` · ⚠ Memo issues (missing: ${missingMemoCount}, damaged: ${damagedMemoCount}, unmatched: ${unmatchedMemoCount})`
             : '';
         setDriveStatus(
-          `${normalizedForcedFy ? `[${normalizedForcedFy} KURVFP] ` : ''}Scanned ${res.processedFiles.length} data table(s)${skippedMsg}: Ready ${res.verificationSummary.totalImportedRows} / ${res.verificationSummary.totalActiveRows} active DBF rows.`
+          `${normalizedForcedFy ? `[${normalizedForcedFy} KURVFP] ` : ''}[Preview Only — Not Imported] Scanned ${res.processedFiles.length} file(s)${zipMsg}${skippedMsg}${memoMsg}: Ready ${res.verificationSummary.totalImportedRows} / ${res.verificationSummary.totalActiveRows} active DBF rows.`
         );
       }
     } catch (err) {
@@ -1242,6 +1328,77 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     } finally {
       setAutoCollecting(false);
     }
+  };
+
+  const handleRunReadOnlyMigrationSimulation = async () => {
+    setAutoCollecting(true);
+    setDriveError(null);
+    setDriveStatus(null);
+    try {
+      const res = await runReadOnlyMigrationSimulationFromIdbArchive({
+        activeFy,
+        bankAccountName: compState.bankName || 'PUNJAB NATIONAL BANK',
+        ownerUid,
+        branchCode: 'KOL-HQ',
+        staffCode: adminUserId || 'ADMIN',
+        existingInvoices: allData.invoices,
+        existingParties: allData.parties,
+        existingVehicles: allData.vehicles,
+        existingDrivers: allData.drivers,
+        existingConsignments: allData.consignments,
+        existingLorryHires: allData.lorryHires,
+        existingTransactions: allData.transactions,
+      });
+      if (!res || !res.migrationSimulationReport) {
+        setDriveStatus(
+          'No previously archived FoxPro DBFs found in browser storage. Select a FoxPro folder or ZIP file to run a read-only simulation.'
+        );
+        autoCollectFolderRef.current?.click();
+        return;
+      }
+      setAutoCollectResult(res);
+      playVerifiedBeep();
+      const sim = res.migrationSimulationReport;
+      setDriveStatus(
+        `[READ-ONLY SIMULATION · 0 SAVED TO DB] Expected=${sim.totalExpectedImports} (Net New=${sim.totalNetNewExpected}), Rejected=${sim.totalRejectedRecords}, Duplicates=${sim.totalExactDuplicates + sim.totalPossibleDuplicates}, Missing=${sim.totalMissingFieldIssues}, Financial Diffs=${sim.totalFinancialDiffCount}.`
+      );
+    } catch (err) {
+      playAlertBeep();
+      setDriveError(err instanceof Error ? err.message : 'Read-only migration simulation failed.');
+    } finally {
+      setAutoCollecting(false);
+    }
+  };
+
+  const handleDownloadSimulationReport = (format: 'csv' | 'txt' | 'json') => {
+    const sim = autoCollectResult?.migrationSimulationReport;
+    if (!sim) return;
+    let content = '';
+    let mime = 'text/plain;charset=utf-8';
+    let ext = 'txt';
+    if (format === 'csv') {
+      content = buildMigrationSimulationReportCsv(sim);
+      mime = 'text/csv;charset=utf-8';
+      ext = 'csv';
+    } else if (format === 'txt') {
+      content = buildMigrationSimulationReportText(sim);
+      mime = 'text/plain;charset=utf-8';
+      ext = 'txt';
+    } else {
+      content = JSON.stringify(sim, null, 2);
+      mime = 'application/json;charset=utf-8';
+      ext = 'json';
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Migration_Simulation_Report_${todayISO()}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setDriveStatus(`Downloaded read-only migration simulation report (.${ext.toUpperCase()}).`);
   };
 
   const handleDeleteAllUnusedScratchFiles = async () => {
@@ -1276,13 +1433,57 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       let totalImported = 0;
 
       const customerImported = autoCollectResult.parties.filter((p) => p.partyType === 'Customer');
-      const nonCustomerImported = autoCollectResult.parties.filter((p) => p.partyType !== 'Customer');
+      const nonCustomerRaw = autoCollectResult.parties.filter((p) => p.partyType !== 'Customer');
       const partySync = restoreHeadPartiesToBillingCustomers(
         allData.parties,
         [...allData.consignments, ...autoCollectResult.consignments],
         [...allData.invoices, ...autoCollectResult.invoices],
         customerImported
       );
+
+      // Deduplicate Brokers & TruckOwners against existing same-role parties so re-imports enrich rather than duplicate
+      const existingNonCustomerByRoleName = new Map<string, Party>();
+      for (const ep of allData.parties) {
+        if (ep.partyType === 'Broker' || ep.partyType === 'TruckOwner' || ep.partyType === 'Vendor') {
+          const nk = `${ep.partyType}::${normalizePartyMatchKey(ep.name)}`;
+          if (!existingNonCustomerByRoleName.has(nk)) {
+            existingNonCustomerByRoleName.set(nk, ep);
+          }
+        }
+      }
+      const nonCustomerImported = nonCustomerRaw.map((incoming) => {
+        const nk = `${incoming.partyType}::${normalizePartyMatchKey(incoming.name)}`;
+        const existing = existingNonCustomerByRoleName.get(nk);
+        if (!existing) {
+          existingNonCustomerByRoleName.set(nk, incoming);
+          return incoming;
+        }
+        const merged: Party = {
+          ...existing,
+          transportName: existing.transportName || incoming.transportName,
+          partyCode: existing.partyCode || incoming.partyCode,
+          address: existing.address || incoming.address,
+          city: existing.city || incoming.city,
+          pinCode: existing.pinCode || incoming.pinCode,
+          stateCode: existing.stateCode || incoming.stateCode,
+          stateName: existing.stateName || incoming.stateName,
+          gstStateCode: existing.gstStateCode || incoming.gstStateCode,
+          gstStateName: existing.gstStateName || incoming.gstStateName,
+          gstin: existing.gstin || incoming.gstin,
+          pan: existing.pan || incoming.pan,
+          phone: existing.phone || incoming.phone,
+          email: existing.email || incoming.email,
+          bankName: existing.bankName || incoming.bankName,
+          bankAccountNo: existing.bankAccountNo || incoming.bankAccountNo,
+          bankIfsc: existing.bankIfsc || incoming.bankIfsc,
+          openingBalance: existing.openingBalance || incoming.openingBalance,
+          currentBalance: existing.currentBalance || incoming.currentBalance,
+          financialYear: existing.financialYear || incoming.financialYear,
+          extra_data: { ...(incoming.extra_data || {}), ...(existing.extra_data || {}) },
+        };
+        existingNonCustomerByRoleName.set(nk, merged);
+        return merged;
+      });
 
       const partiesToUpsert = [...partySync.restoredParties, ...nonCustomerImported];
       if (partiesToUpsert.length > 0) {
@@ -1493,8 +1694,8 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
           fyOpeningBalances: {
             ...(nextComp.fyOpeningBalances || {}),
             'FY 2026-27': {
-              ...(nextComp.fyOpeningBalances?.['FY 2026-27'] || {}),
               ...closing2526.carryForwardMap,
+              ...(nextComp.fyOpeningBalances?.['FY 2026-27'] || {}),
             },
           },
         };
@@ -1516,6 +1717,17 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
       ) {
         setCompState(nextComp);
         await saveSettingsDocument('company', { ...nextComp, ownerUid }, hasCustomSettings);
+      }
+
+      if (autoCollectResult.rawTables.length > 0) {
+        await saveRawDbfArchiveToIdb(autoCollectResult.rawTables).catch(() => {});
+      }
+      if (autoCollectResult.verificationSummary) {
+        try {
+          localStorage.setItem('drc_last_dbf_verify_v1', JSON.stringify(autoCollectResult.verificationSummary));
+        } catch {
+          // Ignore storage quota issues
+        }
       }
 
       playVerifiedBeep();
@@ -2075,6 +2287,17 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         }
       }
     }
+    const masterBankBranchChk = validateCompanyBankAccountsAndBranches({
+      pan: compState.pan,
+      ifsc: compState.ifsc,
+      bankAccounts: compState.bankAccounts,
+      branches: compState.branches,
+    });
+    if (!masterBankBranchChk.valid) {
+      playAlertBeep();
+      setDriveError(masterBankBranchChk.errors.join(' · '));
+      return;
+    }
     const mergedFys = Array.from(
       new Set([...PRECREATED_FYS, ...(compState.availableFys || []), normalizeFyLabel(compState.currentFy)])
     );
@@ -2538,10 +2761,21 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     const val = ddNewItem.trim();
     if (!val) return;
     if (ddTab === 'districts') {
-      await upsertDistrictItem(ownerUid, compState, ddSelectedState, { type: 'add', value: val });
+      const res = await upsertDistrictItem(ownerUid, compState, ddSelectedState, { type: 'add', value: val });
+      if (res.status === 'duplicate') {
+        playAlertBeep();
+        setDriveStatus(`Duplicate blocked: "${res.existingMatch || val}" already exists in ${ddSelectedState}.`);
+        return;
+      }
     } else if (ddTab !== 'creditDays') {
-      await addDropdownItem(ownerUid, compState, ddTab, val);
+      const res = await addDropdownItem(ownerUid, compState, ddTab, val);
+      if (res.status === 'duplicate') {
+        playAlertBeep();
+        setDriveStatus(`Duplicate blocked: "${res.existingMatch || val}" already exists in Dropdown Master.`);
+        return;
+      }
     }
+    playVerifiedBeep();
     setDdNewItem('');
     setDriveStatus(`Added "${val}" to Dropdown Master (synced live for all branches).`);
   };
@@ -2550,14 +2784,25 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
     const clean = ddEditingText.trim();
     if (!clean) return;
     if (ddTab === 'districts') {
-      await upsertDistrictItem(ownerUid, compState, ddSelectedState, {
+      const res = await upsertDistrictItem(ownerUid, compState, ddSelectedState, {
         type: 'edit',
         oldValue: oldVal,
         newValue: clean,
       });
+      if (res.status === 'duplicate') {
+        playAlertBeep();
+        setDriveStatus(`Duplicate blocked: "${res.existingMatch || clean}" already exists in ${ddSelectedState}.`);
+        return;
+      }
     } else if (ddTab !== 'creditDays') {
-      await editDropdownItem(ownerUid, compState, ddTab, oldVal, clean);
+      const res = await editDropdownItem(ownerUid, compState, ddTab, oldVal, clean);
+      if (res.status === 'duplicate') {
+        playAlertBeep();
+        setDriveStatus(`Duplicate blocked: "${res.existingMatch || clean}" already exists in Dropdown Master.`);
+        return;
+      }
     }
+    playVerifiedBeep();
     setDdEditingItem(null);
     setDdEditingText('');
     setDriveStatus(`Updated "${oldVal}" → "${clean}".`);
@@ -2807,7 +3052,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
         ref={autoCollectFilesRef}
         type="file"
         multiple
-        accept=".dbf,.fpt,.dbt,.xlsx,.xls,.csv"
+        accept=".zip,.dbf,.fpt,.dbt,.ZIP,.DBF,.FPT,.DBT,.xlsx,.xls,.csv,application/zip,application/x-zip-compressed,application/x-zip,multipart/x-zip,application/x-dbf,application/dbf,application/octet-stream,*/*"
         className="hidden"
         onChange={(e) => {
           void handleAutoCollectSelected(e.target.files);
@@ -3061,7 +3306,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-60"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  Select .DBF / Excel Files
+                  Select .DBF / .FPT / .DBT / .ZIP
                 </button>
               </div>
             </div>
@@ -3127,6 +3372,15 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                   {cleaningParties
                     ? 'Working...'
                     : '👥 Move All HEAD / MARPARTY / Debtors to Billing Customers'}
+                </button>
+                <button
+                  type="button"
+                  disabled={autoCollecting || autoCollectImporting}
+                  onClick={() => void handleRunReadOnlyMigrationSimulation()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 text-white text-xs font-extrabold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-amber-300" />
+                  Run Read-Only Simulation
                 </button>
                 <button
                   type="button"
@@ -3273,6 +3527,4032 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       <Trash2 className="w-3 h-3" />
                       {cleaningScratch ? 'Deleting...' : 'Delete All Unused Scratch Files'}
                     </button>
+                  </div>
+                )}
+
+                {autoCollectResult.zipSummaries.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-indigo-50 border border-indigo-200 space-y-1">
+                    <div className="font-extrabold text-indigo-950 text-[11px]">
+                      ZIP Archive Inspection ({autoCollectResult.zipSummaries.length} archive(s) unpacked in memory):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {autoCollectResult.zipSummaries.map((zs) => (
+                        <span
+                          key={zs.zipName}
+                          className="px-2 py-0.5 rounded bg-white border border-indigo-200 text-[10px] font-mono-num font-bold text-indigo-900"
+                        >
+                          {zs.zipName}: {zs.extractedDataFiles} data ({zs.entryCount} total, {zs.skippedProgramFiles} prog/idx, {zs.skippedUnsafeFiles} blocked)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {autoCollectResult.sourceAudit && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        Source File Audit Report (No Silent Skips): {autoCollectResult.sourceAudit.totalEvaluatedEntries} entries across{' '}
+                        {autoCollectResult.sourceAudit.folderCount} folder(s)
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        Data: {autoCollectResult.sourceAudit.parsedDataCount} · Memo: {autoCollectResult.sourceAudit.memoFileCount} · Prog/Idx:{' '}
+                        {autoCollectResult.sourceAudit.skippedProgramCount} · Scratch: {autoCollectResult.sourceAudit.scratchFileCount} · OS Meta:{' '}
+                        {autoCollectResult.sourceAudit.osMetadataCount} · Blocked: {autoCollectResult.sourceAudit.blockedOrUnsupportedCount} · Unreadable:{' '}
+                        <span className={autoCollectResult.sourceAudit.unreadableCount > 0 ? 'text-red-700' : 'text-emerald-700'}>
+                          {autoCollectResult.sourceAudit.unreadableCount}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                      {autoCollectResult.sourceAudit.fileTypeCounts.map((ft) => (
+                        <span key={ft.ext} className="px-2 py-0.5 rounded bg-white border border-slate-200 font-bold text-slate-800">
+                          {ft.ext}: {ft.count}
+                        </span>
+                      ))}
+                    </div>
+                    {autoCollectResult.sourceAudit.folders.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                        {autoCollectResult.sourceAudit.folders.map((fs) => (
+                          <span key={fs.folder} className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-bold text-blue-950">
+                            {fs.folder}: {fs.totalFiles} files ({fs.parsedDataFiles} data, {fs.memoFiles} memo, {fs.skippedProgramOrIndex} idx/prog, {fs.unreadableFiles} unreadable)
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {autoCollectResult.sourceAudit.unreadableFiles.length > 0 && (
+                      <div className="p-2 rounded bg-red-50 border border-red-300 text-[10px] font-mono-num text-red-900 space-y-0.5">
+                        <div className="font-extrabold">Unreadable Files ({autoCollectResult.sourceAudit.unreadableFiles.length}):</div>
+                        {autoCollectResult.sourceAudit.unreadableFiles.slice(0, 10).map((uf, i) => (
+                          <div key={i}>• {uf.path} — {uf.reason}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(autoCollectResult.memoAudit.length > 0 || (autoCollectResult.unmatchedMemoFiles?.length || 0) > 0) && (
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        DBF ↔ FPT/DBT Memo Pairing Audit ({autoCollectResult.memoAudit.length} DBF tables):
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        Matched Memo: {autoCollectResult.memoAudit.filter((m) => m.status === 'OK_WITH_MEMO').length} · Missing:{' '}
+                        <span className={autoCollectResult.memoAudit.some((m) => m.status === 'MISSING_MEMO_FILE') ? 'text-red-700' : 'text-emerald-700'}>
+                          {autoCollectResult.memoAudit.filter((m) => m.status === 'MISSING_MEMO_FILE').length}
+                        </span>{' '}
+                        · Damaged:{' '}
+                        <span className={autoCollectResult.memoAudit.some((m) => m.status === 'DAMAGED_MEMO_FILE') ? 'text-red-700' : 'text-emerald-700'}>
+                          {autoCollectResult.memoAudit.filter((m) => m.status === 'DAMAGED_MEMO_FILE').length}
+                        </span>{' '}
+                        · Unmatched Memo:{' '}
+                        <span className={(autoCollectResult.unmatchedMemoFiles?.length || 0) > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                          {autoCollectResult.unmatchedMemoFiles?.length || 0}
+                        </span>{' '}
+                        · No Memo Col: {autoCollectResult.memoAudit.filter((m) => m.status === 'NO_MEMO_FIELD').length}
+                      </span>
+                    </div>
+                    <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5">
+                      {autoCollectResult.memoAudit.map((m) => (
+                        <span
+                          key={m.dbfFile}
+                          title={m.memoDiagnostic || undefined}
+                          className={`px-2 py-0.5 rounded border text-[10px] font-mono-num font-bold ${
+                            m.status === 'MISSING_MEMO_FILE' || m.status === 'DAMAGED_MEMO_FILE'
+                              ? 'bg-red-50 border-red-300 text-red-800'
+                              : m.status === 'OK_WITH_MEMO'
+                                ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                                : 'bg-slate-50 border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {m.dbfFile} ({m.activeRows}/{m.headerRecordCount}) →{' '}
+                          {m.status === 'OK_WITH_MEMO'
+                            ? `${m.matchedMemoFile} [${m.nonEmptyMemoCount || 0} linked]`
+                            : m.status === 'DAMAGED_MEMO_FILE'
+                              ? `DAMAGED ${m.matchedMemoFile || '.FPT/.DBT'} (${m.brokenMemoPointerCount || 0} bad ptr)`
+                              : m.status === 'MISSING_MEMO_FILE'
+                                ? 'MISSING .FPT/.DBT'
+                                : 'No Memo'}
+                        </span>
+                      ))}
+                    </div>
+                    {(autoCollectResult.unmatchedMemoFiles?.length || 0) > 0 && (
+                      <div className="p-2 rounded bg-amber-50 border border-amber-300 text-[10px] font-mono-num text-amber-950 space-y-0.5">
+                        <div className="font-extrabold">
+                          Unmatched / Orphan Memo Files ({autoCollectResult.unmatchedMemoFiles.length}):
+                        </div>
+                        {autoCollectResult.unmatchedMemoFiles.map((um, i) => (
+                          <div key={i}>• {um.memoFile} — {um.reason}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {(autoCollectResult.tableStructures?.length || 0) > 0 && (
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        DBF Table Structure &amp; Field Schema Report ({autoCollectResult.tableStructures.length} tables · Preserved Original Names):
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        Total Fields:{' '}
+                        {autoCollectResult.tableStructures.reduce((sum, ts) => sum + ts.fieldCount, 0)} · Total Records:{' '}
+                        {autoCollectResult.tableStructures.reduce((sum, ts) => sum + ts.headerRecordCount, 0)} (Active:{' '}
+                        {autoCollectResult.tableStructures.reduce((sum, ts) => sum + ts.activeRows, 0)}, Deleted:{' '}
+                        {autoCollectResult.tableStructures.reduce((sum, ts) => sum + ts.deletedRows, 0)})
+                      </span>
+                    </div>
+                    <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                      {autoCollectResult.tableStructures.map((ts) => (
+                        <div
+                          key={`${ts.folderPath}::${ts.tableName}`}
+                          className="p-2 rounded border border-slate-200 bg-slate-50/70 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-num">
+                            <span className="font-extrabold text-slate-900">
+                              {ts.displayName}{' '}
+                              <span className="text-slate-500 font-semibold">
+                                ({ts.dbfFormatLabel} [{ts.dbfVersionHex}] · {ts.tableKind})
+                              </span>
+                            </span>
+                            <span className="font-bold text-slate-700">
+                              Fields: {ts.fieldCount} · Header Rows: {ts.headerRecordCount} · Active: {ts.activeRows} · Deleted: {ts.deletedRows} · RecLen: {ts.recordLength}B
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1 text-[10px] font-mono-num">
+                            {ts.fields.map((fld, fIdx) => (
+                              <span
+                                key={`${fld.name}_${fIdx}`}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800"
+                              >
+                                <span className="font-bold text-slate-900">{fld.name}</span>:{' '}
+                                <span className="text-blue-800 font-semibold">
+                                  {fld.type}({fld.length}
+                                  {fld.decimalCount > 0 ? `,${fld.decimalCount}` : ''})
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(autoCollectResult.tableErrorReports?.length || 0) > 0 && (
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        Table-Wise Record Quality &amp; Error Report ({autoCollectResult.tableErrorReports.length} tables · Original Values Preserved):
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        Damaged:{' '}
+                        <span className={autoCollectResult.tableErrorReports.some((r) => r.damagedRecordCount > 0) ? 'text-red-700' : 'text-emerald-700'}>
+                          {autoCollectResult.tableErrorReports.reduce((s, r) => s + r.damagedRecordCount, 0)}
+                        </span>{' '}
+                        · Invalid Dates:{' '}
+                        <span className={autoCollectResult.tableErrorReports.some((r) => r.invalidDateCount > 0) ? 'text-amber-700' : 'text-emerald-700'}>
+                          {autoCollectResult.tableErrorReports.reduce((s, r) => s + r.invalidDateCount, 0)}
+                        </span>{' '}
+                        · Unusual Amounts:{' '}
+                        <span className={autoCollectResult.tableErrorReports.some((r) => r.unusualAmountCount > 0) ? 'text-amber-700' : 'text-emerald-700'}>
+                          {autoCollectResult.tableErrorReports.reduce((s, r) => s + r.unusualAmountCount, 0)}
+                        </span>{' '}
+                        · Missing Values:{' '}
+                        <span className={autoCollectResult.tableErrorReports.some((r) => r.missingValueCount > 0) ? 'text-amber-700' : 'text-emerald-700'}>
+                          {autoCollectResult.tableErrorReports.reduce((s, r) => s + r.missingValueCount, 0)}
+                        </span>{' '}
+                        · Blank Cells: {autoCollectResult.tableErrorReports.reduce((s, r) => s + r.blankFieldCellCount, 0)}
+                      </span>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+                      {autoCollectResult.tableErrorReports.map((rep) => (
+                        <div
+                          key={`err_${rep.folderPath}::${rep.tableName}`}
+                          className={`p-2 rounded border space-y-1.5 ${
+                            rep.status === 'DAMAGED'
+                              ? 'bg-red-50/70 border-red-300'
+                              : rep.status === 'WARNINGS'
+                                ? 'bg-amber-50/60 border-amber-300'
+                                : 'bg-emerald-50/50 border-emerald-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-num">
+                            <span className="font-extrabold text-slate-900">
+                              {rep.displayName}{' '}
+                              <span
+                                className={`ml-1 px-1.5 py-0.5 rounded font-extrabold ${
+                                  rep.status === 'DAMAGED'
+                                    ? 'bg-red-700 text-white'
+                                    : rep.status === 'WARNINGS'
+                                      ? 'bg-amber-700 text-white'
+                                      : 'bg-emerald-700 text-white'
+                                }`}
+                              >
+                                {rep.status}
+                              </span>
+                            </span>
+                            <span className="font-bold text-slate-700">
+                              Rows: {rep.inspectedActiveRows}/{rep.headerRecordCount} · Damaged: {rep.damagedRecordCount} (Truncated:{' '}
+                              {rep.truncatedMissingRows}, BadFlag: {rep.invalidDeleteFlagRows}, BlankRows: {rep.completelyBlankRows}) · BadDates:{' '}
+                              {rep.invalidDateCount} · UnusualAmt: {rep.unusualAmountCount} · Missing: {rep.missingValueCount} · BlankCells:{' '}
+                              {rep.blankFieldCellCount}
+                            </span>
+                          </div>
+                          {rep.fieldBreakdown.some(
+                            (fb) =>
+                              fb.blankCount > 0 ||
+                              fb.missingValueCount > 0 ||
+                              fb.invalidDateCount > 0 ||
+                              fb.unusualAmountCount > 0 ||
+                              fb.damagedCellCount > 0
+                          ) && (
+                            <div className="flex flex-wrap gap-1 text-[10px] font-mono-num">
+                              {rep.fieldBreakdown
+                                .filter(
+                                  (fb) =>
+                                    fb.blankCount > 0 ||
+                                    fb.missingValueCount > 0 ||
+                                    fb.invalidDateCount > 0 ||
+                                    fb.unusualAmountCount > 0 ||
+                                    fb.damagedCellCount > 0
+                                )
+                                .map((fb) => (
+                                  <span
+                                    key={fb.fieldName}
+                                    className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-800"
+                                  >
+                                    <span className="font-bold">{fb.fieldName}</span>[{fb.fieldType}]:{' '}
+                                    {fb.entireColumnBlank
+                                      ? 'ALL BLANK'
+                                      : [
+                                          fb.blankCount > 0 ? `blank=${fb.blankCount}` : '',
+                                          fb.missingValueCount > 0 ? `miss=${fb.missingValueCount}` : '',
+                                          fb.invalidDateCount > 0 ? `badDt=${fb.invalidDateCount}` : '',
+                                          fb.unusualAmountCount > 0 ? `amt=${fb.unusualAmountCount}` : '',
+                                          fb.damagedCellCount > 0 ? `dmg=${fb.damagedCellCount}` : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(', ')}
+                                  </span>
+                                ))}
+                            </div>
+                          )}
+                          {rep.issueSamples.length > 0 && (
+                            <div className="max-h-32 overflow-y-auto bg-white rounded border border-slate-200 p-1.5 space-y-0.5 text-[10px] font-mono-num text-slate-800">
+                              {rep.issueSamples.map((smp, sIdx) => (
+                                <div key={`${smp.dbfRowNo}_${smp.fieldName}_${sIdx}`}>
+                                  <span className="font-bold text-slate-900">Row #{smp.dbfRowNo}</span> ·{' '}
+                                  <span className="font-bold text-blue-900">{smp.fieldName}</span> [{smp.category}] · Raw:{' '}
+                                  <span className="px-1 rounded bg-slate-100 border border-slate-200 font-bold text-red-900">
+                                    {smp.rawValue}
+                                  </span>{' '}
+                                  — {smp.message}
+                                </div>
+                              ))}
+                              {rep.samplesTruncated && (
+                                <div className="text-slate-500 italic">
+                                  Showing first {rep.issueSamples.length} sample issues (totals above reflect all rows).
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(autoCollectResult.tableModuleMappings?.length || 0) > 0 && (
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        ERP Module Classification &amp; Evidence Report ({autoCollectResult.tableModuleMappings.length} tables):
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        High Confidence:{' '}
+                        <span className="text-emerald-700">
+                          {autoCollectResult.tableModuleMappings.filter((m) => m.confidence === 'HIGH' && !m.needsManualReview).length}
+                        </span>{' '}
+                        · Manual Review Needed:{' '}
+                        <span
+                          className={
+                            autoCollectResult.tableModuleMappings.some((m) => m.needsManualReview)
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }
+                        >
+                          {autoCollectResult.tableModuleMappings.filter((m) => m.needsManualReview).length}
+                        </span>{' '}
+                        · Uncertain:{' '}
+                        <span
+                          className={
+                            autoCollectResult.tableModuleMappings.some((m) => m.primaryModule === 'Uncertain')
+                              ? 'text-red-700'
+                              : 'text-emerald-700'
+                          }
+                        >
+                          {autoCollectResult.tableModuleMappings.filter((m) => m.primaryModule === 'Uncertain').length}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+                      {autoCollectResult.tableModuleMappings.map((mm) => (
+                        <div
+                          key={`mod_${mm.folderPath}::${mm.tableName}`}
+                          className={`p-2 rounded border space-y-1 text-[10px] font-mono-num ${
+                            mm.primaryModule === 'Uncertain'
+                              ? 'bg-red-50/70 border-red-300'
+                              : mm.needsManualReview
+                                ? 'bg-amber-50/70 border-amber-300'
+                                : 'bg-blue-50/50 border-blue-200'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-extrabold text-slate-900">
+                              {mm.displayName} ({mm.activeRows} rows · {mm.fieldCount} cols)
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="px-1.5 py-0.5 rounded bg-blue-900 text-white font-extrabold">
+                                Primary: {mm.primaryModule}
+                              </span>
+                              {mm.secondaryModules.length > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-indigo-950 font-bold">
+                                  Co-maps: {mm.secondaryModules.join(', ')}
+                                </span>
+                              )}
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-extrabold ${
+                                  mm.needsManualReview
+                                    ? 'bg-amber-700 text-white'
+                                    : 'bg-emerald-700 text-white'
+                                }`}
+                              >
+                                {mm.needsManualReview ? 'MANUAL REVIEW' : mm.confidence}
+                              </span>
+                            </div>
+                          </div>
+                          {mm.evidenceSummary.length > 0 && (
+                            <ul className="list-disc pl-4 space-y-0.5 text-slate-800">
+                              {mm.evidenceSummary.map((ev, evIdx) => (
+                                <li key={evIdx}>{ev}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {(autoCollectResult.masterMappingPlan?.length || 0) > 0 && (
+                  <div className="p-2.5 rounded-lg bg-white border border-slate-300 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-extrabold text-slate-900">
+                        Master-Data Mapping Plan (Read-Only · Original Codes &amp; Values Preserved · Zero Merge/Import):
+                      </span>
+                      <span className="font-mono-num font-bold text-slate-700">
+                        Domains: {autoCollectResult.masterMappingPlan.length} · Mapped Fields:{' '}
+                        {autoCollectResult.masterMappingPlan.reduce((s, p) => s + p.mappedFieldCount, 0)} · Preserved via extra_data:{' '}
+                        {autoCollectResult.masterMappingPlan.reduce((s, p) => s + p.unmappedExtraFieldCount, 0)}
+                      </span>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto space-y-2 pr-1">
+                      {autoCollectResult.masterMappingPlan.map((mp) => (
+                        <div
+                          key={`plan_${mp.domain}`}
+                          className="p-2 rounded border border-slate-200 bg-slate-50/80 space-y-1 text-[10px] font-mono-num"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-extrabold text-slate-900">
+                              {mp.domain} → <span className="text-blue-900">{mp.erpCollection}</span>
+                            </span>
+                            <span className="font-bold text-slate-700">
+                              Tables: {mp.sourceTables.length > 0 ? mp.sourceTables.join(', ') : 'None found'} ({mp.totalSourceRows} rows)
+                            </span>
+                          </div>
+                          <div className="text-slate-700">
+                            <span className="font-bold">Code Rule:</span> {mp.codePreservationRule}
+                            {mp.originalCodeFields.length > 0 ? ` [Key code cols: ${mp.originalCodeFields.join(', ')}]` : ''}
+                          </div>
+                          {mp.preservedSampleCodes.length > 0 && (
+                            <div className="text-emerald-900 font-semibold">
+                              Sample Original Codes: {mp.preservedSampleCodes.join(' | ')}
+                            </div>
+                          )}
+                          {mp.fieldMappings.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {mp.fieldMappings.slice(0, 18).map((fm, fIdx) => (
+                                <span
+                                  key={`${fm.sourceTable}_${fm.foxproField}_${fIdx}`}
+                                  title={`Sample: ${fm.sampleOriginalValue} · Rule: ${fm.preservationRule}`}
+                                  className={`px-1.5 py-0.5 rounded border ${
+                                    fm.isCodeField
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-950 font-bold'
+                                      : fm.isUnmappedExtra
+                                        ? 'bg-amber-50 border-amber-200 text-amber-950'
+                                        : 'bg-white border-slate-200 text-slate-800'
+                                  }`}
+                                >
+                                  {fm.foxproField}[{fm.foxproTypeSpec}] → {fm.erpTargetField}
+                                </span>
+                              ))}
+                              {mp.fieldMappings.length > 18 && (
+                                <span className="px-1.5 py-0.5 text-slate-600 italic">
+                                  +{mp.fieldMappings.length - 18} more field(s) preserved
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {autoCollectResult.partyAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-purple-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-purple-950">
+                        FoxPro Party Mapping &amp; Audit Report ({autoCollectResult.partyAuditReport.totalRawPartyRecords} raw rows across{' '}
+                        {autoCollectResult.partyAuditReport.sourceTablesScanned.length} table(s))
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-purple-100 border border-purple-300 text-purple-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.partyAuditReport.mergedCount} merged ·{' '}
+                        {autoCollectResult.partyAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Raw Party Rows</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          {autoCollectResult.partyAuditReport.totalRawPartyRecords}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-700">Complete Rows</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.partyAuditReport.completeRecordsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">With Missing Fields</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          {autoCollectResult.partyAuditReport.recordsWithMissingFieldsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-700">Validation Issues</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.partyAuditReport.recordsWithValidationIssuesCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-orange-50 border border-orange-200">
+                        <div className="text-orange-800">Duplicate Clusters</div>
+                        <div className="font-extrabold text-orange-950 text-xs">
+                          {autoCollectResult.partyAuditReport.duplicateClusters.length}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-purple-50 border border-purple-200">
+                        <div className="text-purple-800">Possible Dup Rows</div>
+                        <div className="font-extrabold text-purple-950 text-xs">
+                          {autoCollectResult.partyAuditReport.possibleDuplicateRecordCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        Field Completeness Check (Missing Count across 9 Audited Attributes):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['Party Name', autoCollectResult.partyAuditReport.fieldMissingSummary.partyName],
+                            ['Ledger Code', autoCollectResult.partyAuditReport.fieldMissingSummary.ledgerCode],
+                            ['GSTIN', autoCollectResult.partyAuditReport.fieldMissingSummary.gstin],
+                            ['PAN', autoCollectResult.partyAuditReport.fieldMissingSummary.pan],
+                            ['Address', autoCollectResult.partyAuditReport.fieldMissingSummary.address],
+                            ['State', autoCollectResult.partyAuditReport.fieldMissingSummary.state],
+                            ['Phone', autoCollectResult.partyAuditReport.fieldMissingSummary.phone],
+                            ['Email', autoCollectResult.partyAuditReport.fieldMissingSummary.email],
+                            ['Opening Bal', autoCollectResult.partyAuditReport.fieldMissingSummary.openingBalance],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation Summary: Invalid GSTIN{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.invalidGstin}</span> · Invalid PAN{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.invalidPan}</span> · GSTIN↔PAN Mismatch{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.gstinPanMismatch}</span> · GSTIN↔State Mismatch{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.gstinStateMismatch}</span> · Invalid Email{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.invalidEmail}</span> · Unusual Phone{' '}
+                        <span className="font-bold">{autoCollectResult.partyAuditReport.validationSummary.invalidPhone}</span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.partyAuditReport.duplicateClusters.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="font-bold text-orange-950 text-[11px]">
+                          Possible Duplicate Party Clusters ({autoCollectResult.partyAuditReport.duplicateClusters.length} — Flagged Only, NOT Merged):
+                        </div>
+                        <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                          {autoCollectResult.partyAuditReport.duplicateClusters.map((cl) => (
+                            <div key={cl.clusterKey} className="p-2 rounded bg-orange-50/70 border border-orange-200 space-y-1 text-[10px] font-mono-num">
+                              <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-orange-950">
+                                <span>
+                                  [{cl.matchBasis}] Match Key: {cl.matchValue}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-orange-300">
+                                  {cl.occurrenceCount} unmerged rows
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-orange-900">{cl.note}</div>
+                              <div className="space-y-0.5">
+                                {cl.records.map((rec, rIdx) => (
+                                  <div
+                                    key={`${cl.clusterKey}_${rec.sourceTable}_${rec.dbfRowNo}_${rIdx}`}
+                                    className="px-1.5 py-0.5 rounded bg-white border border-orange-100 text-slate-800 flex flex-wrap gap-x-2"
+                                  >
+                                    <span className="font-bold">
+                                      {rec.sourceTable} #{rec.dbfRowNo}
+                                    </span>
+                                    <span>Name: {rec.partyName || '(blank)'}</span>
+                                    <span>Code: {rec.ledgerCode || '—'}</span>
+                                    <span>GSTIN: {rec.gstin || '—'}</span>
+                                    <span>PAN: {rec.pan || '—'}</span>
+                                    <span>Phone: {rec.phone || '—'}</span>
+                                    <span>State: {rec.state || '—'}</span>
+                                    <span>
+                                      OpBal: {rec.openingBalance}
+                                      {rec.balanceType ? ` ${rec.balanceType}` : ''}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.partyAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro Party Records Inspection ({autoCollectResult.partyAuditReport.records.length}
+                            {autoCollectResult.partyAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.partyAuditReport.totalRawPartyRecords} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Source tables: {autoCollectResult.partyAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-72 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Row</th>
+                                <th className="p-1.5 border-b border-slate-200">Party Name</th>
+                                <th className="p-1.5 border-b border-slate-200">Ledger Code</th>
+                                <th className="p-1.5 border-b border-slate-200">GSTIN</th>
+                                <th className="p-1.5 border-b border-slate-200">PAN</th>
+                                <th className="p-1.5 border-b border-slate-200">Address</th>
+                                <th className="p-1.5 border-b border-slate-200">State</th>
+                                <th className="p-1.5 border-b border-slate-200">Phone / Email</th>
+                                <th className="p-1.5 border-b border-slate-200">Opening Bal</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.partyAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-slate-500">Row #{rec.dbfRowNo}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[130px]">
+                                    <div className="font-semibold text-slate-900">{rec.partyName || <span className="text-red-600 italic">(missing)</span>}</div>
+                                    {rec.accountGroup && <div className="text-slate-500">Grp: {rec.accountGroup}</div>}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.ledgerCode || <span className="text-amber-700">(missing)</span>}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.gstin ? (
+                                      <span className={rec.gstinValid ? 'text-emerald-900 font-semibold' : 'text-red-700 font-bold'}>
+                                        {rec.gstin}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.pan ? (
+                                      <span className={rec.panValid ? 'text-slate-900' : 'text-red-700 font-bold'}>
+                                        {rec.pan}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top max-w-[180px] break-words">
+                                    {rec.address || <span className="text-amber-700">(blank)</span>}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.state || rec.stateCode ? (
+                                      <span>
+                                        {rec.state || '—'}
+                                        {rec.stateCode ? ` (${rec.stateCode})` : ''}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[120px]">
+                                    <div>{rec.phone || <span className="text-amber-700">Ph: (blank)</span>}</div>
+                                    <div className="text-slate-600">{rec.email || <span className="text-amber-700">Email: (blank)</span>}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawOpeningBalance !== '' ? (
+                                      <span>
+                                        {rec.openingBalance} {rec.balanceType}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">(missing)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[150px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ Dup ({dup})
+                                      </div>
+                                    ))}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.vehicleAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-sky-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-sky-950">
+                        FoxPro Vehicle Mapping &amp; Audit Report ({autoCollectResult.vehicleAuditReport.totalRawVehicleRecords} raw rows across{' '}
+                        {autoCollectResult.vehicleAuditReport.sourceTablesScanned.length} table(s))
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-sky-100 border border-sky-300 text-sky-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.vehicleAuditReport.mergedCount} merged ·{' '}
+                        {autoCollectResult.vehicleAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Raw Vehicle Rows</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          {autoCollectResult.vehicleAuditReport.totalRawVehicleRecords}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-700">Complete Rows</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.completeRecordsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">With Missing Fields</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.recordsWithMissingFieldsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-700">Validation Issues</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.recordsWithValidationIssuesCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-rose-800">Expired Docs Rows</div>
+                        <div className="font-extrabold text-rose-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.recordsWithExpiredComplianceCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-orange-50 border border-orange-200">
+                        <div className="text-orange-800">Duplicate Clusters</div>
+                        <div className="font-extrabold text-orange-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.duplicateClusters.length}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-sky-50 border border-sky-200">
+                        <div className="text-sky-800">Possible Dup Rows</div>
+                        <div className="font-extrabold text-sky-950 text-xs">
+                          {autoCollectResult.vehicleAuditReport.possibleDuplicateRecordCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        Field Completeness Check (Missing Count across 10 Audited Vehicle Attributes):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['Reg No', autoCollectResult.vehicleAuditReport.fieldMissingSummary.registrationNo],
+                            ['Vehicle Type', autoCollectResult.vehicleAuditReport.fieldMissingSummary.vehicleType],
+                            ['Owner', autoCollectResult.vehicleAuditReport.fieldMissingSummary.ownerName],
+                            ['Engine No', autoCollectResult.vehicleAuditReport.fieldMissingSummary.engineNo],
+                            ['Chassis No', autoCollectResult.vehicleAuditReport.fieldMissingSummary.chassisNo],
+                            ['Fitness', autoCollectResult.vehicleAuditReport.fieldMissingSummary.fitness],
+                            ['Insurance', autoCollectResult.vehicleAuditReport.fieldMissingSummary.insurance],
+                            ['Permit', autoCollectResult.vehicleAuditReport.fieldMissingSummary.permit],
+                            ['Tax', autoCollectResult.vehicleAuditReport.fieldMissingSummary.tax],
+                            ['Pollution (PUC)', autoCollectResult.vehicleAuditReport.fieldMissingSummary.pollution],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation: Invalid Reg{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidRegistration}</span> · Short Eng/Chas{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.shortEngineOrChassis}</span> · Bad Fitness Dt{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidFitnessDate}</span> · Bad Insurance Dt{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidInsuranceDate}</span> · Bad Permit Dt{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidPermitDate}</span> · Bad Tax Dt{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidTaxDate}</span> · Bad PUC Dt{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.validationSummary.invalidPollutionDate}</span>
+                      </div>
+                      <div className="text-rose-800">
+                        Expired Dates: Fitness{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.expiredSummary.fitness}</span> · Insurance{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.expiredSummary.insurance}</span> · Permit{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.expiredSummary.permit}</span> · Tax{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.expiredSummary.tax}</span> · Pollution{' '}
+                        <span className="font-bold">{autoCollectResult.vehicleAuditReport.expiredSummary.pollution}</span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.vehicleAuditReport.duplicateClusters.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="font-bold text-orange-950 text-[11px]">
+                          Possible Duplicate Vehicle Clusters ({autoCollectResult.vehicleAuditReport.duplicateClusters.length} — Flagged Only, NOT Merged):
+                        </div>
+                        <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                          {autoCollectResult.vehicleAuditReport.duplicateClusters.map((cl) => (
+                            <div key={cl.clusterKey} className="p-2 rounded bg-orange-50/70 border border-orange-200 space-y-1 text-[10px] font-mono-num">
+                              <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-orange-950">
+                                <span>
+                                  [{cl.matchBasis}] Match Key: {cl.matchValue}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-white border border-orange-300">
+                                  {cl.occurrenceCount} unmerged rows
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-orange-900">{cl.note}</div>
+                              <div className="space-y-0.5">
+                                {cl.records.map((rec, rIdx) => (
+                                  <div
+                                    key={`${cl.clusterKey}_${rec.sourceTable}_${rec.dbfRowNo}_${rIdx}`}
+                                    className="px-1.5 py-0.5 rounded bg-white border border-orange-100 text-slate-800 flex flex-wrap gap-x-2"
+                                  >
+                                    <span className="font-bold">
+                                      {rec.sourceTable} #{rec.dbfRowNo}
+                                    </span>
+                                    <span>Reg: {rec.rawRegistrationNo || '(blank)'}</span>
+                                    <span>Type: {rec.vehicleType || '—'}</span>
+                                    <span>Owner: {rec.ownerName || '—'}</span>
+                                    <span>Eng: {rec.engineNo || '—'}</span>
+                                    <span>Chas: {rec.chassisNo || '—'}</span>
+                                    <span>Fit: {rec.fitnessExpiry || '—'}</span>
+                                    <span>Ins: {rec.insuranceExpiry || '—'}</span>
+                                    <span>Perm: {rec.permitExpiry || '—'}</span>
+                                    <span>Tax: {rec.roadTaxExpiry || '—'}</span>
+                                    <span>PUC: {rec.pucExpiry || '—'}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.vehicleAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro Vehicle Records Inspection ({autoCollectResult.vehicleAuditReport.records.length}
+                            {autoCollectResult.vehicleAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.vehicleAuditReport.totalRawVehicleRecords} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Source tables: {autoCollectResult.vehicleAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-72 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Row</th>
+                                <th className="p-1.5 border-b border-slate-200">Reg No (Raw)</th>
+                                <th className="p-1.5 border-b border-slate-200">Type</th>
+                                <th className="p-1.5 border-b border-slate-200">Owner</th>
+                                <th className="p-1.5 border-b border-slate-200">Engine / Chassis</th>
+                                <th className="p-1.5 border-b border-slate-200">Fitness</th>
+                                <th className="p-1.5 border-b border-slate-200">Insurance</th>
+                                <th className="p-1.5 border-b border-slate-200">Permit</th>
+                                <th className="p-1.5 border-b border-slate-200">Tax</th>
+                                <th className="p-1.5 border-b border-slate-200">Pollution</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.vehicleAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-slate-500">Row #{rec.dbfRowNo}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawRegistrationNo ? (
+                                      <span className={rec.registrationValid ? 'font-bold text-slate-900' : 'font-bold text-red-700'}>
+                                        {rec.rawRegistrationNo}
+                                      </span>
+                                    ) : (
+                                      <span className="text-red-600 italic">(missing)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.vehicleType || <span className="text-amber-700">(blank)</span>}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[120px]">
+                                    <div className="font-semibold text-slate-900">
+                                      {rec.ownerName || <span className="text-amber-700">(blank)</span>}
+                                    </div>
+                                    {(rec.ownerCode || rec.ownerPhone) && (
+                                      <div className="text-slate-500">
+                                        {[rec.ownerCode, rec.ownerPhone].filter(Boolean).join(' · ')}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[130px]">
+                                    <div>Eng: {rec.engineNo || <span className="text-amber-700">(blank)</span>}</div>
+                                    <div>Chas: {rec.chassisNo || <span className="text-amber-700">(blank)</span>}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawFitness || rec.fitnessNo ? (
+                                      <span>{rec.fitnessExpiry || rec.rawFitness || rec.fitnessNo}</span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawInsurance || rec.insurancePolicyNo ? (
+                                      <span>{rec.insuranceExpiry || rec.rawInsurance || rec.insurancePolicyNo}</span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawPermit || rec.rawNationalPermit || rec.permitNo ? (
+                                      <span>
+                                        {rec.permitExpiry ||
+                                          rec.nationalPermitExpiry ||
+                                          rec.rawPermit ||
+                                          rec.rawNationalPermit ||
+                                          rec.permitNo}
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawTax ? (
+                                      <span>{rec.roadTaxExpiry || rec.rawTax}</span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    {rec.rawPollution ? (
+                                      <span>{rec.pucExpiry || rec.rawPollution}</span>
+                                    ) : (
+                                      <span className="text-amber-700">(blank)</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[155px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ Dup ({dup})
+                                      </div>
+                                    ))}
+                                    {rec.expiredDocuments.length > 0 && (
+                                      <div className="text-rose-700">
+                                        Expired: {rec.expiredDocuments.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.expiredDocuments.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.cnLrAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-indigo-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-indigo-950">
+                        FoxPro CN/LR Mapping &amp; Audit Report ({autoCollectResult.cnLrAuditReport.totalRawCnRecords} raw rows across{' '}
+                        {autoCollectResult.cnLrAuditReport.sourceTablesScanned.length} table(s))
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-indigo-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · Original CN/LR Preserved · {autoCollectResult.cnLrAuditReport.mergedCount} merged ·{' '}
+                        {autoCollectResult.cnLrAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-7 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Raw CN/LR Rows</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          {autoCollectResult.cnLrAuditReport.totalRawCnRecords}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-700">Complete Rows</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.completeRecordsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">With Missing Fields</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.recordsWithMissingFieldsCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-700">Validation Issues</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.recordsWithValidationIssuesCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-indigo-50 border border-indigo-200">
+                        <div className="text-indigo-700">Matched Cols</div>
+                        <div className="font-extrabold text-indigo-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.matchedColumnCount}/{autoCollectResult.cnLrAuditReport.totalColumnsAnalyzed}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-rose-800">Unmatched Fields</div>
+                        <div className="font-extrabold text-rose-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.unmatchedColumnCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-orange-50 border border-orange-200">
+                        <div className="text-orange-800">Duplicate CNs</div>
+                        <div className="font-extrabold text-orange-950 text-xs">
+                          {autoCollectResult.cnLrAuditReport.duplicateClusters.length}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        12-Domain Completeness Check (Missing Count in CN/LR Tables):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['CN/LR No', autoCollectResult.cnLrAuditReport.fieldMissingSummary.cnNo],
+                            ['Date', autoCollectResult.cnLrAuditReport.fieldMissingSummary.cnDate],
+                            ['Consignor', autoCollectResult.cnLrAuditReport.fieldMissingSummary.consignor],
+                            ['Consignee', autoCollectResult.cnLrAuditReport.fieldMissingSummary.consignee],
+                            ['GSTIN', autoCollectResult.cnLrAuditReport.fieldMissingSummary.gstin],
+                            ['Address', autoCollectResult.cnLrAuditReport.fieldMissingSummary.address],
+                            ['Goods', autoCollectResult.cnLrAuditReport.fieldMissingSummary.goods],
+                            ['Weight', autoCollectResult.cnLrAuditReport.fieldMissingSummary.weight],
+                            ['Freight', autoCollectResult.cnLrAuditReport.fieldMissingSummary.freight],
+                            ['Vehicle', autoCollectResult.cnLrAuditReport.fieldMissingSummary.vehicle],
+                            ['Driver', autoCollectResult.cnLrAuditReport.fieldMissingSummary.driver],
+                            ['Delivery', autoCollectResult.cnLrAuditReport.fieldMissingSummary.delivery],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation: Invalid CN Date{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.invalidCnDate}</span> · Bad Consignor GSTIN{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.invalidConsignorGstin}</span> · Bad Consignee GSTIN{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.invalidConsigneeGstin}</span> · Unusual Vehicle{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.invalidVehicleNo}</span> · Negative Freight{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.negativeFreight}</span> · Bad Delivery Dt{' '}
+                        <span className="font-bold">{autoCollectResult.cnLrAuditReport.validationSummary.invalidDeliveryDate}</span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.cnLrAuditReport.unmatchedFields.length > 0 && (
+                      <div className="p-2 rounded bg-rose-50/70 border border-rose-300 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-rose-950">
+                          Unmatched FoxPro CN/LR Columns ({autoCollectResult.cnLrAuditReport.unmatchedFields.length} — Routed to ConsignmentNote.extra_data without data loss):
+                        </div>
+                        <div className="max-h-36 overflow-y-auto space-y-1">
+                          {autoCollectResult.cnLrAuditReport.unmatchedFields.map((uf, uIdx) => (
+                            <div
+                              key={`${uf.sourceTable}_${uf.foxproField}_${uIdx}`}
+                              className="px-1.5 py-1 rounded bg-white border border-rose-200 flex flex-wrap items-center justify-between gap-1 text-slate-800"
+                            >
+                              <span>
+                                <span className="font-bold text-rose-950">
+                                  {uf.sourceTable} → {uf.foxproField}[{uf.foxproTypeSpec}]
+                                </span>{' '}
+                                · {uf.nonEmptyRows} populated row(s)
+                                {uf.sampleValues.length > 0 ? ` · Samples: ${uf.sampleValues.join(' | ')}` : ''}
+                              </span>
+                              <span className="text-slate-600">Target: {uf.fallbackErpTarget}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.cnLrAuditReport.columnMappings.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-bold text-indigo-950 text-[11px]">
+                          FoxPro CN/LR Column → Existing ERP (`ConsignmentNote`) Field Map:
+                        </div>
+                        <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto text-[10px] font-mono-num">
+                          {autoCollectResult.cnLrAuditReport.columnMappings.map((cm, cIdx) => (
+                            <span
+                              key={`${cm.sourceTable}_${cm.foxproField}_${cIdx}`}
+                              title={`Table: ${cm.sourceTable} | Domain: ${cm.domain} | Sample: ${cm.sampleOriginalValue} | ${cm.preservationNote}`}
+                              className={`px-1.5 py-0.5 rounded border ${
+                                cm.matched
+                                  ? 'bg-indigo-50/70 border-indigo-200 text-indigo-950'
+                                  : 'bg-rose-50 border-rose-300 text-rose-950 font-bold'
+                              }`}
+                            >
+                              {cm.foxproField}[{cm.foxproTypeSpec}] → {cm.erpTargetField}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.cnLrAuditReport.duplicateClusters.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="font-bold text-orange-950 text-[11px]">
+                          Duplicate CN/LR Numbers Detected ({autoCollectResult.cnLrAuditReport.duplicateClusters.length} — Original CN/LR Kept Separate):
+                        </div>
+                        <div className="max-h-40 overflow-y-auto space-y-1 pr-1 text-[10px] font-mono-num">
+                          {autoCollectResult.cnLrAuditReport.duplicateClusters.map((cl) => (
+                            <div key={cl.clusterKey} className="p-2 rounded bg-orange-50/70 border border-orange-200 space-y-0.5">
+                              <div className="font-bold text-orange-950">
+                                CN/LR No: {cl.cnNoKey} ({cl.occurrenceCount} rows — NOT merged)
+                              </div>
+                              {cl.records.map((rec, rIdx) => (
+                                <div key={`${cl.clusterKey}_${rIdx}`} className="text-slate-800">
+                                  {rec.sourceTable} #{rec.dbfRowNo}: "{rec.rawCnNo}" · {rec.cnDateIso || '—'} ·{' '}
+                                  {rec.consignorName || '—'} → {rec.consigneeName || '—'} · ₹{rec.totalFreight} · Truck{' '}
+                                  {rec.rawTruckNo || '—'}
+                                </div>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.cnLrAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro CN/LR Records Inspection ({autoCollectResult.cnLrAuditReport.records.length}
+                            {autoCollectResult.cnLrAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.cnLrAuditReport.totalRawCnRecords} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Tables: {autoCollectResult.cnLrAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-72 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Row</th>
+                                <th className="p-1.5 border-b border-slate-200">CN/LR No &amp; Date</th>
+                                <th className="p-1.5 border-b border-slate-200">Consignor / GSTIN / Addr</th>
+                                <th className="p-1.5 border-b border-slate-200">Consignee / GSTIN / Addr</th>
+                                <th className="p-1.5 border-b border-slate-200">Goods / Wt</th>
+                                <th className="p-1.5 border-b border-slate-200">Freight</th>
+                                <th className="p-1.5 border-b border-slate-200">Vehicle / Driver</th>
+                                <th className="p-1.5 border-b border-slate-200">Delivery / POD</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags &amp; Unmatched</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.cnLrAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-slate-500">Row #{rec.dbfRowNo}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-indigo-950">
+                                      {rec.rawCnNo || <span className="text-red-600 italic">(missing)</span>}
+                                    </div>
+                                    <div className="text-slate-600">{rec.cnDateIso || rec.rawCnDate || '(no date)'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[145px]">
+                                    <div className="font-semibold text-slate-900">
+                                      {rec.consignorName || <span className="text-amber-700">(blank)</span>}
+                                    </div>
+                                    <div className="text-slate-600">
+                                      {rec.consignorGstin || 'GST: —'}
+                                    </div>
+                                    <div className="text-slate-500 max-w-[160px] truncate" title={rec.consignorAddress}>
+                                      {rec.consignorAddress || 'Addr: —'}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[145px]">
+                                    <div className="font-semibold text-slate-900">
+                                      {rec.consigneeName || <span className="text-amber-700">(blank)</span>}
+                                    </div>
+                                    <div className="text-slate-600">
+                                      {rec.consigneeGstin || 'GST: —'}
+                                    </div>
+                                    <div className="text-slate-500 max-w-[160px] truncate" title={rec.consigneeAddress}>
+                                      {rec.consigneeAddress || 'Addr: —'}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[115px]">
+                                    <div>
+                                      {rec.particulars || '—'} ({rec.packages || '0'} pkg)
+                                    </div>
+                                    <div className="text-slate-600">
+                                      Wt: Net {rec.nettWeight} / Chg {rec.chargedWeight}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">₹{rec.totalFreight}</div>
+                                    {(rec.paidAmount > 0 || rec.toPayAmount > 0) && (
+                                      <div className="text-slate-600">
+                                        Pd:{rec.paidAmount} TP:{rec.toPayAmount}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[115px]">
+                                    <div>{rec.rawTruckNo || <span className="text-amber-700">(no truck)</span>}</div>
+                                    <div className="text-slate-600">
+                                      {rec.driverName || '(no driver)'}
+                                      {rec.driverMobile ? ` · ${rec.driverMobile}` : ''}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[125px]">
+                                    <div>
+                                      {rec.fromCity || '—'} → {rec.toCity || rec.deliveryOffice || '—'}
+                                    </div>
+                                    <div className="text-slate-600">
+                                      {[rec.deliveryType, rec.deliveryDateIso || rec.rawDeliveryDate, rec.podStatus]
+                                        .filter(Boolean)
+                                        .join(' · ') || 'POD: —'}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[155px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ {dup}
+                                      </div>
+                                    ))}
+                                    {rec.unmatchedPopulatedFields.length > 0 && (
+                                      <div className="text-rose-800">
+                                        Unmatched: {rec.unmatchedPopulatedFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.unmatchedPopulatedFields.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.challanTripAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-teal-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-teal-950">
+                        FoxPro Challan &amp; Trip Mapping Audit Report ({autoCollectResult.challanTripAuditReport.totalRawRecords} raw rows across{' '}
+                        {autoCollectResult.challanTripAuditReport.sourceTablesScanned.length} table(s))
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-teal-100 border border-teal-300 text-teal-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.challanTripAuditReport.transactionsCreated} tx created ·{' '}
+                        {autoCollectResult.challanTripAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Raw Rows</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          {autoCollectResult.challanTripAuditReport.totalRawRecords}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-700">Linked CNs OK</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.challanTripAuditReport.linkedCnStats.matchedCnRefs}/
+                          {autoCollectResult.challanTripAuditReport.linkedCnStats.totalCnRefsFound}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-700">Unmatched CNs</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.challanTripAuditReport.linkedCnStats.unmatchedCnRefs}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-teal-50 border border-teal-200">
+                        <div className="text-teal-800">Total Freight</div>
+                        <div className="font-extrabold text-teal-950 text-xs">
+                          ₹{autoCollectResult.challanTripAuditReport.totalsSummary.totalFreight}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-sky-50 border border-sky-200">
+                        <div className="text-sky-800">Total Advance</div>
+                        <div className="font-extrabold text-sky-950 text-xs">
+                          ₹{autoCollectResult.challanTripAuditReport.totalsSummary.totalAdvance}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">Total Diesel</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          ₹{autoCollectResult.challanTripAuditReport.totalsSummary.totalDiesel}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-orange-50 border border-orange-200">
+                        <div className="text-orange-800">Other Expenses</div>
+                        <div className="font-extrabold text-orange-950 text-xs">
+                          ₹{autoCollectResult.challanTripAuditReport.totalsSummary.totalOtherExpenses}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-rose-800">Unmatched Cols</div>
+                        <div className="font-extrabold text-rose-950 text-xs">
+                          {autoCollectResult.challanTripAuditReport.unmatchedColumnCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        12-Attribute Completeness Check &amp; Linked CN Verification:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['Challan/Trip No', autoCollectResult.challanTripAuditReport.fieldMissingSummary.challanNo],
+                            ['Date', autoCollectResult.challanTripAuditReport.fieldMissingSummary.date],
+                            ['Vehicle', autoCollectResult.challanTripAuditReport.fieldMissingSummary.vehicle],
+                            ['Driver', autoCollectResult.challanTripAuditReport.fieldMissingSummary.driver],
+                            ['Owner', autoCollectResult.challanTripAuditReport.fieldMissingSummary.owner],
+                            ['Broker', autoCollectResult.challanTripAuditReport.fieldMissingSummary.broker],
+                            ['Route', autoCollectResult.challanTripAuditReport.fieldMissingSummary.route],
+                            ['Freight', autoCollectResult.challanTripAuditReport.fieldMissingSummary.freight],
+                            ['Advance', autoCollectResult.challanTripAuditReport.fieldMissingSummary.advance],
+                            ['Diesel', autoCollectResult.challanTripAuditReport.fieldMissingSummary.diesel],
+                            ['Other Exp', autoCollectResult.challanTripAuditReport.fieldMissingSummary.otherExpenses],
+                            ['Linked CN', autoCollectResult.challanTripAuditReport.fieldMissingSummary.linkedCn],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation: Invalid Date{' '}
+                        <span className="font-bold">{autoCollectResult.challanTripAuditReport.validationSummary.invalidDate}</span> · Unusual Vehicle{' '}
+                        <span className="font-bold">{autoCollectResult.challanTripAuditReport.validationSummary.invalidVehicleNo}</span> · Negative Amounts{' '}
+                        <span className="font-bold">{autoCollectResult.challanTripAuditReport.validationSummary.negativeAmounts}</span> · Unmatched Linked CN Rows{' '}
+                        <span className="font-bold">{autoCollectResult.challanTripAuditReport.validationSummary.unmatchedLinkedCnRows}</span> · Dup Clusters{' '}
+                        <span className="font-bold">{autoCollectResult.challanTripAuditReport.duplicateClusters.length}</span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.challanTripAuditReport.unmatchedFields.length > 0 && (
+                      <div className="p-2 rounded bg-rose-50/70 border border-rose-300 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-rose-950">
+                          Unmatched FoxPro Challan/Trip Columns ({autoCollectResult.challanTripAuditReport.unmatchedFields.length}):
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {autoCollectResult.challanTripAuditReport.unmatchedFields.map((uf, uIdx) => (
+                            <div
+                              key={`${uf.sourceTable}_${uf.foxproField}_${uIdx}`}
+                              className="px-1.5 py-1 rounded bg-white border border-rose-200 flex flex-wrap items-center justify-between gap-1 text-slate-800"
+                            >
+                              <span>
+                                <span className="font-bold text-rose-950">
+                                  {uf.sourceTable} → {uf.foxproField}[{uf.foxproTypeSpec}]
+                                </span>{' '}
+                                · {uf.nonEmptyRows} row(s)
+                                {uf.sampleValues.length > 0 ? ` · Samples: ${uf.sampleValues.join(' | ')}` : ''}
+                              </span>
+                              <span className="text-slate-600">Target: {uf.fallbackErpTarget}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.challanTripAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro Challan &amp; Trip Records Inspection ({autoCollectResult.challanTripAuditReport.records.length}
+                            {autoCollectResult.challanTripAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.challanTripAuditReport.totalRawRecords} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Tables: {autoCollectResult.challanTripAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-72 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Type</th>
+                                <th className="p-1.5 border-b border-slate-200">Challan/Trip &amp; Dt</th>
+                                <th className="p-1.5 border-b border-slate-200">Vehicle / Driver</th>
+                                <th className="p-1.5 border-b border-slate-200">Owner / Broker</th>
+                                <th className="p-1.5 border-b border-slate-200">Route</th>
+                                <th className="p-1.5 border-b border-slate-200">Freight / Adv</th>
+                                <th className="p-1.5 border-b border-slate-200">Diesel / Other Exp</th>
+                                <th className="p-1.5 border-b border-slate-200">Linked CN Check</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.challanTripAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-slate-500">
+                                      {rec.recordKind} #{rec.dbfRowNo}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-teal-950">
+                                      {rec.rawChallanNo || <span className="text-red-600 italic">(missing)</span>}
+                                    </div>
+                                    <div className="text-slate-600">{rec.dateIso || rec.rawDate || '(no date)'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[120px]">
+                                    <div>{rec.rawVehicleNo || <span className="text-amber-700">(no truck)</span>}</div>
+                                    <div className="text-slate-600">{rec.driverName || '(no driver)'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[130px]">
+                                    <div>Own: {rec.ownerName || '—'}</div>
+                                    <div className="text-slate-600">Brk: {rec.brokerName || '—'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[115px]">
+                                    {rec.routeLabel || <span className="text-amber-700">(blank)</span>}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">Frt: ₹{rec.freightAmount}</div>
+                                    <div className="text-slate-600">
+                                      Adv: ₹{rec.advanceAmount + rec.extraAdvanceAmount}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[125px]">
+                                    <div>Diesel: ₹{rec.dieselExpense}</div>
+                                    <div className="text-slate-600">
+                                      Other: ₹{rec.otherExpensesTotal}
+                                      {rec.otherExpensesBreakdown.tollFastag > 0 ? ` (Toll:${rec.otherExpensesBreakdown.tollFastag})` : ''}
+                                      {rec.otherExpensesBreakdown.driverBhatta > 0 ? ` (Bh:${rec.otherExpensesBreakdown.driverBhatta})` : ''}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[125px]">
+                                    <div
+                                      className={`font-bold ${
+                                        rec.linkedCnStatus === 'Matched'
+                                          ? 'text-emerald-800'
+                                          : rec.linkedCnStatus === 'No CN Linked'
+                                            ? 'text-amber-700'
+                                            : 'text-red-700'
+                                      }`}
+                                    >
+                                      {rec.linkedCnStatus}
+                                    </div>
+                                    {rec.matchedCnNos.length > 0 && (
+                                      <div className="text-emerald-800">✓ {rec.matchedCnNos.join(', ')}</div>
+                                    )}
+                                    {rec.unmatchedCnNos.length > 0 && (
+                                      <div className="text-red-700">✗ {rec.unmatchedCnNos.join(', ')}</div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[150px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ {dup}
+                                      </div>
+                                    ))}
+                                    {rec.unmatchedPopulatedFields.length > 0 && (
+                                      <div className="text-rose-800">
+                                        Unmatched Cols: {rec.unmatchedPopulatedFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.unmatchedPopulatedFields.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.billingNotesAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-indigo-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-indigo-950">
+                        FoxPro Billing, Purchase Bills, Tax Invoices &amp; Credit/Debit Notes Audit Report (
+                        {autoCollectResult.billingNotesAuditReport.totalRawRecords} raw docs across{' '}
+                        {autoCollectResult.billingNotesAuditReport.sourceTablesScanned.length} table(s))
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-indigo-100 border border-indigo-300 text-indigo-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.billingNotesAuditReport.transactionsCreated} tx created ·{' '}
+                        {autoCollectResult.billingNotesAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-bold text-slate-900">
+                        Sales Bills: {autoCollectResult.billingNotesAuditReport.categoryCounts.salesBills}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-bold text-blue-950">
+                        Tax Invoices: {autoCollectResult.billingNotesAuditReport.categoryCounts.taxInvoices}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-purple-50 border border-purple-200 font-bold text-purple-950">
+                        Purchase Bills: {autoCollectResult.billingNotesAuditReport.categoryCounts.purchaseBills}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-bold text-emerald-950">
+                        Credit Notes: {autoCollectResult.billingNotesAuditReport.categoryCounts.creditNotes}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-amber-50 border border-amber-200 font-bold text-amber-950">
+                        Debit Notes: {autoCollectResult.billingNotesAuditReport.categoryCounts.debitNotes}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Taxable</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalTaxableAmount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-indigo-50 border border-indigo-200">
+                        <div className="text-indigo-800">CGST+SGST</div>
+                        <div className="font-extrabold text-indigo-950 text-xs">
+                          ₹
+                          {Math.round(
+                            (autoCollectResult.billingNotesAuditReport.totalsSummary.totalCgst +
+                              autoCollectResult.billingNotesAuditReport.totalsSummary.totalSgst) *
+                              100
+                          ) / 100}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-blue-50 border border-blue-200">
+                        <div className="text-blue-800">IGST</div>
+                        <div className="font-extrabold text-blue-950 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalIgst}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-violet-50 border border-violet-200">
+                        <div className="text-violet-800">Total Tax</div>
+                        <div className="font-extrabold text-violet-950 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalTax}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">Total TDS</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalTds}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-800">Total Paid</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalPaid}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-orange-50 border border-orange-200">
+                        <div className="text-orange-800">Outstanding</div>
+                        <div className="font-extrabold text-orange-950 text-xs">
+                          ₹{autoCollectResult.billingNotesAuditReport.totalsSummary.totalOutstanding}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-rose-800">Unmatched Cols</div>
+                        <div className="font-extrabold text-rose-950 text-xs">
+                          {autoCollectResult.billingNotesAuditReport.unmatchedColumnCount}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        10-Attribute Completeness Check &amp; Tax/Balance Reconciliation:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['Bill/Note No', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.billNo],
+                            ['Date', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.date],
+                            ['Party', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.party],
+                            ['GSTIN', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.gstin],
+                            ['Taxable Amt', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.taxableAmount],
+                            ['GST Tax (Inv)', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.taxAmount],
+                            ['TDS', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.tds],
+                            ['Paid Amt', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.paidAmount],
+                            ['Balance', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.outstandingBalance],
+                            ['Note Ref Bill', autoCollectResult.billingNotesAuditReport.fieldMissingSummary.againstRefForNotes],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation: Invalid Date{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.validationSummary.invalidDate}
+                        </span>{' '}
+                        · Invalid GSTIN{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.validationSummary.invalidGstin}
+                        </span>{' '}
+                        · Tax/Gross Mismatch{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.validationSummary.taxMathMismatch}
+                        </span>{' '}
+                        · Balance Mismatch{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.validationSummary.outstandingMismatch}
+                        </span>{' '}
+                        · Unmatched Against Bill{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.validationSummary.unmatchedAgainstBillRef}
+                        </span>{' '}
+                        · Dup Clusters{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.billingNotesAuditReport.duplicateClusters.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.billingNotesAuditReport.unmatchedFields.length > 0 && (
+                      <div className="p-2 rounded bg-rose-50/70 border border-rose-300 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-rose-950">
+                          Unmatched FoxPro Billing/Purchase/Note Columns (
+                          {autoCollectResult.billingNotesAuditReport.unmatchedFields.length}):
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {autoCollectResult.billingNotesAuditReport.unmatchedFields.map((uf, uIdx) => (
+                            <div
+                              key={`${uf.sourceTable}_${uf.foxproField}_${uIdx}`}
+                              className="px-1.5 py-1 rounded bg-white border border-rose-200 flex flex-wrap items-center justify-between gap-1 text-slate-800"
+                            >
+                              <span>
+                                <span className="font-bold text-rose-950">
+                                  {uf.sourceTable} → {uf.foxproField}[{uf.foxproTypeSpec}]
+                                </span>{' '}
+                                · {uf.nonEmptyRows} row(s)
+                                {uf.sampleValues.length > 0 ? ` · Samples: ${uf.sampleValues.join(' | ')}` : ''}
+                              </span>
+                              <span className="text-slate-600">Target: {uf.fallbackErpTarget}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.billingNotesAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro Sales, Purchase, Tax Invoice &amp; Note Records Inspection (
+                            {autoCollectResult.billingNotesAuditReport.records.length}
+                            {autoCollectResult.billingNotesAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.billingNotesAuditReport.totalRawRecords} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Tables: {autoCollectResult.billingNotesAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-72 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Type</th>
+                                <th className="p-1.5 border-b border-slate-200">Bill No &amp; Ref</th>
+                                <th className="p-1.5 border-b border-slate-200">Date</th>
+                                <th className="p-1.5 border-b border-slate-200">Party &amp; GSTIN</th>
+                                <th className="p-1.5 border-b border-slate-200">Taxable</th>
+                                <th className="p-1.5 border-b border-slate-200">GST Tax</th>
+                                <th className="p-1.5 border-b border-slate-200">TDS / Paid</th>
+                                <th className="p-1.5 border-b border-slate-200">Outstanding</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.billingNotesAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-indigo-800 font-semibold">
+                                      {rec.docCategory} #{rec.dbfRowNo}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-indigo-950">
+                                      {rec.rawBillNo || <span className="text-red-600 italic">(missing)</span>}
+                                    </div>
+                                    {rec.againstBillNo && (
+                                      <div
+                                        className={
+                                          rec.againstBillMatched ? 'text-emerald-800' : 'text-red-700 font-semibold'
+                                        }
+                                      >
+                                        Ref: {rec.againstBillNo}
+                                      </div>
+                                    )}
+                                    {rec.linkedCnNos.length > 0 && (
+                                      <div className="text-slate-500">CN: {rec.linkedCnNos.join(', ')}</div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div>{rec.dateIso || rec.rawDate || <span className="text-red-600">(missing)</span>}</div>
+                                    {rec.financialYear && <div className="text-slate-500">FY {rec.financialYear}</div>}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[140px]">
+                                    <div className="font-semibold text-slate-900">
+                                      {rec.partyName || <span className="text-amber-700">(no party)</span>}
+                                    </div>
+                                    <div
+                                      className={
+                                        !rec.partyGstin
+                                          ? 'text-slate-500'
+                                          : rec.partyGstinValid
+                                            ? 'text-emerald-800'
+                                            : 'text-red-700 font-semibold'
+                                      }
+                                    >
+                                      GST: {rec.partyGstin || '—'}
+                                      {rec.gstinEnrichedFromMaster ? ' (master)' : ''}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">₹{rec.taxableAmount}</div>
+                                    <div className="text-slate-500">Gross: ₹{rec.grossBillTotal}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[105px]">
+                                    <div className="font-semibold">₹{rec.totalTax}</div>
+                                    <div className="text-slate-600">
+                                      {rec.igstAmt > 0
+                                        ? `IGST: ₹${rec.igstAmt}`
+                                        : rec.cgstAmt > 0 || rec.sgstAmt > 0
+                                          ? `C:${rec.cgstAmt} S:${rec.sgstAmt}`
+                                          : rec.reverseCharge
+                                            ? 'RCM / Nil Tax'
+                                            : '—'}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div>TDS: ₹{rec.tdsAmount}</div>
+                                    <div className="text-emerald-800 font-semibold">Paid: ₹{rec.paidAmount}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div
+                                      className={`font-bold ${
+                                        rec.outstandingBalance <= 0
+                                          ? 'text-emerald-800'
+                                          : rec.outstandingMismatch
+                                            ? 'text-red-700'
+                                            : 'text-orange-900'
+                                      }`}
+                                    >
+                                      ₹{rec.outstandingBalance}
+                                    </div>
+                                    <div className="text-slate-500">{rec.settlementStatus}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[155px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ {dup}
+                                      </div>
+                                    ))}
+                                    {rec.unmatchedPopulatedFields.length > 0 && (
+                                      <div className="text-rose-800">
+                                        Unmatched Cols: {rec.unmatchedPopulatedFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.unmatchedPopulatedFields.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.lorryHireSlotAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-purple-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-purple-950">
+                        FoxPro Lorry Hire &amp; Payment Slots Audit Report (
+                        {autoCollectResult.lorryHireSlotAuditReport.totalRawLorryHires} records ·{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.totalPaymentSlotsFound} payment slots preserved)
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-purple-100 border border-purple-300 text-purple-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.lorryHireSlotAuditReport.transactionsCreated} tx created ·{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                      <span className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 font-bold text-sky-950">
+                        Advance Slots: {autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.advanceSlots}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-cyan-50 border border-cyan-200 font-bold text-cyan-950">
+                        Extra Adv: {autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.extraAdvanceSlots}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 font-bold text-indigo-950">
+                        Split/Multi Adv:{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.splitPayeeSlots +
+                          autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.multiAdvanceSlots}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-violet-50 border border-violet-200 font-bold text-violet-950">
+                        Pay Installments (#1-12):{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.installmentSlots}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-purple-50 border border-purple-200 font-bold text-purple-950">
+                        Final Balance Slots:{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.preservedSlotBreakdown.balancePaidSlots}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Total Hire</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          ₹{autoCollectResult.lorryHireSlotAuditReport.totalsSummary.totalHireAmount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-sky-50 border border-sky-200">
+                        <div className="text-sky-800">Total Advance</div>
+                        <div className="font-extrabold text-sky-950 text-xs">
+                          ₹{autoCollectResult.lorryHireSlotAuditReport.totalsSummary.totalAdvancePaid}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-indigo-50 border border-indigo-200">
+                        <div className="text-indigo-800">Installments</div>
+                        <div className="font-extrabold text-indigo-950 text-xs">
+                          ₹{autoCollectResult.lorryHireSlotAuditReport.totalsSummary.totalInstallmentsPaid}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-purple-50 border border-purple-200">
+                        <div className="text-purple-800">Deductions+TDS</div>
+                        <div className="font-extrabold text-purple-950 text-xs">
+                          ₹{autoCollectResult.lorryHireSlotAuditReport.totalsSummary.totalDeductionsAndTds}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">Balance Due</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          ₹{autoCollectResult.lorryHireSlotAuditReport.totalsSummary.totalReportedBalance}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-800">Vouch Linked</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.lorryHireSlotAuditReport.voucherLinkStats.linkedSlots +
+                            autoCollectResult.lorryHireSlotAuditReport.voucherLinkStats.matchedByRefSlots}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-800">Missing Vouch</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.lorryHireSlotAuditReport.voucherLinkStats.missingVoucherLinkSlots}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-rose-50 border border-rose-200">
+                        <div className="text-rose-800">Inconsistent</div>
+                        <div className="font-extrabold text-rose-950 text-xs">
+                          {autoCollectResult.lorryHireSlotAuditReport.voucherLinkStats.inconsistentLinkSlots}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2 rounded bg-slate-50 border border-slate-200 space-y-1 text-[10px] font-mono-num">
+                      <div className="font-bold text-slate-800">
+                        9-Attribute Completeness &amp; Slot Voucher Link Audit (Voucher tables:{' '}
+                        {autoCollectResult.lorryHireSlotAuditReport.voucherTablesScanned.length > 0
+                          ? autoCollectResult.lorryHireSlotAuditReport.voucherTablesScanned.join(', ')
+                          : 'None scanned'}
+                        ):
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            ['Challan/CN No', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.challanOrCnNo],
+                            ['Date', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.date],
+                            ['Vehicle', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.vehicle],
+                            ['Owner/Vendor', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.ownerOrVendor],
+                            ['Hire Amt', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.hireAmount],
+                            ['Adv Date', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.advanceDate],
+                            ['Bal Date', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.balanceDate],
+                            ['Cheque/UTR Ref', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.chequeOrUtrRef],
+                            ['Voucher Link', autoCollectResult.lorryHireSlotAuditReport.fieldMissingSummary.voucherLink],
+                          ] as const
+                        ).map(([label, cnt]) => (
+                          <span
+                            key={label}
+                            className={`px-1.5 py-0.5 rounded border ${
+                              cnt > 0
+                                ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            }`}
+                          >
+                            {label}: {cnt} missing
+                          </span>
+                        ))}
+                      </div>
+                      <div className="text-slate-700 pt-0.5">
+                        Validation: Slot Missing Date{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.slotMissingDateCount}
+                        </span>{' '}
+                        · Slot Missing Cheque/UTR{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.slotMissingRefCount}
+                        </span>{' '}
+                        · Balance Mismatch{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.inconsistentBalanceCount}
+                        </span>{' '}
+                        · Overpayment{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.overpaymentCount}
+                        </span>{' '}
+                        · Missing Voucher Link{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.missingVoucherLinkCount}
+                        </span>{' '}
+                        · Inconsistent Link{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.validationSummary.inconsistentVoucherLinkCount}
+                        </span>{' '}
+                        · Dup Clusters{' '}
+                        <span className="font-bold">
+                          {autoCollectResult.lorryHireSlotAuditReport.duplicateClusters.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.lorryHireSlotAuditReport.unmatchedFields.length > 0 && (
+                      <div className="p-2 rounded bg-rose-50/70 border border-rose-300 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-rose-950">
+                          Unmatched FoxPro Lorry Hire / Slot Columns (
+                          {autoCollectResult.lorryHireSlotAuditReport.unmatchedFields.length}):
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1">
+                          {autoCollectResult.lorryHireSlotAuditReport.unmatchedFields.map((uf, uIdx) => (
+                            <div
+                              key={`${uf.sourceTable}_${uf.foxproField}_${uIdx}`}
+                              className="px-1.5 py-1 rounded bg-white border border-rose-200 flex flex-wrap items-center justify-between gap-1 text-slate-800"
+                            >
+                              <span>
+                                <span className="font-bold text-rose-950">
+                                  {uf.sourceTable} → {uf.foxproField}[{uf.foxproTypeSpec}]
+                                </span>{' '}
+                                · {uf.nonEmptyRows} row(s)
+                                {uf.sampleValues.length > 0 ? ` · Samples: ${uf.sampleValues.join(' | ')}` : ''}
+                              </span>
+                              <span className="text-slate-600">Target: {uf.fallbackErpTarget}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.lorryHireSlotAuditReport.records.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1 font-bold text-slate-800 text-[11px]">
+                          <span>
+                            Raw FoxPro Lorry Hire &amp; Payment Slot Inspection (
+                            {autoCollectResult.lorryHireSlotAuditReport.records.length}
+                            {autoCollectResult.lorryHireSlotAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.lorryHireSlotAuditReport.totalRawLorryHires} shown`
+                              : ''}
+                            )
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-normal">
+                            Tables: {autoCollectResult.lorryHireSlotAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="max-h-80 overflow-auto rounded border border-slate-200">
+                          <table className="w-full text-left border-collapse text-[10px] font-mono-num">
+                            <thead className="bg-slate-100 text-slate-700 sticky top-0">
+                              <tr>
+                                <th className="p-1.5 border-b border-slate-200">Source / Type</th>
+                                <th className="p-1.5 border-b border-slate-200">Challan / Truck / Owner</th>
+                                <th className="p-1.5 border-b border-slate-200">Hire / Ded / Bal</th>
+                                <th className="p-1.5 border-b border-slate-200">Preserved Payment Slots (Dates · Cheque/UTR · Voucher Links)</th>
+                                <th className="p-1.5 border-b border-slate-200">Audit Flags</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {autoCollectResult.lorryHireSlotAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}_${rec.dbfRowNo}_${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">{rec.sourceTable}</div>
+                                    <div className="text-purple-800 font-semibold">
+                                      {rec.sourceKind} #{rec.dbfRowNo}
+                                    </div>
+                                    <div className="text-slate-500">{rec.dateIso || rec.rawDate || '(no date)'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[140px]">
+                                    <div className="font-bold text-purple-950">
+                                      {rec.rawChallanOrCnNo || <span className="text-red-600 italic">(missing)</span>}
+                                    </div>
+                                    <div className="text-slate-700">{rec.rawVehicleNo || '—'}</div>
+                                    <div className="text-slate-600">
+                                      {rec.ownerOrVendorName || <span className="text-amber-700">(no owner)</span>}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div className="font-bold text-slate-900">Hire: ₹{rec.hireAmount}</div>
+                                    <div className="text-slate-600">
+                                      Paid: ₹{rec.totalPaidAcrossSlots} · Ded: ₹{rec.deductionsAndTds}
+                                    </div>
+                                    <div
+                                      className={`font-bold ${
+                                        rec.balanceMismatch
+                                          ? 'text-red-700'
+                                          : rec.reportedOrComputedBalance <= 0
+                                            ? 'text-emerald-800'
+                                            : 'text-orange-900'
+                                      }`}
+                                    >
+                                      Bal: ₹{rec.reportedOrComputedBalance}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[280px] space-y-1">
+                                    {rec.paymentSlots.length === 0 ? (
+                                      <span className="text-slate-400 italic">No payment slots recorded</span>
+                                    ) : (
+                                      rec.paymentSlots.map((ps, sIdx) => (
+                                        <div
+                                          key={`${ps.slotKind}_${ps.slotIndex}_${sIdx}`}
+                                          className={`p-1 rounded border text-[9.5px] ${
+                                            ps.voucherLinkStatus === 'Inconsistent Link' ||
+                                            ps.voucherLinkStatus === 'Missing Voucher Link'
+                                              ? 'bg-red-50/70 border-red-200'
+                                              : ps.voucherLinkStatus === 'Linked' ||
+                                                  ps.voucherLinkStatus === 'Matched by Ref'
+                                                ? 'bg-emerald-50/70 border-emerald-200'
+                                                : 'bg-slate-50 border-slate-200'
+                                          }`}
+                                        >
+                                          <div className="flex flex-wrap items-center justify-between gap-1 font-bold">
+                                            <span>
+                                              {ps.slotLabel}: ₹{ps.amount} ({ps.dateIso || ps.rawDate || 'no dt'})
+                                            </span>
+                                            <span
+                                              className={
+                                                ps.voucherLinkStatus === 'Linked' ||
+                                                ps.voucherLinkStatus === 'Matched by Ref'
+                                                  ? 'text-emerald-800'
+                                                  : ps.voucherLinkStatus === 'Missing Voucher Link' ||
+                                                      ps.voucherLinkStatus === 'Inconsistent Link'
+                                                    ? 'text-red-700'
+                                                    : 'text-slate-600'
+                                              }
+                                            >
+                                              {ps.voucherLinkStatus}
+                                              {ps.matchedVoucherNo ? ` (${ps.matchedVoucherNo})` : ''}
+                                            </span>
+                                          </div>
+                                          <div className="text-slate-600">
+                                            Mode: {ps.paymentMode || '—'}
+                                            {ps.utrNo ? ` · UTR:${ps.utrNo}` : ''}
+                                            {ps.chequeNo ? ` · Chq:${ps.chequeNo}` : ''}
+                                            {ps.upiRefId ? ` · UPI:${ps.upiRefId}` : ''}
+                                            {!ps.utrNo && !ps.chequeNo && !ps.upiRefId && ps.rawRefNo
+                                              ? ` · Ref:${ps.rawRefNo}`
+                                              : ''}
+                                            {ps.voucherNo ? ` · Vno:${ps.voucherNo}` : ''}
+                                          </div>
+                                        </div>
+                                      ))
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[155px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ {dup}
+                                      </div>
+                                    ))}
+                                    {rec.unmatchedPopulatedFields.length > 0 && (
+                                      <div className="text-rose-800">
+                                        Unmatched Cols: {rec.unmatchedPopulatedFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">
+                                        Missing: {rec.missingFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.unmatchedPopulatedFields.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.voucherAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-emerald-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-emerald-950">
+                        FoxPro Receipt, Payment, Journal, Contra &amp; Voucher Audit Report (
+                        {autoCollectResult.voucherAuditReport.totalRawVoucherRows} raw rows ·{' '}
+                        {autoCollectResult.voucherAuditReport.distinctVoucherGroups} voucher groups)
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-950 font-bold text-[10px]">
+                        READ-ONLY AUDIT · {autoCollectResult.voucherAuditReport.transactionsCreated} tx created ·{' '}
+                        {autoCollectResult.voucherAuditReport.modifiedCount} modified
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-bold text-emerald-950">
+                        Receipts: {autoCollectResult.voucherAuditReport.voucherTypeCounts.receipt} (₹
+                        {autoCollectResult.voucherAuditReport.totalsSummary.receiptTotal})
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-rose-50 border border-rose-200 font-bold text-rose-950">
+                        Payments: {autoCollectResult.voucherAuditReport.voucherTypeCounts.payment} (₹
+                        {autoCollectResult.voucherAuditReport.totalsSummary.paymentTotal})
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 font-bold text-indigo-950">
+                        Journals: {autoCollectResult.voucherAuditReport.voucherTypeCounts.journal} (₹
+                        {autoCollectResult.voucherAuditReport.totalsSummary.journalTotal})
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-sky-50 border border-sky-200 font-bold text-sky-950">
+                        Contras: {autoCollectResult.voucherAuditReport.voucherTypeCounts.contra} (₹
+                        {autoCollectResult.voucherAuditReport.totalsSummary.contraTotal})
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 font-bold text-slate-800">
+                        Other: {autoCollectResult.voucherAuditReport.voucherTypeCounts.other}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-1.5 text-[10px] font-mono-num">
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Total Debit</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          ₹{autoCollectResult.voucherAuditReport.totalsSummary.totalDebit}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-slate-50 border border-slate-200">
+                        <div className="text-slate-500">Total Credit</div>
+                        <div className="font-extrabold text-slate-900 text-xs">
+                          ₹{autoCollectResult.voucherAuditReport.totalsSummary.totalCredit}
+                        </div>
+                      </div>
+                      <div
+                        className={`p-1.5 rounded border ${
+                          Math.abs(autoCollectResult.voucherAuditReport.totalsSummary.netVariance) <= 1
+                            ? 'bg-emerald-50 border-emerald-200'
+                            : 'bg-red-50 border-red-200'
+                        }`}
+                      >
+                        <div className="text-slate-600">Net Dr−Cr Variance</div>
+                        <div className="font-extrabold text-xs">
+                          ₹{autoCollectResult.voucherAuditReport.totalsSummary.netVariance}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-emerald-50 border border-emerald-200">
+                        <div className="text-emerald-800">Multi-Leg Balanced</div>
+                        <div className="font-extrabold text-emerald-950 text-xs">
+                          {autoCollectResult.voucherAuditReport.drCrBalanceSummary.balancedGroupCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-sky-50 border border-sky-200">
+                        <div className="text-sky-800">Paired / Book Contra</div>
+                        <div className="font-extrabold text-sky-950 text-xs">
+                          {autoCollectResult.voucherAuditReport.drCrBalanceSummary.singleRowPairedCount +
+                            autoCollectResult.voucherAuditReport.drCrBalanceSummary.cashBankCounterpartyCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-red-50 border border-red-200">
+                        <div className="text-red-800">Out of Balance</div>
+                        <div className="font-extrabold text-red-950 text-xs">
+                          {autoCollectResult.voucherAuditReport.drCrBalanceSummary.outOfBalanceGroupCount +
+                            autoCollectResult.voucherAuditReport.drCrBalanceSummary.unbalancedSingleLegCount}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-teal-50 border border-teal-200">
+                        <div className="text-teal-800">Bill Refs Matched</div>
+                        <div className="font-extrabold text-teal-950 text-xs">
+                          {autoCollectResult.voucherAuditReport.billRefStats.matchedBillRefs}/
+                          {autoCollectResult.voucherAuditReport.billRefStats.totalBillRefsFound}
+                        </div>
+                      </div>
+                      <div className="p-1.5 rounded bg-amber-50 border border-amber-200">
+                        <div className="text-amber-800">Cols Matched</div>
+                        <div className="font-extrabold text-amber-950 text-xs">
+                          {autoCollectResult.voucherAuditReport.matchedColumnCount}/
+                          {autoCollectResult.voucherAuditReport.totalColumnsAnalyzed}
+                        </div>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.voucherAuditReport.unbalancedVouchers.length > 0 && (
+                      <div className="p-2 rounded bg-red-50 border border-red-200 space-y-1 text-[10px]">
+                        <div className="font-bold text-red-950">
+                          Debit-Credit Imbalance Checks ({autoCollectResult.voucherAuditReport.unbalancedVouchers.length}):
+                        </div>
+                        <ul className="space-y-0.5 font-mono-num text-red-900 max-h-28 overflow-y-auto">
+                          {autoCollectResult.voucherAuditReport.unbalancedVouchers.slice(0, 20).map((uv, uvIdx) => (
+                            <li key={uvIdx}>
+                              ✗ [{uv.voucherType}] {uv.rawVoucherNo} ({uv.dateIso || 'No Date'}) · Dr ₹{uv.totalDebit} vs Cr ₹
+                              {uv.totalCredit} (Variance ₹{uv.variance}) · Status: {uv.status} · Ledgers:{' '}
+                              {uv.ledgers.join(', ') || '—'}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="space-y-1">
+                      <div className="font-bold text-slate-800 text-[10px]">Missing Field Counts (Preserved As-Is):</div>
+                      <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                        {
+                          [
+                            ['Voucher No', autoCollectResult.voucherAuditReport.fieldMissingSummary.voucherNo],
+                            ['Date', autoCollectResult.voucherAuditReport.fieldMissingSummary.date],
+                            ['Type', autoCollectResult.voucherAuditReport.fieldMissingSummary.voucherType],
+                            ['Ledger', autoCollectResult.voucherAuditReport.fieldMissingSummary.ledger],
+                            ['Amount/DrCr', autoCollectResult.voucherAuditReport.fieldMissingSummary.amountOrDrCr],
+                            ['Narration', autoCollectResult.voucherAuditReport.fieldMissingSummary.narration],
+                            ['Bank/Cash', autoCollectResult.voucherAuditReport.fieldMissingSummary.bankOrCashDetails],
+                            ['Bank Chq/UTR', autoCollectResult.voucherAuditReport.fieldMissingSummary.chequeOrUtrOnBankEntry],
+                            ['Bill Ref', autoCollectResult.voucherAuditReport.fieldMissingSummary.billReference],
+                          ].map(([label, cnt]) => (
+                            <span
+                              key={String(label)}
+                              className={`px-1.5 py-0.5 rounded border ${
+                                Number(cnt) > 0
+                                  ? 'bg-amber-50 border-amber-300 text-amber-950 font-semibold'
+                                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                              }`}
+                            >
+                              {label}: {cnt} missing
+                            </span>
+                          ))
+                        }
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="font-bold text-slate-800 text-[10px]">
+                        Voucher Validation, Bank/Cash &amp; Duplicate Diagnostics:
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num">
+                        <span className="px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-900">
+                          Out-of-Balance Groups: {autoCollectResult.voucherAuditReport.validationSummary.outOfBalanceGroupCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-red-50 border border-red-200 text-red-900">
+                          Unbalanced Single-Leg: {autoCollectResult.voucherAuditReport.validationSummary.unbalancedSingleLegCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-900">
+                          Invalid Dates: {autoCollectResult.voucherAuditReport.validationSummary.invalidDate}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-950">
+                          Bank Missing Chq/UTR: {autoCollectResult.voucherAuditReport.validationSummary.bankEntryMissingRefCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-950">
+                          Unmatched Bill Refs: {autoCollectResult.voucherAuditReport.validationSummary.unmatchedBillRefCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-950">
+                          Contra Same Account: {autoCollectResult.voucherAuditReport.validationSummary.contraSameAccountCount}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-200 text-orange-950 font-semibold">
+                          Duplicate Clusters: {autoCollectResult.voucherAuditReport.duplicateClusters.length}
+                        </span>
+                      </div>
+                    </div>
+
+                    {autoCollectResult.voucherAuditReport.unmatchedFields.length > 0 && (
+                      <div className="p-2 rounded bg-rose-50 border border-rose-200 space-y-1 text-[10px]">
+                        <div className="font-bold text-rose-950">
+                          Unmatched FoxPro Voucher Columns ({autoCollectResult.voucherAuditReport.unmatchedFields.length}):
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 font-mono-num">
+                          {autoCollectResult.voucherAuditReport.unmatchedFields.map((uf, uIdx) => (
+                            <span key={uIdx} className="px-1.5 py-0.5 rounded bg-white border border-rose-300 text-rose-950">
+                              {uf.sourceTable} → <strong>{uf.foxproField}</strong> ({uf.foxproTypeSpec}, {uf.nonEmptyRows} rows) →{' '}
+                              {uf.fallbackErpTarget}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {autoCollectResult.voucherAuditReport.records.length > 0 && (
+                      <div className="border border-slate-200 rounded-md overflow-hidden">
+                        <div className="px-2 py-1.5 bg-slate-100 border-b border-slate-200 font-bold text-[10px] text-slate-800 flex flex-wrap justify-between gap-2">
+                          <span>
+                            Voucher Audit Inspection Table ({autoCollectResult.voucherAuditReport.records.length}
+                            {autoCollectResult.voucherAuditReport.recordsTruncated
+                              ? ` of ${autoCollectResult.voucherAuditReport.totalRawVoucherRows} shown`
+                              : ' rows'}
+                            )
+                          </span>
+                          <span className="font-mono-num text-slate-600">
+                            Tables: {autoCollectResult.voucherAuditReport.sourceTablesScanned.join(', ')}
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                          <table className="w-full text-[10px] text-left">
+                            <thead className="bg-slate-50 text-slate-700 sticky top-0 border-b border-slate-200">
+                              <tr>
+                                <th className="p-1.5">Voucher / Type</th>
+                                <th className="p-1.5">Date / FY</th>
+                                <th className="p-1.5">Ledger &amp; Contra</th>
+                                <th className="p-1.5">Dr / Cr / Group Check</th>
+                                <th className="p-1.5">Bank / Cash &amp; Refs</th>
+                                <th className="p-1.5">Bill / CN Refs &amp; Narration</th>
+                                <th className="p-1.5">Audit Issues</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 font-mono-num">
+                              {autoCollectResult.voucherAuditReport.records.map((rec, idx) => (
+                                <tr
+                                  key={`${rec.sourceTable}-${rec.dbfRowNo}-${idx}`}
+                                  className={
+                                    rec.validationIssues.length > 0
+                                      ? 'bg-red-50/40'
+                                      : rec.isPossibleDuplicate
+                                        ? 'bg-orange-50/40'
+                                        : 'bg-white'
+                                  }
+                                >
+                                  <td className="p-1.5 align-top">
+                                    <div className="font-bold text-slate-900">{rec.rawVoucherNo || '(blank)'}</div>
+                                    <div className="text-[9px] text-emerald-900 font-semibold">{rec.voucherType}</div>
+                                    <div className="text-[9px] text-slate-500">
+                                      {rec.sourceTable} #{rec.dbfRowNo}
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div>{rec.dateIso || rec.rawDate || '—'}</div>
+                                    <div className="text-[9px] text-slate-500">{rec.financialYear || '—'}</div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[140px]">
+                                    <div className="font-semibold text-slate-900">
+                                      {rec.ledgerName || '—'}
+                                      {rec.ledgerNameEnrichedFromMaster ? ' [Master]' : ''}
+                                    </div>
+                                    {rec.ledgerCode && <div className="text-[9px] text-slate-500">Code: {rec.ledgerCode}</div>}
+                                    {rec.contraLedgerName && (
+                                      <div className="text-[9px] text-sky-900">Contra: {rec.contraLedgerName}</div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top whitespace-nowrap">
+                                    <div>
+                                      Dr ₹{rec.effectiveDebit} · Cr ₹{rec.effectiveCredit}
+                                    </div>
+                                    <div
+                                      className={`text-[9px] font-bold ${
+                                        rec.drCrCheckStatus === 'Out of Balance (Dr != Cr)' ||
+                                        rec.drCrCheckStatus === 'Unbalanced Single-Leg Entry'
+                                          ? 'text-red-700'
+                                          : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {rec.drCrCheckStatus} ({rec.voucherGroupRowCount} row
+                                      {rec.voucherGroupRowCount > 1 ? 's' : ''})
+                                    </div>
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[130px]">
+                                    <div className="text-slate-800">
+                                      {rec.cashOrBankKind}
+                                      {rec.bankNameOrAccount ? ` · ${rec.bankNameOrAccount}` : ''}
+                                    </div>
+                                    {rec.paymentMode && <div className="text-[9px] text-slate-600">Mode: {rec.paymentMode}</div>}
+                                    {(rec.chequeNo || rec.utrNo || rec.upiRefId || rec.rawRefNo) && (
+                                      <div className="text-[9px] text-sky-900">
+                                        Ref: {rec.utrNo || rec.chequeNo || rec.upiRefId || rec.rawRefNo}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[160px] space-y-0.5">
+                                    {rec.billRefs.length > 0 && (
+                                      <div className="text-[9px] text-teal-900">
+                                        Bills: {rec.billRefs.join(', ')} (Matched: {rec.matchedBillRefs.length})
+                                      </div>
+                                    )}
+                                    {rec.cnRefs.length > 0 && (
+                                      <div className="text-[9px] text-indigo-900">
+                                        CN/Chln: {rec.cnRefs.join(', ')} (Matched: {rec.matchedCnRefs.length})
+                                      </div>
+                                    )}
+                                    {rec.narration && (
+                                      <div className="text-[9px] text-slate-600 truncate max-w-[220px]" title={rec.narration}>
+                                        {rec.narration}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top min-w-[140px] space-y-0.5">
+                                    {rec.validationIssues.map((iss, iIdx) => (
+                                      <div key={iIdx} className="text-red-700 font-semibold">
+                                        ✗ {iss}
+                                      </div>
+                                    ))}
+                                    {rec.duplicateReasons.map((dup, dIdx) => (
+                                      <div key={dIdx} className="text-orange-800 font-semibold">
+                                        ⚑ {dup}
+                                      </div>
+                                    ))}
+                                    {rec.unmatchedPopulatedFields.length > 0 && (
+                                      <div className="text-rose-800">
+                                        Unmatched Cols: {rec.unmatchedPopulatedFields.join(', ')}
+                                      </div>
+                                    )}
+                                    {rec.missingFields.length > 0 && (
+                                      <div className="text-amber-800">Missing: {rec.missingFields.join(', ')}</div>
+                                    )}
+                                    {rec.validationIssues.length === 0 &&
+                                      rec.duplicateReasons.length === 0 &&
+                                      rec.unmatchedPopulatedFields.length === 0 &&
+                                      rec.missingFields.length === 0 && (
+                                        <span className="text-emerald-700 font-semibold">✓ Clean</span>
+                                      )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.financialYearAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-blue-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-blue-950">
+                        FoxPro Financial Year Audit (Actual Dates &amp; Source Markers ·{' '}
+                        {autoCollectResult.financialYearAuditReport.totalRowsAudited} rows across{' '}
+                        {autoCollectResult.financialYearAuditReport.totalTablesScanned} tables)
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-blue-100 border border-blue-300 text-blue-950 font-bold text-[10px]">
+                        NO 0001/0002 FOLDER ASSUMPTION · READ-ONLY ({autoCollectResult.financialYearAuditReport.transactionsCreated} tx created)
+                      </span>
+                    </div>
+
+                    <div className="p-2 rounded bg-blue-50/70 border border-blue-200 text-[10px] text-blue-950">
+                      {autoCollectResult.financialYearAuditReport.auditMethodNote}
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                      {[
+                        {
+                          key: '2526',
+                          bucket: autoCollectResult.financialYearAuditReport.fy2025_26,
+                          accent: 'border-indigo-300 bg-indigo-50/50',
+                          titleColor: 'text-indigo-950',
+                        },
+                        {
+                          key: '2627',
+                          bucket: autoCollectResult.financialYearAuditReport.fy2026_27,
+                          accent: 'border-teal-300 bg-teal-50/50',
+                          titleColor: 'text-teal-950',
+                        },
+                      ].map(({ key, bucket, accent, titleColor }) => (
+                        <div key={key} className={`p-2.5 rounded-lg border space-y-1.5 ${accent}`}>
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <div className={`font-extrabold text-xs ${titleColor}`}>
+                              {bucket.fyLabel} ({bucket.periodRange})
+                            </div>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                bucket.present
+                                  ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
+                                  : 'bg-slate-100 border-slate-300 text-slate-600'
+                              }`}
+                            >
+                              {bucket.present ? `${bucket.totalRecords} records` : 'No records detected'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1.5 text-[10px] font-mono-num">
+                            <div className="p-1 rounded bg-white border border-slate-200">
+                              <div className="text-slate-500">By Actual Date</div>
+                              <div className="font-bold text-slate-900">{bucket.datedByTxCount}</div>
+                            </div>
+                            <div className="p-1 rounded bg-white border border-slate-200">
+                              <div className="text-slate-500">Marker Only</div>
+                              <div className="font-bold text-amber-900">{bucket.resolvedBySourceMarkerOnlyCount}</div>
+                            </div>
+                            <div className="p-1 rounded bg-white border border-slate-200">
+                              <div className="text-slate-500">Marker Conflicts</div>
+                              <div className={`font-bold ${bucket.markerConflictCount > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                                {bucket.markerConflictCount}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-[10px] font-mono-num text-slate-700 space-y-0.5">
+                            <div>
+                              Observed Dates:{' '}
+                              <strong>
+                                {bucket.minDateIso || '—'} → {bucket.maxDateIso || '—'}
+                              </strong>
+                            </div>
+                            <div>
+                              Source Folders:{' '}
+                              <strong>{bucket.sourceFolders.length > 0 ? bucket.sourceFolders.join(', ') : 'None'}</strong>
+                            </div>
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">CN: {bucket.moduleCounts.cnLr}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">Chln/LH: {bucket.moduleCounts.challanTrip}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">Sales: {bucket.moduleCounts.salesBills}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">Pur: {bucket.moduleCounts.purchaseBills}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">CN/DN: {bucket.moduleCounts.creditDebitNotes}</span>
+                              <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200">Vch: {bucket.moduleCounts.vouchers}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {autoCollectResult.financialYearAuditReport.otherDetectedFys.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-num">
+                        <span className="font-bold text-slate-700">Other FYs Found by Dates/Markers:</span>
+                        {autoCollectResult.financialYearAuditReport.otherDetectedFys.map((ofy) => (
+                          <span
+                            key={ofy.fyLabel}
+                            className="px-2 py-0.5 rounded bg-slate-100 border border-slate-300 text-slate-900 font-semibold"
+                          >
+                            {ofy.fyLabel}: {ofy.totalRecords} rows ({ofy.datedByTxCount} dated · {ofy.minDateIso || '—'}..
+                            {ofy.maxDateIso || '—'} · Folders: {ofy.sourceFolders.join(', ')})
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {autoCollectResult.financialYearAuditReport.folderBreakdown.length > 0 && (
+                      <div className="border border-slate-200 rounded-md overflow-hidden">
+                        <div className="px-2 py-1.5 bg-slate-100 border-b border-slate-200 font-bold text-[10px] text-slate-800">
+                          Per-Folder Evidence Check (No Assumption Made From 0001 / 0002 Folder Names)
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-[10px] text-left">
+                            <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
+                              <tr>
+                                <th className="p-1.5">Folder Path</th>
+                                <th className="p-1.5">Resolved FY (From Evidence)</th>
+                                <th className="p-1.5">Actual Date FY Distribution</th>
+                                <th className="p-1.5">Source Markers</th>
+                                <th className="p-1.5">Undated / Alerts</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 font-mono-num">
+                              {autoCollectResult.financialYearAuditReport.folderBreakdown.map((fb, idx) => (
+                                <tr key={idx} className={fb.mixedFyAlert || fb.dateVsMarkerConflictCount > 0 ? 'bg-amber-50/50' : 'bg-white'}>
+                                  <td className="p-1.5 align-top">
+                                    <div className="font-bold text-slate-900">{fb.folderPath}</div>
+                                    <div className="text-[9px] text-slate-500">
+                                      {fb.tableCount} tables · {fb.totalRows} rows
+                                    </div>
+                                    {fb.isNumericOrOpaqueFolderName && (
+                                      <div className="text-[9px] text-blue-800 font-semibold">
+                                        Numeric folder — 0 FY assumed
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top font-bold text-slate-900">
+                                    {fb.resolvedFyFromEvidence}
+                                  </td>
+                                  <td className="p-1.5 align-top">
+                                    {fb.actualDateFyDistribution.length === 0 ? (
+                                      <span className="text-amber-800">No dated rows</span>
+                                    ) : (
+                                      fb.actualDateFyDistribution.map((d) => (
+                                        <div key={d.fy}>
+                                          {d.fy}: {d.rowCount} rows ({d.minDateIso}..{d.maxDateIso})
+                                        </div>
+                                      ))
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top">
+                                    {fb.explicitPathFy && <div>Path: {fb.explicitPathFy}</div>}
+                                    {fb.companyPeriodMarkers.map((cm, cIdx) => (
+                                      <div key={cIdx} className="text-indigo-900">
+                                        {cm.sourceTable}: {cm.resolvedMarkerFy || '—'} ({cm.fromDateIso || cm.rawFromDate || '?'}..
+                                        {cm.toDateIso || cm.rawToDate || '?'})
+                                      </div>
+                                    ))}
+                                    {!fb.explicitPathFy && fb.companyPeriodMarkers.length === 0 && (
+                                      <span className="text-slate-400">None</span>
+                                    )}
+                                  </td>
+                                  <td className="p-1.5 align-top space-y-0.5">
+                                    <div className="text-amber-900">
+                                      Undated: {fb.undatedRowsCount} ({fb.undatedTransactionalRowsCount} tx)
+                                    </div>
+                                    {fb.invalidDateRowsCount > 0 && (
+                                      <div className="text-red-700 font-semibold">Invalid Dates: {fb.invalidDateRowsCount}</div>
+                                    )}
+                                    {fb.mixedFyAlert && (
+                                      <div className="text-orange-800 font-semibold">⚑ {fb.mixedFyNote}</div>
+                                    )}
+                                    {fb.dateVsMarkerConflictCount > 0 && (
+                                      <div className="text-red-700 font-semibold">
+                                        ✗ {fb.dateVsMarkerConflictCount} Date vs Marker conflict(s)
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-2 rounded bg-amber-50 border border-amber-300 space-y-1.5 text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="font-extrabold text-amber-950">
+                          Undated &amp; Invalid-Date Records (Reported Separately):{' '}
+                          {autoCollectResult.financialYearAuditReport.totalUndatedRows} total ·{' '}
+                          {autoCollectResult.financialYearAuditReport.totalUndatedTransactionalRows} transactional ·{' '}
+                          {autoCollectResult.financialYearAuditReport.totalUndatedMasterRows} master/setup ·{' '}
+                          {autoCollectResult.financialYearAuditReport.totalInvalidDateRows} invalid date(s)
+                        </div>
+                      </div>
+
+                      {autoCollectResult.financialYearAuditReport.undatedByTable.filter((u) => !u.isMasterTable).length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 font-mono-num">
+                          {autoCollectResult.financialYearAuditReport.undatedByTable
+                            .filter((u) => !u.isMasterTable)
+                            .map((u, uIdx) => (
+                              <span
+                                key={uIdx}
+                                className="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-950"
+                              >
+                                {u.sourceTable} [{u.moduleCategory}]: {u.undatedRows}/{u.totalRows} undated
+                                {u.invalidDateRows > 0 ? ` (${u.invalidDateRows} invalid)` : ''}
+                                {u.withoutAnyMarkerRows > 0 ? ` · ${u.withoutAnyMarkerRows} no marker` : ''}
+                              </span>
+                            ))}
+                        </div>
+                      )}
+
+                      {autoCollectResult.financialYearAuditReport.sampleUndatedTransactionalRecords.length > 0 && (
+                        <div className="overflow-x-auto max-h-44 overflow-y-auto border border-amber-200 rounded bg-white">
+                          <table className="w-full text-[10px] text-left font-mono-num">
+                            <thead className="bg-amber-100/70 text-amber-950 sticky top-0">
+                              <tr>
+                                <th className="p-1">Table / Folder</th>
+                                <th className="p-1">Module</th>
+                                <th className="p-1">Doc No</th>
+                                <th className="p-1">Raw Date</th>
+                                <th className="p-1">Marker Hint</th>
+                                <th className="p-1">Status</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-amber-100">
+                              {autoCollectResult.financialYearAuditReport.sampleUndatedTransactionalRecords.map((ur, rIdx) => (
+                                <tr key={rIdx}>
+                                  <td className="p-1">
+                                    {ur.sourceTable} #{ur.dbfRowNo}
+                                  </td>
+                                  <td className="p-1">{ur.moduleCategory}</td>
+                                  <td className="p-1 font-semibold">{ur.docNo}</td>
+                                  <td className="p-1">{ur.rawDate || '(empty)'}</td>
+                                  <td className="p-1">{ur.rawMarkerFy || ur.folderMarkerFy || 'None'}</td>
+                                  <td className="p-1 text-red-800 font-semibold">{ur.status}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {autoCollectResult.financialYearAuditReport.conflictSamples.length > 0 && (
+                      <div className="p-2 rounded bg-red-50 border border-red-200 text-[10px] text-red-900 space-y-0.5 font-mono-num">
+                        <div className="font-bold">
+                          Transaction Date vs Source Marker Conflicts ({autoCollectResult.financialYearAuditReport.totalMarkerConflictRows}):
+                        </div>
+                        {autoCollectResult.financialYearAuditReport.conflictSamples.slice(0, 10).map((cs, cIdx) => (
+                          <div key={cIdx}>
+                            ✗ {cs.sourceTable} #{cs.dbfRowNo} ({cs.docNo}): Date {cs.dateIso} ({cs.dateColumn}) != Marker {cs.rawMarkerFy}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {autoCollectResult.divisionAuditReport && (
+                  <div className="p-3 rounded-lg bg-white border border-violet-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-violet-950">
+                        FoxPro Division Separation Audit (FTL · LOGISTICS · PTL · COURIER ·{' '}
+                        {autoCollectResult.divisionAuditReport.totalRowsAudited} rows across{' '}
+                        {autoCollectResult.divisionAuditReport.totalTablesScanned} tables)
+                      </div>
+                      <span className="px-2 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-950 font-bold text-[10px]">
+                        NO DIVISION GUESSING · NEVER MIXED · READ-ONLY (
+                        {autoCollectResult.divisionAuditReport.transactionsCreated} tx created)
+                      </span>
+                    </div>
+
+                    <div className="p-2 rounded bg-violet-50/70 border border-violet-200 text-[10px] text-violet-950">
+                      {autoCollectResult.divisionAuditReport.auditMethodNote}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      {(
+                        [
+                          {
+                            bucket: autoCollectResult.divisionAuditReport.divisions.FTL,
+                            cardCls: 'border-sky-300 bg-sky-50/50',
+                            titleCls: 'text-sky-950',
+                          },
+                          {
+                            bucket: autoCollectResult.divisionAuditReport.divisions.LOGISTICS,
+                            cardCls: 'border-indigo-300 bg-indigo-50/50',
+                            titleCls: 'text-indigo-950',
+                          },
+                          {
+                            bucket: autoCollectResult.divisionAuditReport.divisions.PTL,
+                            cardCls: 'border-amber-300 bg-amber-50/50',
+                            titleCls: 'text-amber-950',
+                          },
+                          {
+                            bucket: autoCollectResult.divisionAuditReport.divisions.COURIER,
+                            cardCls: 'border-emerald-300 bg-emerald-50/50',
+                            titleCls: 'text-emerald-950',
+                          },
+                        ] as const
+                      ).map(({ bucket, cardCls, titleCls }) => (
+                        <div key={bucket.division} className={`p-2 rounded-lg border space-y-1 text-[10px] font-mono-num ${cardCls}`}>
+                          <div className="flex items-center justify-between">
+                            <span className={`font-extrabold text-xs ${titleCls}`}>{bucket.division}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 font-bold text-slate-900">
+                              {bucket.totalRecords} rows
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-700 space-y-0.5">
+                            <div>
+                              Field: <strong>{bucket.byEvidence.explicitField}</strong> · Prefix:{' '}
+                              <strong>{bucket.byEvidence.docPrefixOrSeries}</strong>
+                            </div>
+                            <div>
+                              Ref Link: <strong>{bucket.byEvidence.linkedReference}</strong> · Table/Folder:{' '}
+                              <strong>{bucket.byEvidence.tableOrFolderOrigin}</strong>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap gap-1 pt-0.5 text-[9px]">
+                            <span className="px-1 py-0.5 rounded bg-white border border-slate-200">
+                              CN: {bucket.moduleBreakdown.cnLr}
+                            </span>
+                            <span className="px-1 py-0.5 rounded bg-white border border-slate-200">
+                              Chln: {bucket.moduleBreakdown.challanTrip}
+                            </span>
+                            <span className="px-1 py-0.5 rounded bg-white border border-slate-200">
+                              Sales: {bucket.moduleBreakdown.salesBills}
+                            </span>
+                            <span className="px-1 py-0.5 rounded bg-white border border-slate-200">
+                              Pur: {bucket.moduleBreakdown.purchaseBills}
+                            </span>
+                            <span className="px-1 py-0.5 rounded bg-white border border-slate-200">
+                              Vch: {bucket.moduleBreakdown.vouchers}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-600 truncate" title={bucket.sourceTables.join(', ')}>
+                            Tables: {bucket.sourceTables.length > 0 ? bucket.sourceTables.join(', ') : 'None'}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {autoCollectResult.divisionAuditReport.mixedDivisionTables.length > 0 && (
+                      <div className="p-2 rounded bg-orange-50 border border-orange-300 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-orange-950">
+                          Shared Multi-Division Tables (Segregate Strictly — Never Mix):{' '}
+                          {autoCollectResult.divisionAuditReport.mixedDivisionTables.length}
+                        </div>
+                        {autoCollectResult.divisionAuditReport.mixedDivisionTables.map((mt, mIdx) => (
+                          <div key={mIdx} className="text-orange-900">
+                            ⚑ <strong>{mt.sourceTable}</strong>:{' '}
+                            {mt.divisionsPresent.map((dp) => `${dp.division}=${dp.rowCount}`).join(' · ')}
+                            {mt.uncertainCount > 0 ? ` · Uncertain=${mt.uncertainCount}` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {autoCollectResult.divisionAuditReport.crossDivisionMixAlerts.length > 0 && (
+                      <div className="p-2 rounded bg-red-50 border border-red-200 space-y-1 text-[10px] font-mono-num">
+                        <div className="font-bold text-red-950">
+                          Conflicting / Cross-Division Reference Alerts (
+                          {autoCollectResult.divisionAuditReport.crossDivisionMixAlerts.length}):
+                        </div>
+                        {autoCollectResult.divisionAuditReport.crossDivisionMixAlerts.slice(0, 12).map((ca, cIdx) => (
+                          <div key={cIdx} className="text-red-900">
+                            ✗ {ca.sourceTable} #{ca.dbfRowNo} ({ca.docNo}) [{ca.conflictingDivisions.join(' vs ')}]:{' '}
+                            {ca.details}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-2 rounded bg-amber-50 border border-amber-300 space-y-1.5 text-[10px]">
+                      <div className="font-extrabold text-amber-950">
+                        Uncertain Division Records (Reported Separately — Not Guessed as FTL):{' '}
+                        {autoCollectResult.divisionAuditReport.totalUncertainRows} total ·{' '}
+                        {autoCollectResult.divisionAuditReport.totalUncertainTransactionalRows} transactional ·{' '}
+                        {autoCollectResult.divisionAuditReport.totalUncertainMasterRows} master/shared
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 font-mono-num">
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-950">
+                          Missing Field/Origin:{' '}
+                          {autoCollectResult.divisionAuditReport.uncertainReasonsSummary.missingDivisionField}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-amber-300 text-amber-950">
+                          Unrecognized Code:{' '}
+                          {autoCollectResult.divisionAuditReport.uncertainReasonsSummary.unrecognizedCode}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-red-300 text-red-900">
+                          Conflicting Row Fields:{' '}
+                          {autoCollectResult.divisionAuditReport.uncertainReasonsSummary.conflictingRowFields}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-red-300 text-red-900">
+                          Mixed Ref Links:{' '}
+                          {autoCollectResult.divisionAuditReport.uncertainReasonsSummary.mixedDivisionRefLink}
+                        </span>
+                      </div>
+
+                      {autoCollectResult.divisionAuditReport.sampleUncertainTransactionalRecords.length > 0 && (
+                        <div className="overflow-x-auto max-h-44 overflow-y-auto border border-amber-200 rounded bg-white">
+                          <table className="w-full text-[10px] text-left font-mono-num">
+                            <thead className="bg-amber-100/70 text-amber-950 sticky top-0">
+                              <tr>
+                                <th className="p-1">Table / Row</th>
+                                <th className="p-1">Module</th>
+                                <th className="p-1">Doc No</th>
+                                <th className="p-1">Raw Div / Refs</th>
+                                <th className="p-1">Uncertain Reason</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-amber-100">
+                              {autoCollectResult.divisionAuditReport.sampleUncertainTransactionalRecords.map((ur, uIdx) => (
+                                <tr key={uIdx}>
+                                  <td className="p-1">
+                                    {ur.sourceTable} #{ur.dbfRowNo}
+                                  </td>
+                                  <td className="p-1">{ur.moduleCategory}</td>
+                                  <td className="p-1 font-semibold">{ur.docNo}</td>
+                                  <td className="p-1">
+                                    {[...ur.rawDivisionValues, ...ur.linkedRefs].join(', ') || '(none)'}
+                                  </td>
+                                  <td className="p-1 text-red-800">{ur.reason}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {autoCollectResult.calculationAuditReport && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-slate-950">
+                        FoxPro vs ERP Calculation &amp; Formula Mismatch Audit ({autoCollectResult.calculationAuditReport.totalSourceRecordsChecked} source rows
+                        {autoCollectResult.calculationAuditReport.totalLiveErpRecordsCrossChecked > 0
+                          ? ` + ${autoCollectResult.calculationAuditReport.totalLiveErpRecordsCrossChecked} live ERP records`
+                          : ''})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[10px]">
+                          EXISTING FORMULAS PRESERVED · {autoCollectResult.calculationAuditReport.formulasModified} MODIFIED · READ-ONLY ({autoCollectResult.calculationAuditReport.transactionsCreated} tx created)
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded border font-bold text-[10px] ${
+                            autoCollectResult.calculationAuditReport.totalMismatchesFound > 0
+                              ? 'bg-red-100 border-red-300 text-red-900'
+                              : 'bg-emerald-100 border-emerald-300 text-emerald-900'
+                          }`}
+                        >
+                          {autoCollectResult.calculationAuditReport.totalMismatchesFound} Mismatch(es) ·{' '}
+                          {autoCollectResult.calculationAuditReport.totalCriticalMismatches} Critical
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-slate-700">
+                      {autoCollectResult.calculationAuditReport.auditMethodNote}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 font-mono-num">
+                      {autoCollectResult.calculationAuditReport.categorySummaries.map((cs) => (
+                        <button
+                          key={cs.category}
+                          type="button"
+                          onClick={() =>
+                            setCalcAuditCategoryFilter((prev) => (prev === cs.category ? 'ALL' : cs.category))
+                          }
+                          className={`p-2 rounded border text-left cursor-pointer transition-colors ${
+                            calcAuditCategoryFilter === cs.category
+                              ? 'bg-indigo-100 border-indigo-400'
+                              : cs.mismatchesFound > 0
+                                ? 'bg-amber-50 border-amber-300 hover:bg-amber-100/70'
+                                : 'bg-white border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1 font-extrabold text-[10px]">
+                            <span>{cs.category}</span>
+                            <span
+                              className={
+                                cs.mismatchesFound > 0 ? 'text-red-700' : 'text-emerald-700'
+                              }
+                            >
+                              {cs.mismatchesFound} diff(s)
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-600 mt-0.5">
+                            Checked: {cs.recordsChecked} · Critical: {cs.criticalCount}
+                          </div>
+                          <div className="text-[9px] text-slate-800 truncate">
+                            FP: ₹{cs.foxproTotalAmount.toLocaleString('en-IN')} | ERP: ₹{cs.erpTotalAmount.toLocaleString('en-IN')}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    <details className="rounded border border-slate-200 bg-white p-2">
+                      <summary className="cursor-pointer font-extrabold text-[10px] text-slate-800">
+                        View Preserved ERP vs FoxPro Formula Matrix (8 Domains · 0 Formulas Replaced)
+                      </summary>
+                      <div className="overflow-x-auto mt-2 border border-slate-200 rounded">
+                        <table className="w-full text-[10px] text-left">
+                          <thead className="bg-slate-100 text-slate-800">
+                            <tr>
+                              <th className="p-1">Domain</th>
+                              <th className="p-1">ERP Formula (Preserved)</th>
+                              <th className="p-1">FoxPro Source Formula</th>
+                              <th className="p-1">Audit Rule &amp; Compatibility</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {autoCollectResult.calculationAuditReport.formulaComparisons.map((fc) => (
+                              <tr key={fc.category}>
+                                <td className="p-1 font-extrabold whitespace-nowrap">
+                                  <div>{fc.category}</div>
+                                  <div className="text-[9px] font-normal text-slate-500">{fc.erpFormulaLocation}</div>
+                                </td>
+                                <td className="p-1 font-mono-num text-[9px] text-emerald-900">{fc.erpFormulaText}</td>
+                                <td className="p-1 font-mono-num text-[9px] text-slate-700">{fc.foxproFormulaText}</td>
+                                <td className="p-1 text-[9px] text-slate-700">{fc.compatibilityNote}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </details>
+
+                    {(() => {
+                      const filteredMismatches =
+                        calcAuditCategoryFilter === 'ALL'
+                          ? autoCollectResult.calculationAuditReport.mismatches
+                          : autoCollectResult.calculationAuditReport.mismatches.filter(
+                              (m) => m.category === calcAuditCategoryFilter
+                            );
+                      return filteredMismatches.length > 0 ? (
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-extrabold text-red-900">
+                            <span>
+                              Mismatch Evidence Report ({filteredMismatches.length} shown
+                              {calcAuditCategoryFilter !== 'ALL' ? ` · Filter: ${calcAuditCategoryFilter}` : ''}
+                              {autoCollectResult.calculationAuditReport.mismatchesTruncated ? ', truncated to 250' : ''})
+                            </span>
+                            {calcAuditCategoryFilter !== 'ALL' && (
+                              <button
+                                type="button"
+                                onClick={() => setCalcAuditCategoryFilter('ALL')}
+                                className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-800 cursor-pointer"
+                              >
+                                Show All Categories
+                              </button>
+                            )}
+                          </div>
+                          <div className="overflow-x-auto max-h-60 overflow-y-auto border border-red-200 rounded bg-white">
+                            <table className="w-full text-[10px] text-left font-mono-num">
+                              <thead className="bg-red-50 text-red-950 sticky top-0">
+                                <tr>
+                                  <th className="p-1">Category</th>
+                                  <th className="p-1">Table / Row / Doc</th>
+                                  <th className="p-1">Mismatch Type</th>
+                                  <th className="p-1 text-right">FoxPro ₹</th>
+                                  <th className="p-1 text-right">ERP ₹</th>
+                                  <th className="p-1 text-right">Variance ₹</th>
+                                  <th className="p-1">Evidence &amp; Formula Proof</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-red-100">
+                                {filteredMismatches.map((mm, mIdx) => (
+                                  <tr key={mIdx} className={mm.severity === 'critical' ? 'bg-red-50/40' : ''}>
+                                    <td className="p-1 whitespace-nowrap">
+                                      <span
+                                        className={`px-1 py-0.5 rounded text-[9px] font-bold ${
+                                          mm.severity === 'critical'
+                                            ? 'bg-red-100 text-red-900'
+                                            : 'bg-amber-100 text-amber-900'
+                                        }`}
+                                      >
+                                        {mm.category}
+                                      </span>
+                                    </td>
+                                    <td className="p-1">
+                                      <div className="font-semibold">
+                                        {mm.docNo} {mm.dbfRowNo > 0 ? `#${mm.dbfRowNo}` : ''}
+                                      </div>
+                                      <div className="text-[9px] text-slate-500">
+                                        {mm.sourceTable} {mm.docDateIso ? `· ${mm.docDateIso}` : ''}
+                                      </div>
+                                    </td>
+                                    <td className="p-1 font-sans text-[10px]">{mm.mismatchKind}</td>
+                                    <td className="p-1 text-right">{mm.foxproValue.toLocaleString('en-IN')}</td>
+                                    <td className="p-1 text-right text-emerald-900">{mm.erpValue.toLocaleString('en-IN')}</td>
+                                    <td className="p-1 text-right font-bold text-red-700">
+                                      {mm.variance > 0 ? `+${mm.variance.toLocaleString('en-IN')}` : mm.variance.toLocaleString('en-IN')}
+                                    </td>
+                                    <td className="p-1 font-sans text-[9px] text-slate-700 min-w-[240px]">
+                                      {mm.evidence}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="p-2 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold text-[10px]">
+                          All audited FoxPro vs ERP calculations matched cleanly ({calcAuditCategoryFilter === 'ALL' ? 'across all 8 domains' : `in ${calcAuditCategoryFilter}`}).
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {autoCollectResult.duplicateAuditReport && (
+                  <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-300 space-y-2.5 text-[11px] text-slate-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-slate-950">
+                        Exact vs Possible Duplicate Detection Audit ({autoCollectResult.duplicateAuditReport.totalFoxproRecordsScanned} FoxPro rows
+                        {autoCollectResult.duplicateAuditReport.totalLiveErpRecordsScanned > 0
+                          ? ` + ${autoCollectResult.duplicateAuditReport.totalLiveErpRecordsScanned} Live ERP records`
+                          : ''})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 font-bold text-[10px]">
+                          READ-ONLY · {autoCollectResult.duplicateAuditReport.deletedCount} DELETED · {autoCollectResult.duplicateAuditReport.mergedCount} MERGED · {autoCollectResult.duplicateAuditReport.modifiedCount} MODIFIED
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-red-100 border border-red-300 text-red-900 font-bold text-[10px]">
+                          Exact Clusters: {autoCollectResult.duplicateAuditReport.totalExactClusters}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[10px]">
+                          Possible Clusters: {autoCollectResult.duplicateAuditReport.totalPossibleClusters}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-slate-700">
+                      {autoCollectResult.duplicateAuditReport.auditMethodNote}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono-num">
+                      {autoCollectResult.duplicateAuditReport.domainSummaries.map((ds) => (
+                        <button
+                          key={ds.domain}
+                          type="button"
+                          onClick={() =>
+                            setDupAuditDomainFilter((prev) => (prev === ds.domain ? 'ALL' : ds.domain))
+                          }
+                          className={`p-2 rounded border text-left cursor-pointer transition-colors ${
+                            dupAuditDomainFilter === ds.domain
+                              ? 'bg-indigo-100 border-indigo-400'
+                              : ds.exactClustersCount > 0 || ds.possibleClustersCount > 0
+                                ? 'bg-amber-50/70 border-amber-300 hover:bg-amber-100/70'
+                                : 'bg-white border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <div className="font-extrabold text-[10px] flex items-center justify-between gap-1">
+                            <span>{ds.domain}</span>
+                            <span className="text-[9px] text-slate-600">
+                              {ds.foxproRecordsScanned + ds.liveErpRecordsScanned} rec
+                            </span>
+                          </div>
+                          <div className="text-[9px] mt-0.5 flex flex-wrap gap-1">
+                            <span className="font-bold text-red-700">Exact: {ds.exactClustersCount}</span>
+                            <span className="text-slate-400">·</span>
+                            <span className="font-bold text-amber-800">Possible: {ds.possibleClustersCount}</span>
+                          </div>
+                          {ds.crossSystemOverlapCount > 0 && (
+                            <div className="text-[9px] text-indigo-800 font-semibold mt-0.5">
+                              {ds.crossSystemOverlapCount} vs Live ERP
+                            </div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+
+                    {dupAuditDomainFilter !== 'ALL' && (
+                      <div className="flex items-center justify-between text-[10px] bg-indigo-50 border border-indigo-200 rounded px-2 py-1">
+                        <span className="font-bold text-indigo-950">Filtered Domain: {dupAuditDomainFilter}</span>
+                        <button
+                          type="button"
+                          onClick={() => setDupAuditDomainFilter('ALL')}
+                          className="px-1.5 py-0.5 rounded bg-white border border-indigo-300 text-indigo-900 font-bold cursor-pointer"
+                        >
+                          Show All 5 Domains
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Separate Section 1: Exact Matches */}
+                    {(() => {
+                      const filteredExact =
+                        dupAuditDomainFilter === 'ALL'
+                          ? autoCollectResult.duplicateAuditReport.exactClusters
+                          : autoCollectResult.duplicateAuditReport.exactClusters.filter(
+                              (c) => c.entityDomain === dupAuditDomainFilter
+                            );
+                      return (
+                        <div className="p-2 rounded border border-red-300 bg-red-50/40 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold text-red-950 text-[10px]">
+                            <span>
+                              1) Exact Duplicate Matches ({filteredExact.length} cluster(s)
+                              {autoCollectResult.duplicateAuditReport.exactClustersTruncated ? ', truncated to 200' : ''})
+                            </span>
+                            <span className="text-[9px] font-semibold text-red-800">
+                              Identical codes/numbers + dates/GSTIN/amounts — preserved intact (0 merged)
+                            </span>
+                          </div>
+                          {filteredExact.length > 0 ? (
+                            <div className="overflow-x-auto max-h-52 overflow-y-auto border border-red-200 rounded bg-white">
+                              <table className="w-full text-[10px] text-left font-mono-num">
+                                <thead className="bg-red-100/80 text-red-950 sticky top-0">
+                                  <tr>
+                                    <th className="p-1">Domain</th>
+                                    <th className="p-1">Exact Match Rule</th>
+                                    <th className="p-1">Key Value</th>
+                                    <th className="p-1 text-center">Count</th>
+                                    <th className="p-1">Matched Records (Source · Code/No · Name/Ledger · Date · GSTIN/Reg · ₹)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-red-100">
+                                  {filteredExact.map((cl, idx) => (
+                                    <tr key={idx}>
+                                      <td className="p-1 font-extrabold whitespace-nowrap">
+                                        {cl.entityDomain}
+                                        {cl.includesLiveErp && (
+                                          <div className="text-[9px] font-bold text-indigo-700">FoxPro ↔ ERP</div>
+                                        )}
+                                      </td>
+                                      <td className="p-1 font-sans text-[10px]">{cl.matchRule}</td>
+                                      <td className="p-1 font-semibold">{cl.matchKeyDisplay}</td>
+                                      <td className="p-1 text-center font-bold text-red-800">{cl.occurrenceCount}x</td>
+                                      <td className="p-1 text-[9px] space-y-0.5 min-w-[260px]">
+                                        {cl.records.map((r, rIdx) => (
+                                          <div key={rIdx} className="truncate">
+                                            <span className="font-bold">[{r.sourceOrigin === 'Live ERP' ? 'ERP' : r.sourceTable} #{r.dbfRowNo}]</span>{' '}
+                                            {r.primaryCodeOrNo} · {r.nameOrLedger}
+                                            {r.dateIso ? ` · ${r.dateIso}` : ''}
+                                            {r.gstinOrReg ? ` · ${r.gstinOrReg}` : ''}
+                                            {r.amount > 0 ? ` · ₹${r.amount.toLocaleString('en-IN')}` : ''}
+                                          </div>
+                                        ))}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-emerald-900 bg-white border border-emerald-200 rounded px-2 py-1 font-semibold">
+                              No exact duplicate clusters found{dupAuditDomainFilter !== 'ALL' ? ` in ${dupAuditDomainFilter}` : ''}.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* Separate Section 2: Possible Matches */}
+                    {(() => {
+                      const filteredPossible =
+                        dupAuditDomainFilter === 'ALL'
+                          ? autoCollectResult.duplicateAuditReport.possibleClusters
+                          : autoCollectResult.duplicateAuditReport.possibleClusters.filter(
+                              (c) => c.entityDomain === dupAuditDomainFilter
+                            );
+                      return (
+                        <div className="p-2 rounded border border-amber-300 bg-amber-50/50 space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 font-extrabold text-amber-950 text-[10px]">
+                            <span>
+                              2) Possible Duplicate Matches ({filteredPossible.length} cluster(s)
+                              {autoCollectResult.duplicateAuditReport.possibleClustersTruncated ? ', truncated to 200' : ''})
+                            </span>
+                            <span className="text-[9px] font-semibold text-amber-900">
+                              Partial / conflicting identifiers (same GSTIN/PAN/Phone/serial with differing name, date or ₹) — NOT deleted or merged
+                            </span>
+                          </div>
+                          {filteredPossible.length > 0 ? (
+                            <div className="overflow-x-auto max-h-52 overflow-y-auto border border-amber-200 rounded bg-white">
+                              <table className="w-full text-[10px] text-left font-mono-num">
+                                <thead className="bg-amber-100/80 text-amber-950 sticky top-0">
+                                  <tr>
+                                    <th className="p-1">Domain</th>
+                                    <th className="p-1">Possible Match Signal</th>
+                                    <th className="p-1">Key Value</th>
+                                    <th className="p-1 text-center">Count</th>
+                                    <th className="p-1">Candidate Records (Source · Code/No · Name/Ledger · Date · ID · ₹)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-amber-100">
+                                  {filteredPossible.map((cl, idx) => (
+                                    <tr key={idx}>
+                                      <td className="p-1 font-extrabold whitespace-nowrap">
+                                        {cl.entityDomain}
+                                        {cl.includesLiveErp && (
+                                          <div className="text-[9px] font-bold text-indigo-700">FoxPro ↔ ERP</div>
+                                        )}
+                                      </td>
+                                      <td className="p-1 font-sans text-[10px]">{cl.matchRule}</td>
+                                      <td className="p-1 font-semibold">{cl.matchKeyDisplay}</td>
+                                      <td className="p-1 text-center font-bold text-amber-800">{cl.occurrenceCount}x</td>
+                                      <td className="p-1 text-[9px] space-y-0.5 min-w-[260px]">
+                                        {cl.records.map((r, rIdx) => (
+                                          <div key={rIdx} className="truncate">
+                                            <span className="font-bold">[{r.sourceOrigin === 'Live ERP' ? 'ERP' : r.sourceTable} #{r.dbfRowNo}]</span>{' '}
+                                            {r.primaryCodeOrNo} · {r.nameOrLedger}
+                                            {r.dateIso ? ` · ${r.dateIso}` : ''}
+                                            {r.gstinOrReg ? ` · ${r.gstinOrReg}` : ''}
+                                            {r.panOrEngineOrChq ? ` · ${r.panOrEngineOrChq}` : ''}
+                                            {r.amount > 0 ? ` · ₹${r.amount.toLocaleString('en-IN')}` : ''}
+                                          </div>
+                                        ))}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-emerald-900 bg-white border border-emerald-200 rounded px-2 py-1 font-semibold">
+                              No possible duplicate clusters found{dupAuditDomainFilter !== 'ALL' ? ` in ${dupAuditDomainFilter}` : ''}.
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {autoCollectResult.fieldMappingAuditReport && (
+                  <div className="p-3 rounded-lg bg-slate-50 border-2 border-slate-300 space-y-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                        <Database className="w-3.5 h-3.5 text-slate-700" />
+                        <span>
+                          STEP 20: Complete FoxPro-to-ERP Field Mapping Report ({autoCollectResult.fieldMappingAuditReport.totalTablesScanned} tables · {autoCollectResult.fieldMappingAuditReport.totalFieldsAnalyzed} fields)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 text-emerald-300 font-extrabold">
+                          READ-ONLY · {autoCollectResult.fieldMappingAuditReport.recordsImported} IMPORTED · {autoCollectResult.fieldMappingAuditReport.transactionsCreated} TX · {autoCollectResult.fieldMappingAuditReport.modifiedCount} MODIFIED
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 font-bold">
+                          Matched: {autoCollectResult.fieldMappingAuditReport.matchedCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-bold">
+                          Uncertain: {autoCollectResult.fieldMappingAuditReport.uncertainCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-bold">
+                          Unmatched: {autoCollectResult.fieldMappingAuditReport.unmatchedCount}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-slate-700 bg-white border border-slate-200 rounded px-2.5 py-1.5">
+                      {autoCollectResult.fieldMappingAuditReport.auditMethodNote}
+                    </div>
+
+                    {/* Interactive Filters: Status, Source Table, Search */}
+                    <div className="flex flex-wrap items-center gap-2 bg-white border border-slate-200 rounded p-2">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {(['ALL', 'Matched', 'Uncertain', 'Unmatched'] as const).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => setFieldMapStatusFilter(st)}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                              fieldMapStatusFilter === st
+                                ? st === 'Matched'
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : st === 'Uncertain'
+                                  ? 'bg-amber-600 text-white border-amber-600'
+                                  : st === 'Unmatched'
+                                  ? 'bg-red-700 text-white border-red-700'
+                                  : 'bg-slate-800 text-white border-slate-800'
+                                : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+
+                      <select
+                        value={fieldMapTableFilter}
+                        onChange={(e) => setFieldMapTableFilter(e.target.value)}
+                        className="px-2 py-1 rounded border border-slate-300 text-[10px] font-semibold bg-white text-slate-800"
+                      >
+                        <option value="ALL">
+                          All Source Tables ({autoCollectResult.fieldMappingAuditReport.tableSummaries.length})
+                        </option>
+                        {autoCollectResult.fieldMappingAuditReport.tableSummaries.map((ts) => (
+                          <option key={ts.sourceTable} value={ts.sourceTable}>
+                            {ts.sourceTable} [{ts.destinationModule}] ({ts.matchedFields}/{ts.totalFields})
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="relative flex-1 min-w-[160px]">
+                        <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={fieldMapSearch}
+                          onChange={(e) => setFieldMapSearch(e.target.value)}
+                          placeholder="Filter field, module, or type..."
+                          className="w-full pl-6 pr-2 py-1 rounded border border-slate-300 text-[10px] bg-white text-slate-800"
+                        />
+                      </div>
+                    </div>
+
+                    {(() => {
+                      const rep = autoCollectResult.fieldMappingAuditReport!;
+                      const q = fieldMapSearch.trim().toLowerCase();
+                      const filteredEntries = rep.entries.filter((e) => {
+                        if (fieldMapStatusFilter !== 'ALL' && e.mappingStatus !== fieldMapStatusFilter) return false;
+                        if (fieldMapTableFilter !== 'ALL' && e.sourceTable !== fieldMapTableFilter) return false;
+                        if (
+                          q &&
+                          !e.sourceTable.toLowerCase().includes(q) &&
+                          !e.sourceField.toLowerCase().includes(q) &&
+                          !e.destinationModule.toLowerCase().includes(q) &&
+                          !e.destinationField.toLowerCase().includes(q) &&
+                          !e.foxproDataType.toLowerCase().includes(q)
+                        ) {
+                          return false;
+                        }
+                        return true;
+                      });
+
+                      const filteredUncertain = rep.uncertainEntries.filter(
+                        (e) => fieldMapTableFilter === 'ALL' || e.sourceTable === fieldMapTableFilter
+                      );
+                      const filteredUnmatched = rep.unmatchedEntries.filter(
+                        (e) => fieldMapTableFilter === 'ALL' || e.sourceTable === fieldMapTableFilter
+                      );
+
+                      return (
+                        <div className="space-y-2.5">
+                          <div className="border border-slate-200 rounded bg-white overflow-x-auto max-h-64 overflow-y-auto">
+                            <table className="w-full text-[10px] border-collapse">
+                              <thead className="bg-slate-100 text-slate-900 font-bold sticky top-0">
+                                <tr>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Source Table</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Source Field</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Data Type</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Destination Module</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Destination Field</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Status</th>
+                                  <th className="p-1.5 text-left border-b border-slate-200">Rows & Samples</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {filteredEntries.slice(0, 400).map((e, idx) => (
+                                  <tr
+                                    key={`${e.sourceTable}-${e.sourceField}-${idx}`}
+                                    className="border-b border-slate-100 hover:bg-slate-50"
+                                  >
+                                    <td className="p-1.5 font-mono-num font-bold text-slate-900">{e.sourceTable}</td>
+                                    <td className="p-1.5 font-mono-num font-bold text-indigo-900">{e.sourceField}</td>
+                                    <td className="p-1.5 font-mono-num text-slate-700">
+                                      <div>{e.foxproDataType}</div>
+                                      <div className="text-[9px] text-slate-500">ERP: {e.erpDataType}</div>
+                                    </td>
+                                    <td className="p-1.5 font-semibold text-slate-900">{e.destinationModule}</td>
+                                    <td className="p-1.5 font-mono-num text-slate-800">{e.destinationField}</td>
+                                    <td className="p-1.5">
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded font-bold ${
+                                          e.mappingStatus === 'Matched'
+                                            ? 'bg-emerald-100 text-emerald-900'
+                                            : e.mappingStatus === 'Uncertain'
+                                            ? 'bg-amber-100 text-amber-900'
+                                            : 'bg-red-100 text-red-900'
+                                        }`}
+                                      >
+                                        {e.mappingStatus}
+                                      </span>
+                                    </td>
+                                    <td className="p-1.5 text-[9px] text-slate-700 max-w-[220px]">
+                                      <div className="font-mono-num">
+                                        {e.nonEmptyRows}/{e.totalRows} non-empty
+                                      </div>
+                                      {e.sampleValues.length > 0 && (
+                                        <div className="truncate text-slate-500" title={e.sampleValues.join(', ')}>
+                                          {e.sampleValues.join(', ')}
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                                {filteredEntries.length === 0 && (
+                                  <tr>
+                                    <td colSpan={7} className="p-2 text-center text-slate-500">
+                                      No fields match the selected filter criteria.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                          {filteredEntries.length > 400 && (
+                            <div className="text-[10px] text-slate-600 font-semibold">
+                              Showing first 400 of {filteredEntries.length} filtered fields
+                              {rep.entriesTruncated ? ` (report capped at ${rep.entries.length} fields)` : ''}. Use the Table or Search filter above to inspect specific tables.
+                            </div>
+                          )}
+
+                          {/* Dedicated Uncertain Fields List */}
+                          <div className="p-2 rounded bg-amber-50/70 border border-amber-300 space-y-1">
+                            <div className="font-extrabold text-amber-950 text-[10px] flex items-center justify-between">
+                              <span>
+                                Uncertain Fields Requiring Review ({filteredUncertain.length}
+                                {rep.uncertainTruncated ? '+' : ''})
+                              </span>
+                            </div>
+                            {filteredUncertain.length > 0 ? (
+                              <div className="max-h-36 overflow-y-auto space-y-1 text-[10px]">
+                                {filteredUncertain.slice(0, 150).map((u, idx) => (
+                                  <div
+                                    key={`unc-${u.sourceTable}-${u.sourceField}-${idx}`}
+                                    className="bg-white border border-amber-200 rounded px-2 py-1 flex flex-wrap items-center justify-between gap-2"
+                                  >
+                                    <div>
+                                      <span className="font-mono-num font-bold text-slate-900">
+                                        {u.sourceTable}.{u.sourceField}
+                                      </span>{' '}
+                                      <span className="text-slate-600 font-mono-num">[{u.foxproDataType}]</span> →{' '}
+                                      <span className="font-semibold text-amber-900">
+                                        {u.destinationModule} ({u.destinationField})
+                                      </span>
+                                      <div className="text-[9px] text-amber-800">{u.statusReason}</div>
+                                    </div>
+                                    <div className="text-[9px] font-mono-num text-slate-600">
+                                      {u.nonEmptyRows}/{u.totalRows} rows
+                                      {u.sampleValues.length > 0 ? ` · e.g. "${u.sampleValues[0]}"` : ''}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-emerald-900 bg-white border border-emerald-200 rounded px-2 py-1 font-semibold">
+                                Zero uncertain fields detected{fieldMapTableFilter !== 'ALL' ? ` in ${fieldMapTableFilter}` : ''}.
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Dedicated Unmatched Fields List */}
+                          <div className="p-2 rounded bg-red-50/70 border border-red-300 space-y-1">
+                            <div className="font-extrabold text-red-950 text-[10px] flex items-center justify-between">
+                              <span>
+                                Unmatched Fields Preserved via extra_data ({filteredUnmatched.length}
+                                {rep.unmatchedTruncated ? '+' : ''})
+                              </span>
+                            </div>
+                            {filteredUnmatched.length > 0 ? (
+                              <div className="max-h-36 overflow-y-auto space-y-1 text-[10px]">
+                                {filteredUnmatched.slice(0, 150).map((u, idx) => (
+                                  <div
+                                    key={`unm-${u.sourceTable}-${u.sourceField}-${idx}`}
+                                    className="bg-white border border-red-200 rounded px-2 py-1 flex flex-wrap items-center justify-between gap-2"
+                                  >
+                                    <div>
+                                      <span className="font-mono-num font-bold text-slate-900">
+                                        {u.sourceTable}.{u.sourceField}
+                                      </span>{' '}
+                                      <span className="text-slate-600 font-mono-num">[{u.foxproDataType}]</span> →{' '}
+                                      <span className="font-mono-num text-red-900">
+                                        {u.destinationModule} → {u.destinationField}
+                                      </span>
+                                      <div className="text-[9px] text-red-800">{u.statusReason}</div>
+                                    </div>
+                                    <div className="text-[9px] font-mono-num text-slate-600">
+                                      {u.nonEmptyRows}/{u.totalRows} rows
+                                      {u.sampleValues.length > 0 ? ` · e.g. "${u.sampleValues[0]}"` : ''}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[10px] text-emerald-900 bg-white border border-emerald-200 rounded px-2 py-1 font-semibold">
+                                Zero unmatched fields detected{fieldMapTableFilter !== 'ALL' ? ` in ${fieldMapTableFilter}` : ''}.
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {autoCollectResult.migrationSimulationReport && (
+                  <div className="p-3 rounded-lg bg-purple-50/70 border-2 border-purple-300 space-y-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-extrabold text-purple-950 flex items-center gap-1.5">
+                        <FileSpreadsheet className="w-4 h-4 text-purple-700" />
+                        <span>
+                          STEP 21: Read-Only Migration Simulation ({autoCollectResult.migrationSimulationReport.sourceFilesProcessed} file(s) · {autoCollectResult.migrationSimulationReport.sourceTablesScanned} table(s))
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span className="px-2 py-0.5 rounded bg-slate-900 text-emerald-300 font-extrabold">
+                          READ-ONLY SIMULATION · SAVED={String(autoCollectResult.migrationSimulationReport.savedToDatabase).toUpperCase()} · {autoCollectResult.migrationSimulationReport.liveRecordsModified} LIVE MODIFIED
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSimulationReport('csv')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          Download .CSV
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSimulationReport('txt')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-purple-700 hover:bg-purple-800 text-white font-bold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          Download .TXT
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSimulationReport('json')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-900 text-white font-bold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          Download .JSON
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-purple-950 bg-white border border-purple-200 rounded px-2.5 py-1.5">
+                      {autoCollectResult.migrationSimulationReport.simulationSummaryNote} Source mode:{' '}
+                      <span className="font-bold">{autoCollectResult.migrationSimulationReport.sourceMode}</span>.
+                    </div>
+
+                    {/* KPI Summary Cards */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-[10px]">
+                      <div className="p-2 rounded bg-white border border-emerald-300">
+                        <div className="text-slate-600 font-semibold">Expected Imported</div>
+                        <div className="text-sm font-extrabold font-mono-num text-emerald-800">
+                          {autoCollectResult.migrationSimulationReport.totalExpectedImports}
+                        </div>
+                        <div className="text-[9px] text-slate-600">
+                          Net New: {autoCollectResult.migrationSimulationReport.totalNetNewExpected} · Existing Match: {autoCollectResult.migrationSimulationReport.totalMatchingExisting}
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-white border border-red-300">
+                        <div className="text-slate-600 font-semibold">Rejected / Skipped</div>
+                        <div className="text-sm font-extrabold font-mono-num text-red-700">
+                          {autoCollectResult.migrationSimulationReport.totalRejectedRecords}
+                        </div>
+                        <div className="text-[9px] text-slate-600">
+                          Deleted (*), corrupt, blocked or unmapped rows
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-white border border-amber-300">
+                        <div className="text-slate-600 font-semibold">Duplicates Detected</div>
+                        <div className="text-sm font-extrabold font-mono-num text-amber-800">
+                          {autoCollectResult.migrationSimulationReport.totalExactDuplicates +
+                            autoCollectResult.migrationSimulationReport.totalPossibleDuplicates}
+                        </div>
+                        <div className="text-[9px] text-slate-600">
+                          {autoCollectResult.migrationSimulationReport.totalExactDuplicates} exact · {autoCollectResult.migrationSimulationReport.totalPossibleDuplicates} possible
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-white border border-orange-300">
+                        <div className="text-slate-600 font-semibold">Missing Fields</div>
+                        <div className="text-sm font-extrabold font-mono-num text-orange-800">
+                          {autoCollectResult.migrationSimulationReport.totalMissingFieldIssues}
+                        </div>
+                        <div className="text-[9px] text-slate-600">
+                          Missing values, undated rows & unmapped cols
+                        </div>
+                      </div>
+                      <div className="p-2 rounded bg-white border border-indigo-300">
+                        <div className="text-slate-600 font-semibold">Financial Differences</div>
+                        <div className="text-sm font-extrabold font-mono-num text-indigo-900">
+                          {autoCollectResult.migrationSimulationReport.totalFinancialDiffCount}
+                        </div>
+                        <div className="text-[9px] text-slate-600">
+                          Formula mismatches: {autoCollectResult.migrationSimulationReport.totalCalcFormulaMismatches}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Section Tabs */}
+                    <div className="flex flex-wrap gap-1">
+                      {(
+                        [
+                          { id: 'ALL', label: 'Show All Sections' },
+                          { id: 'EXPECTED', label: 'Expected Imports' },
+                          { id: 'REJECTED', label: `Rejected (${autoCollectResult.migrationSimulationReport.totalRejectedRecords})` },
+                          { id: 'DUPLICATES', label: `Duplicates (${autoCollectResult.migrationSimulationReport.totalDuplicateClusters} clusters)` },
+                          { id: 'MISSING', label: `Missing Fields (${autoCollectResult.migrationSimulationReport.missingFieldEntries.length})` },
+                          { id: 'FINANCIAL', label: `Financial Diffs (${autoCollectResult.migrationSimulationReport.totalFinancialDiffCount})` },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setSimActiveTab(tab.id)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                            simActiveTab === tab.id
+                              ? 'bg-purple-800 text-white border-purple-800'
+                              : 'bg-white text-purple-900 border-purple-300 hover:bg-purple-100'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {(() => {
+                      const sim = autoCollectResult.migrationSimulationReport!;
+                      return (
+                        <div className="space-y-2.5">
+                          {(simActiveTab === 'ALL' || simActiveTab === 'EXPECTED') && (
+                            <div className="bg-white border border-purple-200 rounded p-2 space-y-1.5">
+                              <div className="font-extrabold text-purple-950 text-[10px]">
+                                1. Expected Imported Records by ERP Module
+                              </div>
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-[10px] border-collapse">
+                                  <thead className="bg-slate-100 text-slate-900 font-bold">
+                                    <tr>
+                                      <th className="p-1.5 text-left border-b">Destination ERP Module</th>
+                                      <th className="p-1.5 text-right border-b">Existing Live</th>
+                                      <th className="p-1.5 text-right border-b">Simulated FoxPro</th>
+                                      <th className="p-1.5 text-right border-b">Net New</th>
+                                      <th className="p-1.5 text-right border-b">Matches Live</th>
+                                      <th className="p-1.5 text-left border-b">Notes</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {sim.moduleExpectations.map((m, idx) => (
+                                      <tr key={idx} className="border-b border-slate-100">
+                                        <td className="p-1.5 font-bold text-slate-900">{m.module}</td>
+                                        <td className="p-1.5 text-right font-mono-num text-slate-600">{m.existingLiveCount}</td>
+                                        <td className="p-1.5 text-right font-mono-num font-bold text-emerald-800">{m.simulatedFoxproCount}</td>
+                                        <td className="p-1.5 text-right font-mono-num font-bold text-blue-800">{m.newRecordsExpected}</td>
+                                        <td className="p-1.5 text-right font-mono-num text-amber-800">{m.matchingExistingCount}</td>
+                                        <td className="p-1.5 text-[9px] text-slate-600">{m.notes}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                              <div className="flex flex-wrap gap-2 text-[9px] pt-1">
+                                {sim.fyBreakdown.map((f) => (
+                                  <span key={f.label} className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 font-bold text-blue-900">
+                                    {f.label}: {f.records}
+                                  </span>
+                                ))}
+                                {sim.divisionBreakdown.map((d) => (
+                                  <span key={d.division} className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 font-bold text-emerald-900">
+                                    Div {d.division}: {d.records}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {(simActiveTab === 'ALL' || simActiveTab === 'REJECTED') && (
+                            <div className="bg-white border border-red-200 rounded p-2 space-y-1">
+                              <div className="font-extrabold text-red-950 text-[10px]">
+                                2. Rejected / Skipped Records ({sim.totalRejectedRecords})
+                              </div>
+                              {sim.rejectedRecords.length > 0 ? (
+                                <div className="max-h-40 overflow-y-auto overflow-x-auto">
+                                  <table className="w-full text-[10px] border-collapse">
+                                    <thead className="bg-red-50 text-red-950 font-bold">
+                                      <tr>
+                                        <th className="p-1 text-left border-b">Source</th>
+                                        <th className="p-1 text-left border-b">Category</th>
+                                        <th className="p-1 text-right border-b">Count</th>
+                                        <th className="p-1 text-left border-b">Reason / Sample</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {sim.rejectedRecords.map((r, idx) => (
+                                        <tr key={idx} className="border-b border-red-100">
+                                          <td className="p-1 font-mono-num font-bold text-slate-900">{r.source}</td>
+                                          <td className="p-1 font-semibold text-red-900">{r.category}</td>
+                                          <td className="p-1 text-right font-mono-num font-bold">{r.count}</td>
+                                          <td className="p-1 text-[9px] text-slate-700">
+                                            {r.reason}
+                                            {r.sampleRowOrPath ? ` (${r.sampleRowOrPath})` : ''}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-emerald-900 font-semibold">
+                                  0 rejected rows or blocked files during simulation.
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {(simActiveTab === 'ALL' || simActiveTab === 'DUPLICATES') && (
+                            <div className="bg-white border border-amber-200 rounded p-2 space-y-1">
+                              <div className="font-extrabold text-amber-950 text-[10px]">
+                                3. Simulated Duplicate Collision Breakdown ({sim.totalExactDuplicates} exact · {sim.totalPossibleDuplicates} possible)
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-1.5 text-[10px]">
+                                {sim.duplicateSummaries.map((ds) => (
+                                  <div key={ds.domain} className="p-1.5 rounded bg-amber-50/70 border border-amber-200">
+                                    <div className="font-bold text-slate-900">{ds.domain}</div>
+                                    <div className="text-[9px] font-mono-num text-red-800">
+                                      Exact: {ds.exactClustersCount} clusters ({ds.exactRecordsAffected} recs)
+                                    </div>
+                                    <div className="text-[9px] font-mono-num text-amber-800">
+                                      Possible: {ds.possibleClustersCount} clusters ({ds.possibleRecordsAffected} recs)
+                                    </div>
+                                    <div className="text-[9px] text-slate-600">
+                                      Live overlap: {ds.crossSystemOverlapCount}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {(simActiveTab === 'ALL' || simActiveTab === 'MISSING') && (
+                            <div className="bg-white border border-orange-200 rounded p-2 space-y-1">
+                              <div className="font-extrabold text-orange-950 text-[10px]">
+                                4. Missing Data Fields & Unmapped/Uncertain Columns ({sim.missingFieldEntries.length})
+                              </div>
+                              {sim.missingFieldEntries.length > 0 ? (
+                                <div className="max-h-40 overflow-y-auto overflow-x-auto">
+                                  <table className="w-full text-[10px] border-collapse">
+                                    <thead className="bg-orange-50 text-orange-950 font-bold">
+                                      <tr>
+                                        <th className="p-1 text-left border-b">Issue Kind</th>
+                                        <th className="p-1 text-left border-b">Source Table</th>
+                                        <th className="p-1 text-left border-b">Field</th>
+                                        <th className="p-1 text-right border-b">Affected Rows</th>
+                                        <th className="p-1 text-left border-b">Details</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {sim.missingFieldEntries.slice(0, 120).map((mf, idx) => (
+                                        <tr key={idx} className="border-b border-orange-100">
+                                          <td className="p-1 font-semibold text-orange-900">{mf.kind}</td>
+                                          <td className="p-1 font-mono-num font-bold text-slate-900">{mf.sourceTable}</td>
+                                          <td className="p-1 font-mono-num text-indigo-900">{mf.fieldName}</td>
+                                          <td className="p-1 text-right font-mono-num font-bold">{mf.affectedCount}</td>
+                                          <td className="p-1 text-[9px] text-slate-700">{mf.details}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-emerald-900 font-semibold">
+                                  No missing fields or unmapped schema issues detected.
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {(simActiveTab === 'ALL' || simActiveTab === 'FINANCIAL') && (
+                            <div className="bg-white border border-indigo-200 rounded p-2 space-y-1">
+                              <div className="font-extrabold text-indigo-950 text-[10px]">
+                                5. Financial Differences (FoxPro Source Totals vs Simulated ERP Totals)
+                              </div>
+                              <div className="overflow-x-auto">
+                                <table className="w-full text-[10px] border-collapse">
+                                  <thead className="bg-indigo-50 text-indigo-950 font-bold">
+                                    <tr>
+                                      <th className="p-1.5 text-left border-b">Domain</th>
+                                      <th className="p-1.5 text-left border-b">Metric</th>
+                                      <th className="p-1.5 text-right border-b">FoxPro Source</th>
+                                      <th className="p-1.5 text-right border-b">Simulated ERP</th>
+                                      <th className="p-1.5 text-right border-b">Difference</th>
+                                      <th className="p-1.5 text-left border-b">Status</th>
+                                      <th className="p-1.5 text-left border-b">Evidence</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {sim.financialDifferences.map((fd, idx) => (
+                                      <tr key={idx} className="border-b border-indigo-100">
+                                        <td className="p-1.5 font-bold text-slate-900">{fd.domain}</td>
+                                        <td className="p-1.5 text-slate-800">{fd.metric}</td>
+                                        <td className="p-1.5 text-right font-mono-num">{fd.foxproSourceTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                        <td className="p-1.5 text-right font-mono-num">{fd.simulatedErpTotal.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                        <td className={`p-1.5 text-right font-mono-num font-bold ${fd.status === 'Difference Found' ? 'text-red-700' : 'text-emerald-800'}`}>
+                                          {fd.difference.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                        </td>
+                                        <td className="p-1.5">
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded font-bold ${
+                                              fd.status === 'Matched'
+                                                ? 'bg-emerald-100 text-emerald-900'
+                                                : 'bg-red-100 text-red-900'
+                                            }`}
+                                          >
+                                            {fd.status}
+                                          </span>
+                                        </td>
+                                        <td className="p-1.5 text-[9px] text-slate-600">{fd.evidenceNote}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {autoCollectResult.warnings.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 space-y-1 text-[11px] text-amber-950">
+                    <div className="font-extrabold">Scan Warnings ({autoCollectResult.warnings.length}):</div>
+                    <ul className="list-disc pl-4 space-y-0.5 max-h-28 overflow-y-auto font-mono-num text-[10px]">
+                      {autoCollectResult.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
                   </div>
                 )}
 
@@ -3531,6 +7811,9 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       transactions: allData.transactions,
                       quotations: allData.quotations,
                       declarations: allData.declarations,
+                      tripExpenses: allData.tripExpenses,
+                      bankReceipts: allData.bankReceipts,
+                      staffCommissions: allData.staffCommissions,
                     });
                     playVerifiedBeep();
                     setDriveStatus(
@@ -4457,13 +8740,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       setAiFallbackErr(null);
                       setAiFallbackMsg(null);
                       try {
-                        const tok = loadSavedErpSession()?.adminToken;
                         const resp = await fetch('/api/ai/refresh-models', {
                           method: 'POST',
-                          headers: {
-                            'Content-Type': 'application/json',
-                            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-                          },
+                          credentials: 'same-origin',
+                          headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
                           body: JSON.stringify({ adminPassword: aiFallbackPwd || undefined }),
                         });
                         const data = await resp.json();
@@ -4551,7 +8831,7 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    {!loadSavedErpSession()?.adminToken && (
+                    {!hasActiveAdminSessionToken() && (
                       <input
                         type="password"
                         autoComplete="current-password"
@@ -4575,13 +8855,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                           setAiFallbackErr(null);
                           setAiFallbackMsg(null);
                           try {
-                            const tok = loadSavedErpSession()?.adminToken;
                             const resp = await fetch('/api/ai/fallback-config', {
                               method: 'POST',
-                              headers: {
-                                'Content-Type': 'application/json',
-                                ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-                              },
+                              credentials: 'same-origin',
+                              headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
                               body: JSON.stringify({
                                 adminPassword: aiFallbackPwd || undefined,
                                 clearOpenAi: true,
@@ -4611,13 +8888,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                           setAiFallbackErr(null);
                           setAiFallbackMsg(null);
                           try {
-                            const tok = loadSavedErpSession()?.adminToken;
                             const resp = await fetch('/api/ai/fallback-config', {
                               method: 'POST',
-                              headers: {
-                                'Content-Type': 'application/json',
-                                ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-                              },
+                              credentials: 'same-origin',
+                              headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
                               body: JSON.stringify({
                                 adminPassword: aiFallbackPwd || undefined,
                                 clearAnthropic: true,
@@ -4646,13 +8920,10 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                         setAiFallbackErr(null);
                         setAiFallbackMsg(null);
                         try {
-                          const tok = loadSavedErpSession()?.adminToken;
                           const resp = await fetch('/api/ai/fallback-config', {
                             method: 'POST',
-                            headers: {
-                              'Content-Type': 'application/json',
-                              ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
-                            },
+                            credentials: 'same-origin',
+                            headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
                             body: JSON.stringify({
                               adminPassword: aiFallbackPwd || undefined,
                               openaiApiKey: openaiKeyInput.trim() || undefined,
@@ -4852,7 +9123,71 @@ const BackupSettingsModuleInner: React.FC<BackupSettingsModuleProps> = ({
                       {autoCollectResult.logisticsParties.length +
                         autoCollectResult.logisticsDockets.length +
                         autoCollectResult.logisticsInvoices.length}
+                      {autoCollectResult.zipSummaries.length > 0
+                        ? ` · ZIPs Unpacked: ${autoCollectResult.zipSummaries.length}`
+                        : ''}
+                      {autoCollectResult.memoAudit.length > 0
+                        ? ` · Memo Missing: ${autoCollectResult.memoAudit.filter((m) => m.status === 'MISSING_MEMO_FILE').length} · Damaged: ${autoCollectResult.memoAudit.filter((m) => m.status === 'DAMAGED_MEMO_FILE').length} · Unmatched: ${autoCollectResult.unmatchedMemoFiles?.length || 0}`
+                        : ''}
+                      {(autoCollectResult.tableStructures?.length || 0) > 0
+                        ? ` · Schemas: ${autoCollectResult.tableStructures.length} tables (${autoCollectResult.tableStructures.reduce((s, ts) => s + ts.fieldCount, 0)} fields)`
+                        : ''}
+                      {(autoCollectResult.tableErrorReports?.length || 0) > 0
+                        ? ` · Quality Issues: Damaged ${autoCollectResult.tableErrorReports.reduce((s, r) => s + r.damagedRecordCount, 0)} · BadDates ${autoCollectResult.tableErrorReports.reduce((s, r) => s + r.invalidDateCount, 0)} · UnusualAmt ${autoCollectResult.tableErrorReports.reduce((s, r) => s + r.unusualAmountCount, 0)} · Missing ${autoCollectResult.tableErrorReports.reduce((s, r) => s + r.missingValueCount, 0)}`
+                        : ''}
+                      {(autoCollectResult.tableModuleMappings?.length || 0) > 0
+                        ? ` · Module Map: ${autoCollectResult.tableModuleMappings.length} tables (${autoCollectResult.tableModuleMappings.filter((m) => m.needsManualReview).length} manual review)`
+                        : ''}
+                      {(autoCollectResult.masterMappingPlan?.length || 0) > 0
+                        ? ` · Master Plan: ${autoCollectResult.masterMappingPlan.filter((p) => p.sourceTables.length > 0).length}/7 domains matched (0 imported)`
+                        : ''}
+                      {autoCollectResult.partyAuditReport
+                        ? ` · Party Audit: ${autoCollectResult.partyAuditReport.totalRawPartyRecords} raw rows, ${autoCollectResult.partyAuditReport.duplicateClusters.length} dup cluster(s) (0 merged)`
+                        : ''}
+                      {autoCollectResult.vehicleAuditReport
+                        ? ` · Vehicle Audit: ${autoCollectResult.vehicleAuditReport.totalRawVehicleRecords} raw rows, ${autoCollectResult.vehicleAuditReport.duplicateClusters.length} dup cluster(s) (0 merged)`
+                        : ''}
+                      {autoCollectResult.cnLrAuditReport
+                        ? ` · CN/LR Audit: ${autoCollectResult.cnLrAuditReport.totalRawCnRecords} raw rows, ${autoCollectResult.cnLrAuditReport.unmatchedColumnCount} unmatched col(s)`
+                        : ''}
+                      {autoCollectResult.challanTripAuditReport
+                        ? ` · Challan/Trip Audit: ${autoCollectResult.challanTripAuditReport.totalRawRecords} raw rows, ${autoCollectResult.challanTripAuditReport.linkedCnStats.matchedCnRefs}/${autoCollectResult.challanTripAuditReport.linkedCnStats.totalCnRefsFound} linked CNs matched (0 tx created)`
+                        : ''}
+                      {autoCollectResult.billingNotesAuditReport
+                        ? ` · Billing/Notes Audit: ${autoCollectResult.billingNotesAuditReport.totalRawRecords} docs, Outstanding ₹${autoCollectResult.billingNotesAuditReport.totalsSummary.totalOutstanding} (0 tx created)`
+                        : ''}
+                      {autoCollectResult.lorryHireSlotAuditReport
+                        ? ` · Lorry Hire Slots Audit: ${autoCollectResult.lorryHireSlotAuditReport.totalRawLorryHires} records, ${autoCollectResult.lorryHireSlotAuditReport.totalPaymentSlotsFound} slots preserved (0 tx created)`
+                        : ''}
+                      {autoCollectResult.voucherAuditReport
+                        ? ` · Voucher Audit: ${autoCollectResult.voucherAuditReport.totalRawVoucherRows} rows (${autoCollectResult.voucherAuditReport.unbalancedVouchers.length} unbalanced groups, 0 tx created)`
+                        : ''}
+                      {autoCollectResult.financialYearAuditReport
+                        ? ` · FY Audit: FY25-26=${autoCollectResult.financialYearAuditReport.fy2025_26.totalRecords}, FY26-27=${autoCollectResult.financialYearAuditReport.fy2026_27.totalRecords}, Undated=${autoCollectResult.financialYearAuditReport.totalUndatedTransactionalRows} tx rows`
+                        : ''}
+                      {autoCollectResult.divisionAuditReport
+                        ? ` · Divisions: FTL=${autoCollectResult.divisionAuditReport.divisions.FTL.totalRecords}, LOG=${autoCollectResult.divisionAuditReport.divisions.LOGISTICS.totalRecords}, PTL=${autoCollectResult.divisionAuditReport.divisions.PTL.totalRecords}, COUR=${autoCollectResult.divisionAuditReport.divisions.COURIER.totalRecords}, Uncertain=${autoCollectResult.divisionAuditReport.totalUncertainTransactionalRows} tx rows`
+                        : ''}
+                      {autoCollectResult.calculationAuditReport
+                        ? ` · Calc Audit: ${autoCollectResult.calculationAuditReport.totalMismatchesFound} mismatch(es) across ${autoCollectResult.calculationAuditReport.totalSourceRecordsChecked} rows (${autoCollectResult.calculationAuditReport.formulasModified} formulas modified)`
+                        : ''}
+                      {autoCollectResult.duplicateAuditReport
+                        ? ` · Duplicates Audit: ${autoCollectResult.duplicateAuditReport.totalExactClusters} Exact + ${autoCollectResult.duplicateAuditReport.totalPossibleClusters} Possible clusters (${autoCollectResult.duplicateAuditReport.deletedCount} deleted, ${autoCollectResult.duplicateAuditReport.mergedCount} merged)`
+                        : ''}
+                      {autoCollectResult.fieldMappingAuditReport
+                        ? ` · Field Map: ${autoCollectResult.fieldMappingAuditReport.matchedCount} Matched, ${autoCollectResult.fieldMappingAuditReport.uncertainCount} Uncertain, ${autoCollectResult.fieldMappingAuditReport.unmatchedCount} Unmatched (${autoCollectResult.fieldMappingAuditReport.recordsImported} imported)`
+                        : ''}
+                      {autoCollectResult.migrationSimulationReport
+                        ? ` · Simulation: ${autoCollectResult.migrationSimulationReport.totalExpectedImports} Expected, ${autoCollectResult.migrationSimulationReport.totalRejectedRecords} Rejected, ${autoCollectResult.migrationSimulationReport.totalFinancialDiffCount} FinDiffs (Saved=${String(autoCollectResult.migrationSimulationReport.savedToDatabase)})`
+                        : ''}
                     </div>
+                    {autoCollectResult.warnings.length > 0 && (
+                      <div className="p-2 rounded bg-amber-50 border border-amber-300 text-[10px] font-mono-num text-amber-950 max-h-24 overflow-y-auto">
+                        {autoCollectResult.warnings.slice(0, 8).map((w, i) => (
+                          <div key={i}>⚠ {w}</div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

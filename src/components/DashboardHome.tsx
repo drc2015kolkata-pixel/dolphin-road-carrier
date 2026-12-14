@@ -49,6 +49,7 @@ import {
   makeSafeDocId,
   normalizeFyLabel,
   resolveSaveFinancialYear,
+  roundPaise,
   todayISO,
 } from '../lib/formatters';
 import {
@@ -90,6 +91,11 @@ import { OrientationToggle } from './OrientationToggle';
 import { PrintOrientation } from '../lib/printOrientation';
 import { SmartPendingAlertsPanel } from './SmartPendingAlertsPanel';
 import { PendingPodAlertItem } from '../lib/pendingAlertsEngine';
+import {
+  FoxProVoucherFormBody,
+  FoxProVoucherKind,
+  VoucherGridRow,
+} from './FoxProVoucherFormBody';
 
 export interface DashboardLastSavedNos {
   cnNo: string;
@@ -202,6 +208,14 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
   const [selectedTxId, setSelectedTxId] = useState<string | null>(null);
   const [quickActionsOpen, setQuickActionsOpen] = useState(true);
   const [txSectionOpen, setTxSectionOpen] = useState(false);
+  const [voucherKind, setVoucherKind] = useState<FoxProVoucherKind>('Payment');
+  const [voucherRows, setVoucherRows] = useState<VoucherGridRow[]>([
+    { toBy: 'By', accountDescription: '', debit: '', credit: '' },
+    { toBy: 'To', accountDescription: '', debit: '', credit: '' },
+  ]);
+  const [saveVoucherYn, setSaveVoucherYn] = useState<'Y' | 'N'>('Y');
+  const [printAfterSaveYn, setPrintAfterSaveYn] = useState<'Y' | 'N'>('N');
+  const [voucherMultiSelections, setVoucherMultiSelections] = useState<Record<string, string[]>>({});
   const txSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -217,7 +231,9 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     const cleanParty = partyName.trim().toLowerCase();
     return invoices
       .filter((inv) => {
-        if (inv.status === 'Paid') return false;
+        if (inv.finalized === false || inv.docKind === 'Credit Note' || inv.status === 'Paid') {
+          return false;
+        }
         const due = Math.round((Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)) * 100) / 100;
         if (due <= 0.5) return false;
         if (!cleanParty) return true;
@@ -239,11 +255,13 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setSelectedInvoiceIds(nextIds);
     const nextBills = partyUnpaidInvoices.filter((i) => nextIds.includes(i.id));
     if (nextBills.length > 0) {
-      const dueSum = nextBills.reduce(
-        (s, i) => s + Math.max(0, Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)),
-        0
+      const dueSum = roundPaise(
+        nextBills.reduce(
+          (s, i) => s + Math.max(0, roundPaise(Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0))),
+          0
+        )
       );
-      setAmount(String(Math.round(dueSum * 100) / 100));
+      setAmount(String(dueSum));
       if (!partyName.trim() && nextBills[0].partyName) {
         setPartyName(nextBills[0].partyName);
       }
@@ -265,6 +283,46 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         )
       ),
     [company]
+  );
+
+  const voucherAccountOptions = useMemo(
+    () =>
+      sortAlphaList(
+        Array.from(
+          new Set([
+            ...ledgerHeadOptions,
+            ...parties.map((p) => p.name).filter(Boolean),
+            ...PAYMENT_MODE_OPTIONS,
+            'Cash-in-Hand',
+            ...(company.bankAccounts || []).map((b) => b.bankName).filter(Boolean),
+          ])
+        )
+      ),
+    [ledgerHeadOptions, parties, company.bankAccounts]
+  );
+
+  const voucherNoOptions = useMemo(
+    () => Array.from(new Set(transactions.map((t) => t.txCode).filter(Boolean))),
+    [transactions]
+  );
+
+  const voucherChequeOptions = useMemo(
+    () => Array.from(new Set(transactions.map((t) => t.chequeNo).filter(Boolean) as string[])),
+    [transactions]
+  );
+
+  const voucherNarrationOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...transactions.map((t) => t.narration).filter(Boolean) as string[],
+          'Being payment made towards Lorry Hire / Freight Advance',
+          'Being payment received against Freight Bill',
+          'Being Cash/Bank Contra Entry',
+          'Being Journal adjustment entry passed',
+        ])
+      ),
+    [transactions]
   );
 
   const nextSequentialVoucherNo = useMemo(() => {
@@ -335,19 +393,66 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     let inc = 0;
     let exp = 0;
     transactions.forEach((t) => {
-      const amt = Number(t.amount || 0);
-      const isCash = t.paymentMode === 'Cash';
+      const amt = roundPaise(Number(t.amount || 0));
+      if (amt <= 0) return;
+      const vKind = String((t.extra_data as Record<string, unknown> | undefined)?.voucherKind || '');
+      const isCash = String(t.paymentMode || '').toLowerCase().includes('cash');
+
+      if (vKind === 'Contra') {
+        // Contra is an internal Cash <-> Bank transfer; never affects Income or Expense
+        const vRows = Array.isArray((t.extra_data as Record<string, unknown> | undefined)?.voucherRows)
+          ? ((t.extra_data as Record<string, unknown>).voucherRows as Array<{
+              toBy?: string;
+              accountDescription?: string;
+              debit?: string | number;
+              credit?: string | number;
+            }>)
+          : [];
+        const drAcc = vRows
+          .filter((r) => r.toBy === 'By' || Number(r.debit || 0) > 0)
+          .map((r) => String(r.accountDescription || '').toLowerCase())
+          .join(' ');
+        const crAcc = vRows
+          .filter((r) => r.toBy === 'To' || Number(r.credit || 0) > 0)
+          .map((r) => String(r.accountDescription || '').toLowerCase())
+          .join(' ');
+        if (drAcc.includes('cash') && !drAcc.includes('bank')) {
+          cash = roundPaise(cash + amt);
+          bank = roundPaise(bank - amt);
+        } else if (drAcc.includes('bank') || crAcc.includes('cash')) {
+          bank = roundPaise(bank + amt);
+          cash = roundPaise(cash - amt);
+        } else if (isCash) {
+          cash = roundPaise(cash + amt);
+          bank = roundPaise(bank - amt);
+        } else {
+          bank = roundPaise(bank + amt);
+          cash = roundPaise(cash - amt);
+        }
+        return;
+      }
+
+      if (vKind === 'Journal') {
+        // Non-cash Journal adjustments must not alter Cash/Bank balances
+        return;
+      }
+
       if (t.txType === 'Income') {
-        inc += amt;
-        if (isCash) cash += amt;
-        else bank += amt;
+        inc = roundPaise(inc + amt);
+        if (isCash) cash = roundPaise(cash + amt);
+        else bank = roundPaise(bank + amt);
       } else {
-        exp += amt;
-        if (isCash) cash -= amt;
-        else bank -= amt;
+        exp = roundPaise(exp + amt);
+        if (isCash) cash = roundPaise(cash - amt);
+        else bank = roundPaise(bank - amt);
       }
     });
-    return { totalIncome: inc, totalExpense: exp, cashBalance: cash, bankBalance: bank };
+    return {
+      totalIncome: roundPaise(inc),
+      totalExpense: roundPaise(exp),
+      cashBalance: roundPaise(cash),
+      bankBalance: roundPaise(bank),
+    };
   }, [transactions, company.fyOpeningBalances, activeFy]);
 
   const cnVoucherOptions = useMemo(() => {
@@ -409,8 +514,35 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
 
   const handleSaveTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    const numAmt = Number(amount);
-    if (!partyName.trim() || !Number.isFinite(numAmt) || numAmt <= 0) return;
+    if (saveVoucherYn === 'N') {
+      setVoucherMsg('Save (Y/N) is set to [N]. Set Save (Y/N) = Y to save this voucher.');
+      return;
+    }
+    const populatedGridRows = voucherRows.filter(
+      (r) => r.toBy || r.accountDescription.trim() || Number(r.debit) > 0 || Number(r.credit) > 0
+    );
+    const gridDrTotal = roundPaise(
+      populatedGridRows.reduce((s, r) => s + Math.max(0, Number(r.debit) || 0), 0)
+    );
+    const gridCrTotal = roundPaise(
+      populatedGridRows.reduce((s, r) => s + Math.max(0, Number(r.credit) || 0), 0)
+    );
+    const derivedGridAmount = roundPaise(Math.max(gridDrTotal, gridCrTotal));
+    const numAmt = roundPaise(Number(amount) > 0 ? Number(amount) : derivedGridAmount);
+    const primaryGridAccount =
+      populatedGridRows.find((r) => r.accountDescription.trim())?.accountDescription.trim() || '';
+    const resolvedParty = partyName.trim() || primaryGridAccount;
+    const resolvedLedger = primaryGridAccount || ledgerAccount;
+    const resolvedTxType: 'Income' | 'Expense' =
+      voucherKind === 'Receipt'
+        ? 'Income'
+        : voucherKind === 'Payment'
+          ? 'Expense'
+          : txType;
+    if (!resolvedParty || !Number.isFinite(numAmt) || numAmt <= 0) {
+      setVoucherMsg('Enter Account Description / Party Name and Debit or Credit amount.');
+      return;
+    }
 
     setSaving(true);
     setVoucherMsg(null);
@@ -438,16 +570,19 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       ).slice(0, 300);
 
       const id = editingTxId || makeSafeDocId('tx');
+      const linkedCsv = linkedNos.join(', ');
+      const linkedInvoiceNoSafe =
+        linkedCsv.length <= 40 ? linkedCsv : linkedNos[0]?.slice(0, 40) || '';
       await upsertDocument(
         'transactions',
         id,
         {
-          txCode,
+          txCode: txCode.slice(0, 32),
           txDate,
           financialYear: resolveSaveFinancialYear(activeFy, txDate),
-          txType,
-          ledgerAccount: ledgerAccount.slice(0, 100),
-          partyName: partyName.trim().slice(0, 180),
+          txType: resolvedTxType,
+          ledgerAccount: resolvedLedger.slice(0, 100),
+          partyName: resolvedParty.slice(0, 180),
           amount: numAmt,
           tdsAmount: tdsNum,
           narration: finalNarration,
@@ -457,46 +592,67 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
           utrNo: utrNo.trim().slice(0, 80),
           chequeNo: chequeNo.trim().slice(0, 40),
           linkedCnNo: linkedCnNo.trim().slice(0, 40),
-          linkedInvoiceNo: linkedNos.join(', '),
-          linkedInvoiceNos: linkedNos,
-          branchCode: activeBranchCode,
-          createdByStaff: activeStaffCode,
+          ...(linkedInvoiceNoSafe ? { linkedInvoiceNo: linkedInvoiceNoSafe } : {}),
+          extra_data: {
+            ...(linkedNos.length > 0 ? { linkedInvoiceNos: linkedNos } : {}),
+            voucherKind,
+            voucherRows: populatedGridRows,
+            voucherMultiSelections,
+          },
+          branchCode: activeBranchCode.slice(0, 32),
+          createdByStaff: activeStaffCode.slice(0, 64),
           ownerUid,
         },
         !editingTxId
       );
+      if (printAfterSaveYn === 'Y') {
+        void buildTransactionsPdf().then((pdf) => printPdfDirect(pdf));
+      }
 
-      // Multi-bill settlement: allocate cash + TDS across checked Tax Invoices
-      if (txType === 'Income' && selectedInvoicesList.length > 0 && !editingTxId) {
-        let remainingToApply = Math.round(numAmt * 100) / 100;
+      // Multi-bill settlement: allocate cash + TDS across checked Tax Invoices (Receipt vouchers only)
+      if (
+        resolvedTxType === 'Income' &&
+        voucherKind !== 'Contra' &&
+        voucherKind !== 'Journal' &&
+        selectedInvoicesList.length > 0 &&
+        !editingTxId
+      ) {
+        let remainingCash = roundPaise(numAmt);
+        let remainingTds = tdsNum;
         for (const inv of selectedInvoicesList) {
-          if (remainingToApply <= 0) break;
-          const total = Number(inv.grandTotal || 0);
-          const alreadyPaid = Number(inv.paidAmount || 0);
-          const invTds = Number(inv.tdsAmount || 0);
-          const due = Math.max(0, Math.round((total - alreadyPaid - invTds) * 100) / 100);
-          const applyHere = Math.min(due > 0 ? due : remainingToApply, remainingToApply);
-          const nextPaid = Math.min(total, Math.round((alreadyPaid + applyHere) * 100) / 100);
+          if (remainingCash <= 0 && remainingTds <= 0) break;
+          const total = roundPaise(Number(inv.grandTotal || 0));
+          const alreadyPaid = roundPaise(Number(inv.paidAmount || 0));
+          const alreadyTds = roundPaise(Number(inv.tdsAmount || 0));
+          const dueBefore = Math.max(0, roundPaise(total - alreadyPaid - alreadyTds));
+          const allocTds = Math.min(dueBefore > 0 ? dueBefore : remainingTds, remainingTds);
+          const dueAfterTds = Math.max(0, roundPaise(dueBefore - allocTds));
+          const allocCash = Math.min(dueAfterTds > 0 ? dueAfterTds : remainingCash, remainingCash);
+          if (allocCash <= 0 && allocTds <= 0) continue;
+          const nextPaid = Math.min(total, roundPaise(alreadyPaid + allocCash));
+          const nextTds = Math.min(total, roundPaise(alreadyTds + allocTds));
           const nextStatus: Invoice['status'] =
-            nextPaid + invTds + tdsNum >= total - 1 ? 'Paid' : 'Partial';
+            nextPaid + nextTds >= total - 1 ? 'Paid' : nextPaid + nextTds > 0.5 ? 'Partial' : 'Unpaid';
           await upsertDocument(
             'invoices',
             inv.id,
             {
               paidAmount: nextPaid,
+              tdsAmount: nextTds,
               status: nextStatus,
             },
             false
           );
-          remainingToApply = Math.max(0, Math.round((remainingToApply - applyHere) * 100) / 100);
+          remainingCash = Math.max(0, roundPaise(remainingCash - allocCash));
+          remainingTds = Math.max(0, roundPaise(remainingTds - allocTds));
         }
       }
 
       await logBranchActivity({
-        action: editingTxId ? `Rectified ${txType}` : `Recorded ${txType}`,
+        action: editingTxId ? `Rectified ${voucherKind} (${resolvedTxType})` : `Recorded ${voucherKind} (${resolvedTxType})`,
         module: 'Accounts',
         docRefCode: txCode,
-        summary: `${txType} ₹${formatINR(numAmt)}${tdsNum > 0 ? ` (TDS ₹${formatINR(tdsNum)})` : ''} · ${partyName.trim()} (${paymentMode}${primaryRef ? ` · ${primaryRef}` : ''})${linkedNos.length ? ` · Bills: ${linkedNos.join(', ')}` : ''}${linkedCnNo.trim() ? ` · CN: ${linkedCnNo.trim()}` : ''}`,
+        summary: `${voucherKind} (${resolvedTxType}) ₹${formatINR(numAmt)}${tdsNum > 0 ? ` (TDS ₹${formatINR(tdsNum)})` : ''} · ${resolvedParty} (${paymentMode}${primaryRef ? ` · ${primaryRef}` : ''})${linkedNos.length ? ` · Bills: ${linkedNos.join(', ')}` : ''}${linkedCnNo.trim() ? ` · CN: ${linkedCnNo.trim()}` : ''}`,
         staffCode: activeStaffCode,
         staffName: activeStaffName,
         branchCode: activeBranchCode,
@@ -521,13 +677,21 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
       setEditingTxId(null);
       setEditingTxCode('');
       setVoucherNoOverride('');
+      setVoucherRows([
+        { toBy: 'By', accountDescription: '', debit: '', credit: '' },
+        { toBy: 'To', accountDescription: '', debit: '', credit: '' },
+      ]);
+      setSaveVoucherYn('Y');
+      setPrintAfterSaveYn('N');
+      setVoucherMultiSelections({});
     } finally {
       setSaving(false);
     }
   };
 
   const handleClear = () => {
-    setTxType('Income');
+    setTxType('Expense');
+    setVoucherKind('Payment');
     setLedgerAccount('Customer A/c');
     setPartyName('');
     setSelectedPartyId('');
@@ -548,6 +712,13 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setVoucherNoOverride('');
     setSelectedTxId(null);
     setVoucherMsg(null);
+    setVoucherRows([
+      { toBy: 'By', accountDescription: '', debit: '', credit: '' },
+      { toBy: 'To', accountDescription: '', debit: '', credit: '' },
+    ]);
+    setSaveVoucherYn('Y');
+    setPrintAfterSaveYn('N');
+    setVoucherMultiSelections({});
   };
 
   const handleRectifyVoucher = (explicitTx?: TransactionRecord) => {
@@ -572,7 +743,7 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setAmount(String(target.amount || ''));
     setTxDate(target.txDate || todayISO());
     setNarration(target.narration || '');
-    setNarrationManual(false);
+    setNarrationManual(Boolean(target.narration));
     setPaymentMode(target.paymentMode || 'UPI');
     setUpiRefId(target.upiRefId || '');
     setUtrNo(target.utrNo || '');
@@ -580,6 +751,38 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
     setReferenceNo(target.referenceNo || '');
     setTdsAmount(target.tdsAmount ? String(target.tdsAmount) : '');
     setLinkedCnNo(target.linkedCnNo || '');
+
+    const ed = (target.extra_data || {}) as Record<string, unknown>;
+    const savedKind = ed.voucherKind;
+    setVoucherKind(
+      savedKind === 'Receipt' || savedKind === 'Journal' || savedKind === 'Contra' || savedKind === 'Payment'
+        ? savedKind
+        : target.txType === 'Income'
+          ? 'Receipt'
+          : 'Payment'
+    );
+    if (Array.isArray(ed.voucherRows) && ed.voucherRows.length > 0) {
+      setVoucherRows(ed.voucherRows as VoucherGridRow[]);
+    } else {
+      const amtStr = Number(target.amount || 0).toFixed(2);
+      setVoucherRows([
+        {
+          toBy: target.txType === 'Income' ? 'By' : 'Dr',
+          accountDescription: target.partyName || target.ledgerAccount || '',
+          debit: target.txType === 'Expense' ? amtStr : '',
+          credit: target.txType === 'Income' ? amtStr : '',
+        },
+        {
+          toBy: target.txType === 'Income' ? 'To' : 'Cr',
+          accountDescription: target.paymentMode || 'Cash',
+          debit: target.txType === 'Income' ? amtStr : '',
+          credit: target.txType === 'Expense' ? amtStr : '',
+        },
+      ]);
+    }
+    if (ed.voucherMultiSelections && typeof ed.voucherMultiSelections === 'object') {
+      setVoucherMultiSelections(ed.voucherMultiSelections as Record<string, string[]>);
+    }
 
     const targetBillNos = new Set<string>(
       [
@@ -1011,464 +1214,151 @@ const DashboardHomeInner: React.FC<DashboardHomeProps> = ({
         {/* New Transaction Card */}
         <form
           onSubmit={handleSaveTransaction}
-          className="lg:col-span-12 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden flex flex-col"
+          className="lg:col-span-12 rounded-xl overflow-hidden flex flex-col"
         >
-          <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
-              <ArrowLeftRight className="w-4 h-4" />
-              <span>
-                {editingTxId
-                  ? `Rectify Voucher ${editingTxCode} · ${txType}`
-                  : `New ${txType} Voucher (${activeBranchCode})`}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-white/15 font-mono-num text-xs">
-                Voucher No: {activeVoucherNoDisplay}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setTxType('Income');
-                  setLedgerAccount('Customer A/c');
-                }}
-                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  txType === 'Income'
-                    ? 'bg-emerald-400 text-slate-950'
-                    : 'bg-white/15 hover:bg-white/25 text-white'
-                }`}
-              >
-                Party Payment Receipt
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTxType('Expense');
-                  setLedgerAccount('Lorry Hire Payable A/c');
-                }}
-                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  txType === 'Expense' && /lorry|hire|broker|owner/i.test(ledgerAccount)
-                    ? 'bg-amber-400 text-slate-950'
-                    : 'bg-white/15 hover:bg-white/25 text-white'
-                }`}
-              >
-                Lorry Advance / Balance
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTxType('Expense');
-                  setLedgerAccount('Office & Admin A/c');
-                }}
-                className={`px-2.5 py-1 rounded text-[11px] font-bold cursor-pointer transition-colors ${
-                  txType === 'Expense' && !/lorry|hire|broker|owner/i.test(ledgerAccount)
-                    ? 'bg-rose-300 text-slate-950'
-                    : 'bg-white/15 hover:bg-white/25 text-white'
-                }`}
-              >
-                Office / Trip Expense
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenTab('bankImport')}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-cyan-300 hover:bg-cyan-200 text-slate-950 text-[11px] font-extrabold transition-colors cursor-pointer"
-              >
-                <Landmark className="w-3.5 h-3.5" />
-                Auto Voucher (PDF / Excel)
-              </button>
-              {transactions.length === 0 && (
-                <button
-                  type="button"
-                  disabled={seeding}
-                  onClick={handleSeedDemo}
-                  className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs font-semibold text-white transition-colors cursor-pointer"
-                >
-                  {seeding ? 'Loading Sample Data...' : 'Load Sample DRC Data'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="p-4 grid grid-cols-1 md:grid-cols-3 gap-x-5 gap-y-3 text-xs">
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">Voucher No :</label>
-              <input
-                type="text"
-                value={editingTxId ? editingTxCode : voucherNoOverride}
-                onChange={(e) =>
-                  editingTxId
-                    ? setEditingTxCode(e.target.value.toUpperCase())
-                    : setVoucherNoOverride(e.target.value.toUpperCase())
-                }
-                placeholder={`Auto (${nextSequentialVoucherNo})`}
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num uppercase focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">Income / Expense :</label>
-              <SearchableSelect
-                ariaLabel="Income or Expense Type"
-                value={txType}
-                onChange={(val) => setTxType(val as 'Income' | 'Expense')}
-                options={['Income', 'Expense']}
-                className="flex-1 min-w-0"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">Narration (Auto) :</label>
-              <input
-                type="text"
-                value={narrationManual ? narration : autoGeneratedNarration}
-                onChange={(e) => {
-                  setNarrationManual(true);
-                  setNarration(e.target.value);
-                }}
-                placeholder="100% Automatic Accounting Narration"
-                className="flex-1 min-w-0 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">Expense / Account :</label>
-              <EditableSearchSelect
-                ariaLabel="Expense Head or Ledger Account"
-                value={ledgerAccount}
-                onChange={setLedgerAccount}
-                options={ledgerHeadOptions}
-                onAddOption={(val) => addDropdownItem(ownerUid, company, 'driverExpenses', val)}
-                onEditOption={(oldVal, newVal) =>
-                  editDropdownItem(ownerUid, company, 'driverExpenses', oldVal, newVal)
-                }
-                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'driverExpenses', val)}
-                placeholder="Search or +Add Expense Head / Ledger A/c..."
-                className="flex-1 min-w-0"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">Payment Mode :</label>
-              <SearchableSelect
-                ariaLabel="Payment Mode"
-                value={paymentMode}
-                onChange={setPaymentMode}
-                options={PAYMENT_MODE_OPTIONS}
-                className="flex-1 min-w-0"
-              />
-            </div>
-
-            <div className="flex items-start gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0 pt-1.5">Party Name :</label>
-              <div className="flex-1 min-w-0">
-                <RichEntityPicker<Party>
-                  ariaLabel="Voucher Party Name"
-                  value={partyName}
-                  selectedId={selectedPartyId}
-                  onChangeText={(nextText) => {
-                    setPartyName(nextText);
-                    const matches = parties.filter(
-                      (p) => p.name.trim().toLowerCase() === nextText.trim().toLowerCase()
-                    );
-                    setSelectedPartyId(matches.length === 1 ? matches[0].id : '');
-                  }}
-                  onSelectEntity={(p) => {
-                    setPartyName(p.name);
-                    setSelectedPartyId(p.id);
-                  }}
-                  items={parties}
-                  getId={(p) => p.id}
-                  getValue={(p) => p.name}
-                  getSearchText={(p) =>
-                    `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''} ${p.partyType}`
-                  }
-                  renderTitle={(p) => p.name}
-                  renderBadge={(p) => p.partyType}
-                  renderDetails={(p) => formatPartyDetailsLine(p)}
-                  placeholder="Search Party by Name, GSTIN, PAN, City or Mobile..."
-                  required
-                  quickPreview={(() => {
-                    const clean = partyName.trim().toLowerCase();
-                    if (!clean) return null;
-                    const nameMatches = parties.filter(
-                      (p) => p.name.trim().toLowerCase() === clean
-                    );
-                    const resolved =
-                      (selectedPartyId ? parties.find((p) => p.id === selectedPartyId) : undefined) ||
-                      (nameMatches.length === 1 ? nameMatches[0] : undefined) ||
-                      nameMatches[0];
-                    return (
-                      <EntityQuickPreviewCard
-                        kind="party"
-                        party={resolved}
-                        duplicateCount={nameMatches.length}
-                        ambiguousSelected={nameMatches.length > 1 && !selectedPartyId}
-                        compact
-                      />
-                    );
-                  })()}
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">UPI Ref ID :</label>
-              <input
-                type="text"
-                value={upiRefId}
-                onChange={(e) => setUpiRefId(e.target.value)}
-                placeholder="e.g. 429811234567"
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">UTR No. :</label>
-              <input
-                type="text"
-                value={utrNo}
-                onChange={(e) => setUtrNo(e.target.value.toUpperCase())}
-                placeholder="e.g. PUNBH2611223344"
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">Cheque No. :</label>
-              <input
-                type="text"
-                value={chequeNo}
-                onChange={(e) => setChequeNo(e.target.value)}
-                placeholder="e.g. 004512"
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">Amount :</label>
-              <input
-                type="number"
-                step="0.01"
-                min="1"
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="50000"
-                required
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">Date :</label>
-              <input
-                type="date"
-                value={txDate}
-                onChange={(e) => setTxDate(e.target.value)}
-                required
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <label className="w-28 text-slate-700 font-medium shrink-0">TDS Deducted (₹) :</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                value={tdsAmount}
-                onChange={(e) => setTdsAmount(e.target.value)}
-                placeholder="0.00 (194C TDS)"
-                className="flex-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-900 font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
-              />
-            </div>
-
-            <div className="flex items-center gap-2 md:col-span-2">
-              <label className="w-24 text-slate-700 font-medium shrink-0">Link CN / Truck :</label>
-              <SearchableSelect
-                ariaLabel="Link Voucher to CN or Truck"
-                value={linkedCnNo}
-                onChange={(nextCn) => {
-                  setLinkedCnNo(nextCn);
-                  if (nextCn && !partyName.trim()) {
-                    const lhMatch = lorryHires.find((h) => h.cnNo === nextCn);
-                    const cnMatch = consignments.find((c) => c.cnNo === nextCn);
-                    const autoParty =
-                      txType === 'Expense'
-                        ? lhMatch?.brokerName || lhMatch?.ownerName || cnMatch?.brokerName || cnMatch?.ownerName
-                        : cnMatch?.billingPartyName || cnMatch?.consignorName;
-                    if (autoParty) setPartyName(autoParty);
-                  }
-                }}
-                options={cnVoucherOptions}
-                searchPlaceholder="Optional CN / Truck link..."
-                className="flex-1 min-w-0"
-              />
-            </div>
-          </div>
-
-          {/* Multi-Bill Voucher Checkboxes (Unpaid / Partial Tax Invoices) */}
-          {txType === 'Income' && partyUnpaidInvoices.length > 0 && (
-            <div className="mx-4 mb-3 p-2.5 rounded-lg bg-blue-50/70 border border-blue-200 text-xs">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="font-extrabold text-blue-950">
-                  Multi-Bill Settlement Checkboxes ({selectedInvoiceIds.length} Selected · {partyUnpaidInvoices.length} Pending)
-                </span>
-                {selectedInvoiceIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedInvoiceIds([])}
-                    className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-                  >
-                    Clear Bills
-                  </button>
-                )}
-              </div>
-              <div className="max-h-28 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {partyUnpaidInvoices.slice(0, 20).map((inv) => {
-                  const checked = selectedInvoiceIds.includes(inv.id);
-                  const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
-                  return (
-                    <label
-                      key={inv.id}
-                      className={`flex items-center justify-between gap-2 px-2 py-1 rounded border cursor-pointer text-[11px] ${
-                        checked
-                          ? 'bg-emerald-50 border-emerald-400 text-emerald-950 font-bold'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5 truncate">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleBillCheckbox(inv)}
-                        />
-                        <span className="font-mono-num font-bold">{inv.invoiceNo}</span>
-                        <span className="truncate text-[10px] opacity-75">{inv.partyName}</span>
-                      </span>
-                      <span className="font-mono-num font-bold text-rose-700 shrink-0">
-                        Due ₹{formatINR(due)}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {voucherMsg && (
-            <div className="mx-4 mb-2 px-3 py-1.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-bold">
-              {voucherMsg}
-            </div>
-          )}
-
-          <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-1.5 mt-auto">
-            <OrientationToggle
-              value={voucherOrientation}
-              onChange={setVoucherOrientation}
-              compact
-            />
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-gradient-to-b from-[#1976D2] to-[#0D47A1] hover:from-[#1565C0] hover:to-[#0A367A] text-white text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-60"
-            >
-              <Save className="w-3.5 h-3.5" />
-              <span>{saving ? 'Saving...' : editingTxId ? 'Update Save' : 'Save'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleRectifyVoucher()}
-              disabled={transactions.length === 0}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-amber-50 border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              <span>Saved List / Rectify</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handlePrintTransactions()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-[#0D47A1] text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Preview</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setVoucherCamOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition-colors cursor-pointer"
-            >
-              <ScanLine className="w-3.5 h-3.5" />
-              <span>Interactive Scan Studio</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const pdf = await buildTransactionsPdf();
-                downloadPdfDirect(pdf);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Low-KB PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const pdf = await buildTransactionsPdf();
-                printPdfDirect(pdf);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5 text-slate-700" />
-              <span>Manual Print</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const pdf = await buildTransactionsPdf();
-                const res = await sharePdfDirect({
-                  pdf,
-                  channel: 'whatsapp',
-                  partyName: partyName || 'Accounts Register',
-                  docNo: activeVoucherNoDisplay,
-                  docLabel: 'Voucher Register',
-                  company,
-                });
-                setVoucherMsg(res.message);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-green-600 hover:bg-green-700 text-white text-xs font-bold transition-colors cursor-pointer"
-            >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>WhatsApp PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={async () => {
-                const pdf = await buildTransactionsPdf();
-                const res = await sharePdfDirect({
-                  pdf,
-                  channel: 'email',
-                  partyName: partyName || 'Accounts Register',
-                  docNo: activeVoucherNoDisplay,
-                  docLabel: 'Voucher Register',
-                  company,
-                });
-                setVoucherMsg(res.message);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer"
-            >
-              <Mail className="w-3.5 h-3.5" />
-              <span>Email PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleClear}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <Eraser className="w-3.5 h-3.5 text-amber-600" />
-              <span>Clear</span>
-            </button>
-          </div>
+          <FoxProVoucherFormBody
+            voucherKind={voucherKind}
+            onChangeVoucherKind={(kind) => {
+              setVoucherKind(kind);
+              if (kind === 'Receipt') {
+                setTxType('Income');
+                if (!partyName.trim()) setLedgerAccount('Customer A/c');
+              } else if (kind === 'Payment') {
+                setTxType('Expense');
+                if (ledgerAccount === 'Customer A/c') setLedgerAccount('Office & Admin A/c');
+              } else {
+                setTxType('Expense');
+              }
+            }}
+            txDate={txDate}
+            onChangeTxDate={setTxDate}
+            voucherNoDisplay={activeVoucherNoDisplay}
+            editingTxId={editingTxId}
+            editingTxCode={editingTxCode}
+            voucherNoOverride={voucherNoOverride}
+            onChangeVoucherNo={(v) =>
+              editingTxId ? setEditingTxCode(v) : setVoucherNoOverride(v)
+            }
+            voucherNoOptions={voucherNoOptions}
+            onRecallVoucherByNo={(vNo) => {
+              const matched = transactions.find(
+                (t) => t.txCode.trim().toUpperCase() === vNo.trim().toUpperCase()
+              );
+              if (matched) handleRectifyVoucher(matched);
+            }}
+            voucherRows={voucherRows}
+            setVoucherRows={setVoucherRows}
+            accountOptions={voucherAccountOptions}
+            chequeNo={chequeNo}
+            setChequeNo={setChequeNo}
+            chequeNoOptions={voucherChequeOptions}
+            narrationText={narrationManual ? narration : autoGeneratedNarration}
+            onChangeNarration={(val) => {
+              setNarrationManual(true);
+              setNarration(val);
+            }}
+            narrationOptions={voucherNarrationOptions}
+            saveVoucherYn={saveVoucherYn}
+            setSaveVoucherYn={setSaveVoucherYn}
+            printAfterSaveYn={printAfterSaveYn}
+            setPrintAfterSaveYn={setPrintAfterSaveYn}
+            multiFieldValues={voucherMultiSelections}
+            onChangeMultiFieldValues={(k, vals) =>
+              setVoucherMultiSelections((prev) => ({ ...prev, [k]: vals }))
+            }
+            onCreateNewLedger={async (name) => {
+              await addDropdownItem(ownerUid, company, 'driverExpenses', name);
+              setLedgerAccount(name);
+              setVoucherMsg(`Created new Ledger "${name}" (saved to Masters).`);
+            }}
+            onPressF2Edit={() => handleRectifyVoucher()}
+            onPressCtrlHomePrint={async () => {
+              const pdf = await buildTransactionsPdf();
+              printPdfDirect(pdf);
+            }}
+            activeBranchCode={activeBranchCode}
+            txType={txType}
+            setTxType={setTxType}
+            ledgerAccount={ledgerAccount}
+            setLedgerAccount={setLedgerAccount}
+            ledgerHeadOptions={ledgerHeadOptions}
+            paymentMode={paymentMode}
+            setPaymentMode={setPaymentMode}
+            paymentModeOptions={PAYMENT_MODE_OPTIONS}
+            partyName={partyName}
+            setPartyName={setPartyName}
+            selectedPartyId={selectedPartyId}
+            setSelectedPartyId={setSelectedPartyId}
+            parties={parties}
+            upiRefId={upiRefId}
+            setUpiRefId={setUpiRefId}
+            utrNo={utrNo}
+            setUtrNo={setUtrNo}
+            referenceNo={referenceNo}
+            setReferenceNo={setReferenceNo}
+            amount={amount}
+            setAmount={setAmount}
+            tdsAmount={tdsAmount}
+            setTdsAmount={setTdsAmount}
+            linkedCnNo={linkedCnNo}
+            onChangeLinkedCnNo={(nextCn) => {
+              setLinkedCnNo(nextCn);
+              if (nextCn && !partyName.trim()) {
+                const lhMatch = lorryHires.find((h) => h.cnNo === nextCn);
+                const cnMatch = consignments.find((c) => c.cnNo === nextCn);
+                const autoParty =
+                  txType === 'Expense'
+                    ? lhMatch?.brokerName || lhMatch?.ownerName || cnMatch?.brokerName || cnMatch?.ownerName
+                    : cnMatch?.billingPartyName || cnMatch?.consignorName;
+                if (autoParty) setPartyName(autoParty);
+              }
+            }}
+            cnVoucherOptions={cnVoucherOptions}
+            partyUnpaidInvoices={partyUnpaidInvoices}
+            selectedInvoiceIds={selectedInvoiceIds}
+            onToggleBillCheckbox={toggleBillCheckbox}
+            onClearSelectedInvoices={() => setSelectedInvoiceIds([])}
+            voucherMsg={voucherMsg}
+            saving={saving}
+            hasTransactions={transactions.length > 0}
+            seeding={seeding}
+            onSeedDemo={handleSeedDemo}
+            onOpenBankImport={() => onOpenTab('bankImport')}
+            voucherOrientation={voucherOrientation}
+            onChangeVoucherOrientation={setVoucherOrientation}
+            onPreviewTransactions={() => void handlePrintTransactions()}
+            onOpenScanStudio={() => setVoucherCamOpen(true)}
+            onDownloadPdf={async () => {
+              const pdf = await buildTransactionsPdf();
+              downloadPdfDirect(pdf);
+            }}
+            onWhatsAppPdf={async () => {
+              const pdf = await buildTransactionsPdf();
+              const res = await sharePdfDirect({
+                pdf,
+                channel: 'whatsapp',
+                partyName: partyName || 'Accounts Register',
+                docNo: activeVoucherNoDisplay,
+                docLabel: 'Voucher Register',
+                company,
+              });
+              setVoucherMsg(res.message);
+            }}
+            onEmailPdf={async () => {
+              const pdf = await buildTransactionsPdf();
+              const res = await sharePdfDirect({
+                pdf,
+                channel: 'email',
+                partyName: partyName || 'Accounts Register',
+                docNo: activeVoucherNoDisplay,
+                docLabel: 'Voucher Register',
+                company,
+              });
+              setVoucherMsg(res.message);
+            }}
+            onClearForm={handleClear}
+            company={company}
+          />
         </form>
       </div>
 

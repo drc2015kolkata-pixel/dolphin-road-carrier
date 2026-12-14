@@ -11,7 +11,7 @@ import {
   extractTrailingSerialNumber,
   getFyShortCode,
   normalizeFyLabel,
-  resolveFinancialYearFromDate,
+  tryResolveFinancialYearFromDate,
 } from './formatters';
 import { loadAllCollectionsFromIdb } from './indexedDbStore';
 import { normalizePartyMatchKey } from './partySeparation';
@@ -58,7 +58,8 @@ function matchesFyScope(
     return normalizeFyLabel(explicitFy) === activeFull;
   }
   if (docDate) {
-    return normalizeFyLabel(resolveFinancialYearFromDate(docDate)) === activeFull;
+    const resolved = tryResolveFinancialYearFromDate(docDate);
+    return Boolean(resolved && normalizeFyLabel(resolved) === activeFull);
   }
   return false;
 }

@@ -23,6 +23,7 @@ import {
 import {
   bulkUpsertDocuments,
   getCollectionSnapshot,
+  getErpAuthHeaders,
   saveSettingsDocument,
 } from './firestoreStore';
 import { loadAllCollectionsFromIdb } from './indexedDbStore';
@@ -773,7 +774,11 @@ export async function runLegacyDataRepairAndMigration(params: {
 
   let serverReachable = false;
   try {
-    const res = await fetch('/api/erp/state', { cache: 'no-store' });
+    const res = await fetch('/api/erp/state', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders(),
+    });
     const ct = res.headers.get('content-type') || '';
     if (res.ok && ct.includes('application/json')) {
       serverReachable = true;

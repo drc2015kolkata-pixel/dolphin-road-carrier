@@ -55,6 +55,8 @@ import {
   isLumpSumRateMode,
   makeSafeDocId,
   normalizeFyLabel,
+  resolveSaveFinancialYear,
+  roundPaise,
   todayISO,
 } from '../lib/formatters';
 import { scanPODDocument } from '../lib/ocrEngine';
@@ -987,6 +989,11 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         linkedCnNos: linkedCnNos.map((c) => c.trim().slice(0, 40)),
       }).slice(0, 50);
 
+      const balPaidNum = roundPaise(Number(balancePaidAmt) || 0);
+      const reconciledBalancePayable = existing?.balancePaid
+        ? 0
+        : Math.max(0, roundPaise(balancePayable - balPaidNum));
+
       await upsertDocument(
         'lorry_hires',
         id,
@@ -994,7 +1001,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           cnNo: cnNo.trim().slice(0, 40),
           linkedCnNos: normalizedAllLinkedCns,
           cnDate,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, cnDate),
           division,
           truckNo: truckNo.trim().toUpperCase().slice(0, 30),
           hasMultiVehicle,
@@ -1057,7 +1064,10 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           advancePaid: totalAdvances,
           extraAdvanceAmt: extraAdvNum,
           commissionAmount: commNum,
-          balancePaidAmt: Number(balancePaidAmt) || 0,
+          balancePaidAmt: balPaidNum,
+          ...(existing?.payInstallments ? { payInstallments: existing.payInstallments } : {}),
+          ...(existing?.advExDate ? { advExDate: existing.advExDate } : {}),
+          payTdsAmt: tdsAmtNum,
           loadingCharge: loadNum,
           unloadingCharge: unloadNum,
           parkingCharge: parkNum,
@@ -1072,7 +1082,8 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           receiptChallanNo: receiptChallanNo.trim(),
           receiptChallanDate: receiptChallanDate.trim(),
           remarks: remarks.trim(),
-          balancePayable,
+          balancePayable: reconciledBalancePayable,
+          paymentDueAmt: reconciledBalancePayable,
           podReceived: existing?.podReceived ?? false,
           podReceiveDate: existing?.podReceiveDate ?? '',
           podImageDataUrl: existing?.podImageDataUrl ?? '',
@@ -1093,7 +1104,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         action: editingHireId ? 'Updated Lorry Hire & Deductions' : 'Created Lorry Hire',
         module: 'Lorry Hire',
         docRefCode: cnNo.trim(),
-        summary: `${truckNo.trim().toUpperCase()} · Gross ₹${formatINR(hireNum)} · Net Payable ₹${formatINR(balancePayable)}`,
+        summary: `${truckNo.trim().toUpperCase()} · Gross ₹${formatINR(hireNum)} · Net Payable ₹${formatINR(reconciledBalancePayable)}`,
         staffCode: activeStaffCode,
         staffName: activeStaffName,
         branchCode: activeBranchCode,
@@ -1233,6 +1244,10 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         company: effectiveCompany,
       });
 
+      const remainingAfterPaid = activePodTarget.balancePaid
+        ? 0
+        : Math.max(0, roundPaise(recomputedNet - Number(activePodTarget.balancePaidAmt || 0)));
+
       await upsertDocument(
         'lorry_hires',
         activePodTarget.id,
@@ -1243,7 +1258,8 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
           shortageDamagePkgs: sdPkgs,
           shortageCharge: sChg,
           damageCharge: dChg,
-          balancePayable: recomputedNet,
+          balancePayable: remainingAfterPaid,
+          paymentDueAmt: remainingAfterPaid,
           podReceived: true,
           podReceiveDate: podDate,
           podImageDataUrl: podImageUrl.slice(0, 440000),
@@ -1272,7 +1288,7 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
         action: 'Verified POD & Reconciled Pkgs',
         module: 'Lorry Hire',
         docRefCode: activePodTarget.cnNo,
-        summary: `POD ${finalTruckNo} · ${podPdf.fileName} · Deliv ${dPkgs}/${bPkgs} Pkgs (${sdPkgs} Short/Dmg) · Net ₹${formatINR(recomputedNet)}`,
+        summary: `POD ${finalTruckNo} · ${podPdf.fileName} · Deliv ${dPkgs}/${bPkgs} Pkgs (${sdPkgs} Short/Dmg) · Net ₹${formatINR(remainingAfterPaid)}`,
         staffCode: activeStaffCode,
         staffName: activeStaffName,
         branchCode: activeBranchCode,
@@ -1302,12 +1318,17 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
     if (!payTarget.podReceived || !payTarget.podReceiveDate || !payTarget.podFileName) {
       return;
     }
+    const settledAmt = roundPaise(Number(payTarget.balancePayable || 0));
+    const nextBalancePaidAmt = roundPaise(Number(payTarget.balancePaidAmt || 0) + settledAmt);
     await upsertDocument(
       'lorry_hires',
       payTarget.id,
       {
         balancePaid: true,
+        balancePaidAmt: nextBalancePaidAmt,
         balancePaidDate: payDate,
+        balancePayable: 0,
+        paymentDueAmt: 0,
         paymentMode: payMode,
         paymentRef: payRef.trim(),
       },
@@ -1321,11 +1342,11 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
       {
         txCode,
         txDate: payDate,
-        financialYear: normalizeFyLabel(activeFy),
+        financialYear: resolveSaveFinancialYear(activeFy, payDate),
         txType: 'Expense',
         ledgerAccount: 'Lorry Hire Payable A/c',
         partyName: payTarget.ownerName || payTarget.brokerName || payTarget.truckNo,
-        amount: payTarget.balancePayable,
+        amount: settledAmt,
         narration: `Balance Lorry Hire Paid after POD (${payTarget.cnNo} · ${payTarget.truckNo})`,
         paymentMode: payMode,
         referenceNo: payRef.trim(),
@@ -1857,21 +1878,26 @@ const LorryHirePodModuleInner: React.FC<LorryHirePodModuleProps> = ({
   const podDeliveredNum = podDeliveredPkgs === '' ? podBookedNum : Number(podDeliveredPkgs) || 0;
   const podShortDamaged = Math.max(0, podBookedNum - podDeliveredNum);
   const podPreviewNet = activePodTarget
-    ? computeLorryNetPayable({
-        hireAmount: Number(activePodTarget.hireAmount || 0),
-        advancePaid: Number(activePodTarget.advancePaid || 0),
-        extraAdvanceAmt: Number(activePodTarget.extraAdvanceAmt || 0),
-        commissionAmount: Number(activePodTarget.commissionAmount || 0),
-        loadingCharge: Number(activePodTarget.loadingCharge || 0),
-        unloadingCharge: Number(activePodTarget.unloadingCharge || 0),
-        parkingCharge: Number(activePodTarget.parkingCharge || 0),
-        kataCharge: Number(activePodTarget.kataCharge || 0),
-        detentionCharge: Number(activePodTarget.detentionCharge || 0),
-        haltingCharge: Number(activePodTarget.haltingCharge || 0),
-        shortageCharge: Number(podShortageCharge) || 0,
-        damageCharge: Number(podDamageCharge) || 0,
-        tdsAmount: Number(activePodTarget.tdsAmount || 0),
-      }).balancePayable
+    ? Math.max(
+        0,
+        roundPaise(
+          computeLorryNetPayable({
+            hireAmount: Number(activePodTarget.hireAmount || 0),
+            advancePaid: Number(activePodTarget.advancePaid || 0),
+            extraAdvanceAmt: Number(activePodTarget.extraAdvanceAmt || 0),
+            commissionAmount: Number(activePodTarget.commissionAmount || 0),
+            loadingCharge: Number(activePodTarget.loadingCharge || 0),
+            unloadingCharge: Number(activePodTarget.unloadingCharge || 0),
+            parkingCharge: Number(activePodTarget.parkingCharge || 0),
+            kataCharge: Number(activePodTarget.kataCharge || 0),
+            detentionCharge: Number(activePodTarget.detentionCharge || 0),
+            haltingCharge: Number(activePodTarget.haltingCharge || 0),
+            shortageCharge: Number(podShortageCharge) || 0,
+            damageCharge: Number(podDamageCharge) || 0,
+            tdsAmount: Number(activePodTarget.tdsAmount || 0),
+          }).balancePayable - Number(activePodTarget.balancePaidAmt || 0)
+        )
+      )
     : 0;
 
   return (

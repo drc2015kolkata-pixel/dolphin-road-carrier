@@ -55,6 +55,11 @@ import { GstinInputField } from './GstinInputField';
 import { playAlertBeep, playVerifiedBeep } from '../lib/audioFeedback';
 import { PinCountryInputs, useAutoPinLookup } from './CityPinCountryAutoFill';
 import { SupportedCountry } from '../lib/postalPinLookup';
+import {
+  validateLogisticsDriverInput,
+  validateLogisticsPartyInput,
+  validateLogisticsVehicleInput,
+} from '../lib/masterValidation';
 
 interface LogisticsMastersDrivePanelProps {
   divisionMode?: LogisticsDivisionCode;
@@ -162,39 +167,50 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const handleSaveParty = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pName.trim()) return;
-    const normGstin = pGstin.trim().toUpperCase();
-    if (normGstin) {
-      const gstCheck = validateIndianGstin(normGstin);
-      if (!gstCheck.valid) {
-        playAlertBeep();
-        setDriveStatus(`Blocked Save: Party GSTIN invalid — ${gstCheck.error}`);
-        return;
-      }
+    const validation = validateLogisticsPartyInput({
+      existingParties: parties,
+      name: pName,
+      transportName: pTransportName,
+      partyType: pType,
+      gstin: pGstin,
+      pan: pPan,
+      aadhaarNo: pAadhaar,
+      phone: pPhone,
+      email: pEmail,
+      address: pAddress,
+      city: pCity,
+      pinCode: pPinCode,
+      country: pCountry,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setDriveStatus(`Blocked Save (${divisionMeta.shortLabel} Party): ${validation.errors.join(' · ')}`);
+      return;
     }
-    const inferredState = inferGstStateCodeAndName({ gstin: normGstin, address: pAddress.trim() });
+    const norm = validation.normalized;
+    const inferredState = inferGstStateCodeAndName({ gstin: norm.gstin, address: norm.address });
     const finalStateCode = (pStateCode || inferredState.code || '').trim();
     const matchedOpt = GST_STATE_CODE_OPTIONS.find((s) => s.code === finalStateCode);
     const finalStateName = pStateName.trim() || matchedOpt?.name || inferredState.name || '';
-    const derivedPan = pPan.trim().toUpperCase() || (normGstin.length >= 12 ? normGstin.slice(2, 12) : '');
     const id = makeDivisionDocId(divisionMode, 'lpty');
     await upsertDocument(
       'logistics_parties',
       id,
       {
-        name: pName.trim(),
-        ...(pTransportName.trim() ? { transportName: pTransportName.trim() } : {}),
+        name: norm.name,
+        ...(norm.transportName ? { transportName: norm.transportName } : {}),
         partyType: pType,
-        gstin: normGstin,
-        ...(derivedPan ? { pan: derivedPan } : {}),
-        ...(pAadhaar.trim() ? { aadhaarNo: pAadhaar.trim() } : {}),
-        phone: pPhone.trim(),
-        address: pAddress.trim(),
-        ...(pCity.trim() ? { city: pCity.trim() } : {}),
+        gstin: norm.gstin,
+        ...(norm.pan ? { pan: norm.pan } : {}),
+        ...(norm.aadhaarNo ? { aadhaarNo: norm.aadhaarNo } : {}),
+        phone: norm.phone,
+        address: norm.address,
+        ...(norm.city ? { city: norm.city } : {}),
         ...(finalStateCode ? { stateCode: finalStateCode, gstStateCode: finalStateCode } : {}),
         ...(finalStateName ? { stateName: finalStateName, gstStateName: finalStateName } : {}),
-        pinCode: pPinCode.trim(),
+        pinCode: norm.pinCode,
         country: pCountry,
-        email: pEmail.trim(),
+        email: norm.email,
         branchCode: branch,
         openingBalance: 0,
         currentBalance: 0,
@@ -203,6 +219,8 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
       },
       true
     );
+    playVerifiedBeep();
+    setDriveStatus(`Saved ${divisionMeta.shortLabel} Party "${norm.name}" (${pType}).`);
     setPName('');
     setPTransportName('');
     setPGstin('');
@@ -219,20 +237,38 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!vTruckNo.trim() || !vOwner.trim()) return;
+    const validation = validateLogisticsVehicleInput({
+      existingVehicles: vehicles,
+      truckNo: vTruckNo,
+      ownerName: vOwner,
+      ownerPhone: vPhone,
+      vehicleType: vType,
+      vehicleMake: vMake,
+      bodyType: vBodyType,
+      vehicleColor: vColor,
+      engineNo: vEngine,
+      chassisNo: vChassis,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setDriveStatus(`Blocked Save (Logistics Vehicle): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const id = makeDivisionDocId(divisionMode, 'lveh');
     await upsertDocument(
       'logistics_vehicles',
       id,
       {
-        truckNo: vTruckNo.trim().toUpperCase(),
-        vehicleMake: vMake.trim(),
-        bodyType: vBodyType.trim(),
-        vehicleColor: vColor.trim(),
-        vehicleType: vType.trim() || vBodyType.trim(),
-        ownerName: vOwner.trim(),
-        ownerPhone: vPhone.trim(),
-        ...(vEngine.trim() ? { engineNo: vEngine.trim().toUpperCase() } : {}),
-        ...(vChassis.trim() ? { chassisNo: vChassis.trim().toUpperCase() } : {}),
+        truckNo: norm.truckNo,
+        vehicleMake: norm.vehicleMake,
+        bodyType: norm.bodyType,
+        vehicleColor: norm.vehicleColor,
+        vehicleType: norm.vehicleType || norm.bodyType,
+        ownerName: norm.ownerName,
+        ownerPhone: norm.ownerPhone,
+        ...(norm.engineNo ? { engineNo: norm.engineNo } : {}),
+        ...(norm.chassisNo ? { chassisNo: norm.chassisNo } : {}),
         fitnessExpiry: vFit,
         insuranceExpiry: vIns,
         permitExpiry: vPermit,
@@ -243,6 +279,8 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
       },
       true
     );
+    playVerifiedBeep();
+    setDriveStatus(`Saved Logistics Vehicle "${norm.truckNo}".`);
     setVTruckNo('');
     setVMake('');
     setVColor('');
@@ -255,26 +293,47 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
   const handleSaveDriver = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!dName.trim() || !dDlNo.trim()) return;
+    const validation = validateLogisticsDriverInput({
+      existingDrivers: drivers,
+      name: dName,
+      fatherName: dFatherName,
+      dlNo: dDlNo,
+      dlExpiry: dDlExp,
+      phone: dPhone,
+      address: dAddr,
+      pinCode: dPinCode,
+      country: dCountry,
+      aadhaarNo: dAadhaar,
+      panNo: dPan,
+    });
+    if (!validation.ok || !validation.normalized) {
+      playAlertBeep();
+      setDriveStatus(`Blocked Save (${divisionMeta.shortLabel} Driver): ${validation.errors.join(' · ')}`);
+      return;
+    }
+    const norm = validation.normalized;
     const id = makeDivisionDocId(divisionMode, 'ldrv');
     await upsertDocument(
       'logistics_drivers',
       id,
       {
-        name: dName.trim(),
-        ...(dFatherName.trim() ? { fatherName: dFatherName.trim() } : {}),
-        dlNo: dDlNo.trim().toUpperCase(),
-        dlExpiry: dDlExp,
-        phone: dPhone.trim(),
-        ...(dAadhaar.trim() ? { aadhaarNo: dAadhaar.trim() } : {}),
-        ...(dPan.trim() ? { panNo: dPan.trim().toUpperCase() } : {}),
-        address: dAddr.trim(),
-        pinCode: dPinCode.trim(),
+        name: norm.name,
+        ...(norm.fatherName ? { fatherName: norm.fatherName } : {}),
+        dlNo: norm.dlNo,
+        dlExpiry: norm.dlExpiry,
+        phone: norm.phone,
+        ...(norm.aadhaarNo ? { aadhaarNo: norm.aadhaarNo } : {}),
+        ...(norm.panNo ? { panNo: norm.panNo } : {}),
+        address: norm.address,
+        pinCode: norm.pinCode,
         country: dCountry,
         branchCode: branch,
         ownerUid,
       },
       true
     );
+    playVerifiedBeep();
+    setDriveStatus(`Saved ${divisionMeta.shortLabel} Driver "${norm.name}".`);
     setDName('');
     setDFatherName('');
     setDDlNo('');
@@ -449,6 +508,25 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
               );
             })}
           </div>
+
+          {driveStatus && (
+            <div
+              className={`px-3 py-2 rounded-lg border text-xs font-bold flex items-center justify-between gap-2 ${
+                /^Blocked\b/i.test(driveStatus)
+                  ? 'bg-red-50 border-red-300 text-red-900'
+                  : 'bg-teal-50 border-teal-200 text-teal-900'
+              }`}
+            >
+              <span>{driveStatus}</span>
+              <button
+                type="button"
+                onClick={() => setDriveStatus(null)}
+                className="text-[11px] font-extrabold underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
           {masterTab === 'parties' && (
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -782,8 +860,17 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                           <td className="px-3 py-2 text-right">
                             <button
                               type="button"
-                              onClick={() => removeDocument('logistics_vehicles', v.id)}
+                              onClick={() =>
+                                onShowConfirm({
+                                  title: `Delete Vehicle ${v.truckNo}?`,
+                                  description: 'Removes vehicle from isolated Logistics Masters.',
+                                  confirmLabel: 'Delete',
+                                  variant: 'danger',
+                                  onConfirm: () => removeDocument('logistics_vehicles', v.id),
+                                })
+                              }
                               className="p-1.5 rounded bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
+                              title="Delete Vehicle"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -910,8 +997,17 @@ export const LogisticsMastersDrivePanel: React.FC<LogisticsMastersDrivePanelProp
                           <td className="px-3 py-2 text-right">
                             <button
                               type="button"
-                              onClick={() => removeDocument('logistics_drivers', dr.id)}
+                              onClick={() =>
+                                onShowConfirm({
+                                  title: `Delete Driver ${dr.name}?`,
+                                  description: 'Removes driver from isolated Logistics Masters.',
+                                  confirmLabel: 'Delete',
+                                  variant: 'danger',
+                                  onConfirm: () => removeDocument('logistics_drivers', dr.id),
+                                })
+                              }
                               className="p-1.5 rounded bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
+                              title="Delete Driver"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>

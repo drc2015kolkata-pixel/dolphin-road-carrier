@@ -291,6 +291,13 @@ function unionMergeArrayRecords(localArr: unknown[], remoteArr: unknown[]): unkn
           rec.quotationNo ||
           rec.docketNo ||
           rec.manifestNo ||
+          rec.txCode ||
+          rec.receiptNo ||
+          rec.docNo ||
+          rec.staffCode ||
+          rec.vehicleNo ||
+          rec.truckNo ||
+          rec.panNo ||
           rec.name ||
           `${source}_${idx}`
       ).trim() || `${source}_${idx}`;
@@ -335,9 +342,11 @@ export function unionMergeBackupBundles(
     ['lorryHires', ['lorryHires', 'lorry_hires']],
     ['transactions', ['transactions']],
     ['declarations', ['declarations']],
+    ['tripExpenses', ['tripExpenses', 'trip_expenses']],
     ['bankReceipts', ['bankReceipts', 'bank_receipts']],
     ['staffCommissions', ['staffCommissions', 'staff_commissions']],
     ['staffAccounts', ['staffAccounts', 'staff_accounts']],
+    ['counters', ['counters']],
     ['logisticsParties', ['logisticsParties', 'logistics_parties']],
     ['logisticsVehicles', ['logisticsVehicles', 'logistics_vehicles']],
     ['logisticsDrivers', ['logisticsDrivers', 'logistics_drivers']],
@@ -1907,10 +1916,17 @@ function resolveRecordShortFy(rec: Record<string, unknown>, fallbackShortFy: str
   }
   const dateDerived =
     deriveShortFyFromIsoDate(rec.lrDate) ||
+    deriveShortFyFromIsoDate(rec.cnDate) ||
     deriveShortFyFromIsoDate(rec.invoiceDate) ||
     deriveShortFyFromIsoDate(rec.quotationDate) ||
     deriveShortFyFromIsoDate(rec.challanDate) ||
     deriveShortFyFromIsoDate(rec.hireDate) ||
+    deriveShortFyFromIsoDate(rec.txDate) ||
+    deriveShortFyFromIsoDate(rec.receiptDate) ||
+    deriveShortFyFromIsoDate(rec.docketDate) ||
+    deriveShortFyFromIsoDate(rec.manifestDate) ||
+    deriveShortFyFromIsoDate(rec.docDate) ||
+    deriveShortFyFromIsoDate(rec.voucherDate) ||
     deriveShortFyFromIsoDate(rec.date) ||
     deriveShortFyFromIsoDate(rec.declarationDate);
   return dateDerived || fallbackShortFy;
@@ -2085,8 +2101,13 @@ export async function syncStructuredDriveHierarchyBackup(params: {
     'lorryHires',
     'transactions',
     'declarations',
+    'tripExpenses',
     'bankReceipts',
     'staffCommissions',
+    'logisticsDockets',
+    'logisticsManifests',
+    'logisticsInvoices',
+    'logisticsLedgers',
   ] as const;
 
   const fyBuckets = new Map<string, Record<string, Array<Record<string, unknown>>>>();
@@ -2166,6 +2187,26 @@ export async function syncStructuredDriveHierarchyBackup(params: {
       totalRecords: totalInFy,
     });
   }
+
+  const mastersVaultPayload = {
+    schema: 'DRC_STRUCTURED_MASTERS_VAULT_V1',
+    parties,
+    company: companyObj,
+    staffAccounts: Array.isArray(bundle.staffAccounts) ? bundle.staffAccounts : [],
+    logisticsParties: Array.isArray(bundle.logisticsParties) ? bundle.logisticsParties : [],
+    logisticsVehicles: Array.isArray(bundle.logisticsVehicles) ? bundle.logisticsVehicles : [],
+    logisticsDrivers: Array.isArray(bundle.logisticsDrivers) ? bundle.logisticsDrivers : [],
+    counters: Array.isArray(bundle.counters) ? bundle.counters : [],
+    exportedAt: new Date().toISOString(),
+  };
+  const sealedMastersVault = await sealBackupPayloadWithSha256(mastersVaultPayload, sealOwner);
+  const mastersVaultRes = await uploadPlainJsonFileToFolder(
+    accessToken,
+    dataFilesRootId,
+    'DRC_Masters_Vault.json',
+    sealedMastersVault.sealedPayload
+  );
+  uploadedFiles.push({ folder: 'Data_Files', id: mastersVaultRes.id, name: mastersVaultRes.name });
 
   const indexRes = await uploadPlainJsonFileToFolder(
     accessToken,
@@ -2270,6 +2311,12 @@ export async function restoreStructuredDriveHierarchyBackup(params: {
     vehicles,
     parties: unionMergeArrayRecords(owners, brokers),
   };
+  const mastersVaultDoc = await downloadJsonFromFolder(dataFilesRootId, 'DRC_Masters_Vault.json').catch(
+    () => null
+  );
+  if (mastersVaultDoc) {
+    mergedBundle = unionMergeBackupBundles(mergedBundle, mastersVaultDoc);
+  }
   const restoredFyFolders: string[] = [];
 
   for (const sf of sortedFySubfolders) {
@@ -2286,14 +2333,22 @@ export async function restoreStructuredDriveHierarchyBackup(params: {
     (Array.isArray(mergedBundle.quotations) ? mergedBundle.quotations.length : 0) +
     (Array.isArray(mergedBundle.lorryHires) ? mergedBundle.lorryHires.length : 0) +
     (Array.isArray(mergedBundle.transactions) ? mergedBundle.transactions.length : 0) +
-    (Array.isArray(mergedBundle.declarations) ? mergedBundle.declarations.length : 0);
+    (Array.isArray(mergedBundle.declarations) ? mergedBundle.declarations.length : 0) +
+    (Array.isArray(mergedBundle.tripExpenses) ? mergedBundle.tripExpenses.length : 0) +
+    (Array.isArray(mergedBundle.bankReceipts) ? mergedBundle.bankReceipts.length : 0) +
+    (Array.isArray(mergedBundle.staffCommissions) ? mergedBundle.staffCommissions.length : 0) +
+    (Array.isArray(mergedBundle.logisticsDockets) ? mergedBundle.logisticsDockets.length : 0) +
+    (Array.isArray(mergedBundle.logisticsManifests) ? mergedBundle.logisticsManifests.length : 0) +
+    (Array.isArray(mergedBundle.logisticsInvoices) ? mergedBundle.logisticsInvoices.length : 0) +
+    (Array.isArray(mergedBundle.logisticsLedgers) ? mergedBundle.logisticsLedgers.length : 0);
 
   if (
     drivers.length === 0 &&
     owners.length === 0 &&
     brokers.length === 0 &&
     vehicles.length === 0 &&
-    totalTxDocs === 0
+    totalTxDocs === 0 &&
+    !(Array.isArray(mergedBundle.parties) && mergedBundle.parties.length > 0)
   ) {
     return null;
   }

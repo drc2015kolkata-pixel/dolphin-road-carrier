@@ -1,11 +1,15 @@
 import express, { type Request, type Response } from 'express';
+import { execFile } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+const execFileAsync = promisify(execFile);
 
 dotenv.config();
 
@@ -209,11 +213,75 @@ function createEmptyDb(): ErpDbSchema {
 let erpDb: ErpDbSchema = createEmptyDb();
 let persistChain: Promise<void> = Promise.resolve();
 let mutationQueue: Promise<unknown> = Promise.resolve();
-const sseClients = new Set<Response>();
+const sseClients = new Map<Response, boolean>();
 
-function getPublicErpState(): Omit<ErpDbSchema, 'adminCredentials'> {
-  const { adminCredentials: _secret, ...publicState } = erpDb;
-  return publicState;
+function hashPasswordScrypt(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function constantTimeShaEqual(aStr: string, bStr: string): boolean {
+  const da = crypto.createHash('sha256').update(aStr, 'utf8').digest();
+  const db = crypto.createHash('sha256').update(bStr, 'utf8').digest();
+  return crypto.timingSafeEqual(da, db);
+}
+
+function verifyStoredSecret(candidate: string, stored: string): boolean {
+  const cleanCandidate = String(candidate || '');
+  const cleanStored = String(stored || '');
+  if (!cleanCandidate || !cleanStored) return false;
+  if (cleanStored.startsWith('scrypt$')) {
+    const parts = cleanStored.split('$');
+    if (parts.length !== 3) return false;
+    const [, salt, hashHex] = parts;
+    if (!salt || !hashHex) return false;
+    try {
+      const expectedBuf = Buffer.from(hashHex, 'hex');
+      const actualBuf = crypto.scryptSync(cleanCandidate, salt, expectedBuf.length);
+      return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
+    } catch {
+      return false;
+    }
+  }
+  return constantTimeShaEqual(cleanCandidate, cleanStored);
+}
+
+function sanitizeDocForRole(col: CollectionKey, docItem: ErpDoc, isMasterAdmin: boolean): ErpDoc {
+  if (isMasterAdmin) return docItem;
+  if (col === 'staff_accounts') {
+    const { pinHash: _redactedPin, ...rest } = docItem;
+    return { ...rest, pinHash: '' };
+  }
+  if (col === 'settings') {
+    const next: ErpDoc = { ...docItem };
+    if (next.whatsappCloud && typeof next.whatsappCloud === 'object') {
+      const wc = { ...(next.whatsappCloud as Record<string, unknown>) };
+      if ('accessToken' in wc) wc.accessToken = '';
+      next.whatsappCloud = wc;
+    }
+    if (next.bankApiConfig && typeof next.bankApiConfig === 'object') {
+      const bc = { ...(next.bankApiConfig as Record<string, unknown>) };
+      if ('apiKey' in bc) bc.apiKey = '';
+      if ('clientSecret' in bc) bc.clientSecret = '';
+      if ('password' in bc) bc.password = '';
+      next.bankApiConfig = bc;
+    }
+    return next;
+  }
+  return docItem;
+}
+
+function getPublicErpState(isMasterAdmin = false): Omit<ErpDbSchema, 'adminCredentials'> {
+  const { adminCredentials: _secret, ...rest } = erpDb;
+  if (isMasterAdmin) {
+    return rest;
+  }
+  return {
+    ...rest,
+    staff_accounts: rest.staff_accounts.map((docItem) => sanitizeDocForRole('staff_accounts', docItem, false)),
+    settings: rest.settings.map((docItem) => sanitizeDocForRole('settings', docItem, false)),
+  };
 }
 
 function loadDbFromDisk(): void {
@@ -223,12 +291,14 @@ function loadDbFromDisk(): void {
     }
     if (!fs.existsSync(DB_FILE)) {
       erpDb = createEmptyDb();
+      erpDb.adminCredentials.password = hashPasswordScrypt(erpDb.adminCredentials.password);
       fs.writeFileSync(DB_FILE, JSON.stringify(erpDb, null, 2), 'utf8');
       return;
     }
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     const parsed = JSON.parse(raw) as Partial<ErpDbSchema>;
     const base = createEmptyDb();
+    let migratedAdminHash = false;
     if (
       parsed.adminCredentials &&
       typeof parsed.adminCredentials.userId === 'string' &&
@@ -236,10 +306,16 @@ function loadDbFromDisk(): void {
       typeof parsed.adminCredentials.password === 'string' &&
       parsed.adminCredentials.password.trim()
     ) {
+      const storedPwd = parsed.adminCredentials.password;
+      const hashedPwd = storedPwd.startsWith('scrypt$')
+        ? storedPwd
+        : ((migratedAdminHash = true), hashPasswordScrypt(storedPwd));
       base.adminCredentials = {
         userId: parsed.adminCredentials.userId.trim(),
-        password: parsed.adminCredentials.password,
+        password: hashedPwd,
       };
+    } else {
+      base.adminCredentials.password = hashPasswordScrypt(base.adminCredentials.password);
     }
     for (const key of VALID_COLLECTIONS) {
       if (Array.isArray(parsed[key])) {
@@ -258,9 +334,13 @@ function loadDbFromDisk(): void {
       }));
     }
     erpDb = base;
+    if (migratedAdminHash) {
+      fs.writeFileSync(DB_FILE, JSON.stringify(erpDb, null, 2), 'utf8');
+    }
   } catch (err) {
     console.error('Failed to load ERP DB from disk, starting with fresh defaults:', err);
     erpDb = createEmptyDb();
+    erpDb.adminCredentials.password = hashPasswordScrypt(erpDb.adminCredentials.password);
   }
 }
 
@@ -292,11 +372,15 @@ function runAtomicMutation<T>(fn: () => Promise<T> | T): Promise<T> {
   return next;
 }
 
-function broadcastEvent(payload: unknown): void {
-  const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
-  for (const client of sseClients) {
+function broadcastEvent(buildPayload: (isMasterAdmin: boolean) => unknown): void {
+  let adminStr: string | null = null;
+  let staffStr: string | null = null;
+  for (const [client, isAdmin] of sseClients.entries()) {
     try {
-      client.write(dataStr);
+      const payloadStr = isAdmin
+        ? (adminStr ??= `data: ${JSON.stringify(buildPayload(true))}\n\n`)
+        : (staffStr ??= `data: ${JSON.stringify(buildPayload(false))}\n\n`);
+      client.write(payloadStr);
     } catch {
       sseClients.delete(client);
     }
@@ -305,11 +389,11 @@ function broadcastEvent(payload: unknown): void {
 
 function broadcastCollections(collections: CollectionKey[]): void {
   for (const col of collections) {
-    broadcastEvent({
+    broadcastEvent((isAdmin) => ({
       type: 'collection',
       collection: col,
-      items: erpDb[col],
-    });
+      items: erpDb[col].map((d) => sanitizeDocForRole(col, d, isAdmin)),
+    }));
   }
 }
 
@@ -379,15 +463,164 @@ app.get('/api/version', (_req, res) => {
   });
 });
 
+const ERP_SESSION_COOKIE_NAME = 'drc_erp_session';
+
+interface ErpAuthContext {
+  uid: string;
+  role: string;
+  isMasterAdmin: boolean;
+  staffCode?: string;
+  branchCode: string;
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const raw = String(req.headers.cookie || '');
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const k = part.slice(0, eq).trim();
+    const v = part.slice(eq + 1).trim();
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function issueErpSessionToken(ctx: ErpAuthContext): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      uid: ctx.uid,
+      role: ctx.isMasterAdmin ? 'master_admin' : ctx.role,
+      isMasterAdmin: ctx.isMasterAdmin,
+      staffCode: ctx.staffCode || ctx.uid,
+      branchCode: ctx.branchCode || 'ALL',
+      iat: Date.now(),
+      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', serverAiConfig.signingSecret)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyErpSessionToken(token: string | undefined): ErpAuthContext | null {
+  if (!token || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.', 2);
+  if (!payload || !sig) return null;
+  try {
+    const expectedSig = crypto
+      .createHmac('sha256', serverAiConfig.signingSecret)
+      .update(payload)
+      .digest('base64url');
+    const a = Buffer.from(sig, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      uid?: string;
+      role?: string;
+      isMasterAdmin?: boolean;
+      staffCode?: string;
+      branchCode?: string;
+      exp?: number;
+    };
+    if (typeof decoded.exp !== 'number' || decoded.exp <= Date.now()) return null;
+    const isAdmin = decoded.isMasterAdmin === true || decoded.role === 'master_admin';
+    return {
+      uid: String(decoded.uid || 'operator'),
+      role: String(decoded.role || (isAdmin ? 'Admin' : 'Staff')),
+      isMasterAdmin: isAdmin,
+      staffCode: decoded.staffCode ? String(decoded.staffCode) : undefined,
+      branchCode: String(decoded.branchCode || 'ALL'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function setErpSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${ERP_SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=2592000',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearErpSessionCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [
+    `${ERP_SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (isHttps) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function resolveErpAuth(req: Request): ErpAuthContext | null {
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const bearerCtx = verifyErpSessionToken(authHeader.slice(7).trim());
+    if (bearerCtx) return bearerCtx;
+  }
+  const cookies = parseCookies(req);
+  if (cookies[ERP_SESSION_COOKIE_NAME]) {
+    return verifyErpSessionToken(cookies[ERP_SESSION_COOKIE_NAME]);
+  }
+  return null;
+}
+
+function requireErpAuth(req: Request, res: Response): ErpAuthContext | null {
+  const ctx = resolveErpAuth(req);
+  if (!ctx) {
+    res.status(401).json({ erpAuth: true, error: 'Authentication required. Please sign in.' });
+    return null;
+  }
+  return ctx;
+}
+
+function requireMasterAdmin(req: Request, res: Response): ErpAuthContext | null {
+  const ctx = requireErpAuth(req, res);
+  if (!ctx) return null;
+  if (!ctx.isMasterAdmin) {
+    res.status(403).json({ erpAuth: true, error: 'Master Admin authorization required for this action.' });
+    return null;
+  }
+  return ctx;
+}
+
 app.get('/api/erp/auth/config', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const { userId, password } = erpDb.adminCredentials;
-  const isDefaultAdmin = userId.toLowerCase() === 'admin' && password === 'admin123';
+  const isDefaultAdmin = userId.toLowerCase() === 'admin' && verifyStoredSecret('admin123', password);
   res.json({
     ok: true,
     isDefaultAdmin,
     adminUserIdHint: userId,
   });
+});
+
+app.post('/api/erp/auth/logout', (req, res) => {
+  clearErpSessionCookie(req, res);
+  res.json({ ok: true });
 });
 
 app.post('/api/erp/auth/login', (req, res) => {
@@ -403,16 +636,17 @@ app.post('/api/erp/auth/login', (req, res) => {
   // Master Admin Credentials (default: admin / admin123; customizable in Settings)
   const adminCreds = erpDb.adminCredentials;
   if (cleanUserId.toLowerCase() === adminCreds.userId.toLowerCase()) {
-    if (cleanPassword !== adminCreds.password) {
+    if (!verifyStoredSecret(cleanPassword, adminCreds.password)) {
       res.status(401).json({
         erpAuth: true,
-        error:
-          adminCreds.password === 'admin123'
-            ? 'Invalid password for Master Admin (default: admin123).'
-            : 'Invalid password for Master Admin.',
+        error: verifyStoredSecret('admin123', adminCreds.password)
+          ? 'Invalid password for Master Admin (default: admin123).'
+          : 'Invalid password for Master Admin.',
       });
       return;
     }
+    const adminToken = issueAdminToken(adminCreds.userId);
+    setErpSessionCookie(req, res, adminToken);
     res.json({
       ok: true,
       erpAuth: true,
@@ -425,7 +659,8 @@ app.post('/api/erp/auth/login', (req, res) => {
         workspaceUid: 'drc_master_workspace',
         staffAccount: null,
         loggedInAt: Date.now(),
-        adminToken: issueAdminToken(adminCreds.userId),
+        adminToken,
+        sessionToken: adminToken,
       },
     });
     return;
@@ -452,13 +687,25 @@ app.post('/api/erp/auth/login', (req, res) => {
     return;
   }
 
-  if (String(matchedStaff.pinHash || '') !== cleanPassword) {
+  if (!verifyStoredSecret(cleanPassword, String(matchedStaff.pinHash || ''))) {
     res.status(401).json({
       erpAuth: true,
       error: 'Incorrect password for this Staff User ID.',
     });
     return;
   }
+
+  const isStaffAdmin = matchedStaff.role === 'Admin';
+  const staffToken = issueErpSessionToken({
+    uid: String(matchedStaff.staffCode),
+    role: String(matchedStaff.role || 'Staff'),
+    isMasterAdmin: isStaffAdmin,
+    staffCode: String(matchedStaff.staffCode),
+    branchCode: String(matchedStaff.branchCode || 'ALL'),
+  });
+  setErpSessionCookie(req, res, staffToken);
+
+  const safeStaff = sanitizeDocForRole('staff_accounts', matchedStaff, false);
 
   res.json({
     ok: true,
@@ -467,22 +714,47 @@ app.post('/api/erp/auth/login', (req, res) => {
       userId: String(matchedStaff.staffCode),
       displayName: String(matchedStaff.displayName || matchedStaff.staffCode),
       role: String(matchedStaff.role || 'Staff'),
-      isMasterAdmin: matchedStaff.role === 'Admin',
+      isMasterAdmin: isStaffAdmin,
       branchCode: String(matchedStaff.branchCode || 'ALL'),
       workspaceUid: 'drc_master_workspace',
-      staffAccount: matchedStaff,
+      staffAccount: safeStaff,
       loggedInAt: Date.now(),
+      sessionToken: staffToken,
+      ...(isStaffAdmin ? { adminToken: staffToken } : {}),
     },
   });
 });
 
-app.post('/api/erp/auth/reset-admin-default', async (_req, res) => {
+app.post('/api/erp/auth/reset-admin-default', async (req, res) => {
+  const isDefaultAlready =
+    erpDb.adminCredentials.userId.toLowerCase() === 'admin' &&
+    verifyStoredSecret('admin123', erpDb.adminCredentials.password);
+  const authCtx = resolveErpAuth(req);
+
+  if (authCtx && !authCtx.isMasterAdmin) {
+    res.status(403).json({
+      erpAuth: true,
+      error: 'Master Admin authorization required to reset Admin credentials.',
+    });
+    return;
+  }
+
+  if (!isDefaultAlready && !(authCtx && authCtx.isMasterAdmin)) {
+    res.status(403).json({
+      erpAuth: true,
+      error:
+        'Custom Master Admin password is active. Sign in as Master Admin to reset credentials, or remove adminCredentials on host storage.',
+    });
+    return;
+  }
+
   const session = await runAtomicMutation(async () => {
     erpDb.adminCredentials = {
       userId: 'admin',
-      password: 'admin123',
+      password: hashPasswordScrypt('admin123'),
     };
     await queueDiskPersist();
+    const token = issueAdminToken('admin');
     return {
       userId: 'admin',
       displayName: 'Master Admin',
@@ -492,14 +764,19 @@ app.post('/api/erp/auth/reset-admin-default', async (_req, res) => {
       workspaceUid: 'drc_master_workspace',
       staffAccount: null,
       loggedInAt: Date.now(),
-      adminToken: issueAdminToken('admin'),
+      adminToken: token,
+      sessionToken: token,
     };
   });
 
+  setErpSessionCookie(req, res, session.adminToken);
   res.json({ ok: true, erpAuth: true, session });
 });
 
 app.post('/api/erp/auth/update-admin', async (req, res) => {
+  const authCtx = requireMasterAdmin(req, res);
+  if (!authCtx) return;
+
   const { currentPassword, newUserId, newPassword } = (req.body || {}) as {
     currentPassword?: string;
     newUserId?: string;
@@ -527,7 +804,7 @@ app.post('/api/erp/auth/update-admin', async (req, res) => {
 
   try {
     const updatedSession = await runAtomicMutation(async () => {
-      if (currPwd !== erpDb.adminCredentials.password) {
+      if (!verifyStoredSecret(currPwd, erpDb.adminCredentials.password)) {
         throw new Error('Current Master Admin password is incorrect.');
       }
 
@@ -540,10 +817,11 @@ app.post('/api/erp/auth/update-admin', async (req, res) => {
 
       erpDb.adminCredentials = {
         userId: nextUid,
-        password: nextPwd,
+        password: hashPasswordScrypt(nextPwd),
       };
       await queueDiskPersist();
 
+      const token = issueAdminToken(nextUid);
       return {
         userId: nextUid,
         displayName: 'Master Admin',
@@ -553,28 +831,35 @@ app.post('/api/erp/auth/update-admin', async (req, res) => {
         workspaceUid: 'drc_master_workspace',
         staffAccount: null,
         loggedInAt: Date.now(),
-        adminToken: issueAdminToken(nextUid),
+        adminToken: token,
+        sessionToken: token,
       };
     });
 
+    setErpSessionCookie(req, res, updatedSession.adminToken);
     res.json({ ok: true, session: updatedSession });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update Admin credentials.' });
   }
 });
 
-app.get('/api/erp/state', (_req, res) => {
-  res.json({ ok: true, state: getPublicErpState() });
+app.get('/api/erp/state', (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
+  res.json({ ok: true, state: getPublicErpState(authCtx.isMasterAdmin) });
 });
 
 app.get('/api/erp/stream', (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
+
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  sseClients.add(res);
-  res.write(`data: ${JSON.stringify({ type: 'full', state: getPublicErpState() })}\n\n`);
+  sseClients.set(res, authCtx.isMasterAdmin);
+  res.write(`data: ${JSON.stringify({ type: 'full', state: getPublicErpState(authCtx.isMasterAdmin) })}\n\n`);
 
   const keepAlive = setInterval(() => {
     try {
@@ -592,6 +877,9 @@ app.get('/api/erp/stream', (req, res) => {
 });
 
 app.post('/api/erp/upsert', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
+
   const { collection: colName, id, payload, isNew } = (req.body || {}) as {
     collection?: string;
     id?: string;
@@ -602,6 +890,11 @@ app.post('/api/erp/upsert', async (req, res) => {
   const col = getCollectionSafe(colName);
   if (!col || !id || !payload || typeof payload !== 'object') {
     res.status(400).json({ error: 'Invalid upsert payload.' });
+    return;
+  }
+
+  if ((col === 'staff_accounts' || col === 'settings') && !authCtx.isMasterAdmin) {
+    res.status(403).json({ erpAuth: true, error: `Master Admin permission required to modify ${col}.` });
     return;
   }
 
@@ -661,6 +954,9 @@ app.post('/api/erp/upsert', async (req, res) => {
 });
 
 app.post('/api/erp/bulk-upsert', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
+
   const { collection: colName, items } = (req.body || {}) as {
     collection?: string;
     items?: Array<Record<string, unknown>>;
@@ -669,6 +965,11 @@ app.post('/api/erp/bulk-upsert', async (req, res) => {
   const col = getCollectionSafe(colName);
   if (!col || !Array.isArray(items)) {
     res.status(400).json({ error: 'Invalid bulk import payload.' });
+    return;
+  }
+
+  if ((col === 'staff_accounts' || col === 'settings') && !authCtx.isMasterAdmin) {
+    res.status(403).json({ erpAuth: true, error: `Master Admin permission required to modify ${col}.` });
     return;
   }
 
@@ -701,6 +1002,9 @@ app.post('/api/erp/bulk-upsert', async (req, res) => {
 });
 
 app.post('/api/erp/delete', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
+
   const { collection: colName, id } = (req.body || {}) as {
     collection?: string;
     id?: string;
@@ -708,6 +1012,11 @@ app.post('/api/erp/delete', async (req, res) => {
   const col = getCollectionSafe(colName);
   if (!col || !id) {
     res.status(400).json({ error: 'Invalid delete request.' });
+    return;
+  }
+
+  if ((col === 'staff_accounts' || col === 'settings') && !authCtx.isMasterAdmin) {
+    res.status(403).json({ erpAuth: true, error: `Master Admin permission required to delete from ${col}.` });
     return;
   }
 
@@ -721,6 +1030,9 @@ app.post('/api/erp/delete', async (req, res) => {
 });
 
 app.post('/api/erp/settings', async (req, res) => {
+  const authCtx = requireMasterAdmin(req, res);
+  if (!authCtx) return;
+
   const { settingId, payload } = (req.body || {}) as {
     settingId?: string;
     payload?: Record<string, unknown>;
@@ -756,6 +1068,8 @@ app.post('/api/erp/settings', async (req, res) => {
 });
 
 app.post('/api/erp/counter/next', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
   const { type, fy, branchCode, staffCode, ownerUid } = (req.body || {}) as {
     type?: 'cn' | 'invoice' | 'quotation' | 'tx';
     fy?: string;
@@ -831,6 +1145,8 @@ app.post('/api/erp/counter/next', async (req, res) => {
 });
 
 app.post('/api/erp/presence', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
   const params = (req.body || {}) as {
     ownerUid?: string;
     staffCode?: string;
@@ -879,6 +1195,8 @@ app.post('/api/erp/presence', async (req, res) => {
 });
 
 app.post('/api/erp/activity', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
   const params = (req.body || {}) as {
     action?: string;
     module?: string;
@@ -913,6 +1231,8 @@ app.post('/api/erp/activity', async (req, res) => {
 });
 
 app.post('/api/erp/seed', async (req, res) => {
+  const authCtx = requireMasterAdmin(req, res);
+  if (!authCtx) return;
   const { ownerUid = 'drc_master_workspace' } = (req.body || {}) as { ownerUid?: string };
   const today = todayIsoServer();
   const now = Date.now();
@@ -1333,13 +1653,15 @@ app.post('/api/erp/seed', async (req, res) => {
     ]);
 
     await queueDiskPersist();
-    broadcastEvent({ type: 'full', state: getPublicErpState() });
+    broadcastEvent((isAdmin) => ({ type: 'full', state: getPublicErpState(isAdmin) }));
   });
 
   res.json({ ok: true });
 });
 
 app.post('/api/erp/restore', async (req, res) => {
+  const authCtx = requireMasterAdmin(req, res);
+  if (!authCtx) return;
   const payload = (req.body || {}) as Record<string, unknown>;
   await runAtomicMutation(async () => {
     const restorableCols: CollectionKey[] = [
@@ -1356,6 +1678,7 @@ app.post('/api/erp/restore', async (req, res) => {
       'declarations',
       'trip_expenses',
       'staff_accounts',
+      'counters',
       'logistics_parties',
       'logistics_vehicles',
       'logistics_drivers',
@@ -1378,7 +1701,7 @@ app.post('/api/erp/restore', async (req, res) => {
       }
     }
     await queueDiskPersist();
-    broadcastEvent({ type: 'full', state: getPublicErpState() });
+    broadcastEvent((isAdmin) => ({ type: 'full', state: getPublicErpState(isAdmin) }));
   });
   res.json({ ok: true });
 });
@@ -1460,52 +1783,19 @@ async function saveServerAiConfig(next: ServerAiFallbackConfig): Promise<void> {
 }
 
 function issueAdminToken(userId: string): string {
-  const payload = Buffer.from(
-    JSON.stringify({
-      uid: userId,
-      role: 'master_admin',
-      iat: Date.now(),
-      exp: Date.now() + 30 * 24 * 60 * 60 * 1000,
-    }),
-    'utf8'
-  ).toString('base64url');
-  const sig = crypto
-    .createHmac('sha256', serverAiConfig.signingSecret)
-    .update(payload)
-    .digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifyAdminToken(token: string | undefined): boolean {
-  if (!token || !token.includes('.')) return false;
-  const [payload, sig] = token.split('.', 2);
-  if (!payload || !sig) return false;
-  try {
-    const expectedSig = crypto
-      .createHmac('sha256', serverAiConfig.signingSecret)
-      .update(payload)
-      .digest('base64url');
-    const a = Buffer.from(sig, 'utf8');
-    const b = Buffer.from(expectedSig, 'utf8');
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      role?: string;
-      exp?: number;
-    };
-    return decoded.role === 'master_admin' && typeof decoded.exp === 'number' && decoded.exp > Date.now();
-  } catch {
-    return false;
-  }
+  return issueErpSessionToken({
+    uid: userId,
+    role: 'master_admin',
+    isMasterAdmin: true,
+    branchCode: 'ALL',
+  });
 }
 
 function isMasterAdminAuthorized(req: Request, bodyAdminPassword?: unknown): boolean {
-  const authHeader = String(req.headers.authorization || '');
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (verifyAdminToken(token)) return true;
-  }
+  const authCtx = resolveErpAuth(req);
+  if (authCtx?.isMasterAdmin) return true;
   const pwd = typeof bodyAdminPassword === 'string' ? bodyAdminPassword.trim() : '';
-  if (pwd && pwd === erpDb.adminCredentials.password) {
+  if (pwd && verifyStoredSecret(pwd, erpDb.adminCredentials.password)) {
     return true;
   }
   return false;
@@ -1559,10 +1849,1374 @@ app.post('/api/erp/wipe', async (req, res) => {
       erpDb[col] = [];
     }
     await queueDiskPersist();
-    broadcastEvent({ type: 'full', state: getPublicErpState() });
+    broadcastEvent((isAdmin) => ({ type: 'full', state: getPublicErpState(isAdmin) }));
   });
 
   res.json({ ok: true, clearedDocs, wipedCollections: wipeCols.length });
+});
+
+// ============================================================================
+// FoxPro Large Archive Chunked Upload & Read-Only Batch Staging Endpoints
+// Strictly confined to tmp/foxpro-zip-staging; NEVER mutates erpDb/drc-erp-db.json
+// ============================================================================
+
+const FOXPRO_STAGING_ROOT = path.resolve(__dirname, 'tmp', 'foxpro-zip-staging');
+const FOXPRO_REPORT_DIR = path.resolve(__dirname, 'tmp', 'foxpro-scan-report');
+const MAX_FOXPRO_ZIP_UPLOAD_BYTES = 1536 * 1024 * 1024; // 1.5 GB
+const MAX_FOXPRO_FOLDER_TOTAL_BYTES = 2 * 1024 * 1024 * 1024; // 2.0 GB
+const MAX_FOXPRO_SINGLE_FILE_BYTES = 512 * 1024 * 1024; // 512 MB
+const FOXPRO_FOLDER_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB
+
+const FOXPRO_BLOCKED_DANGEROUS_EXTS = new Set([
+  'exe', 'msi', 'bat', 'cmd', 'ps1', 'sh', 'js', 'mjs', 'cjs',
+  'vbs', 'html', 'htm', 'svg', 'php', 'scr', 'dll', 'jar', 'apk',
+  'com', 'pif',
+]);
+
+function isUnsafeFoxproFileName(leafName: string): boolean {
+  const clean = String(leafName || '').trim().toLowerCase();
+  if (!clean) return true;
+  const parts = clean.split('.').filter(Boolean);
+  if (parts.length === 0) return true;
+  const finalExt = parts.length > 1 ? parts[parts.length - 1] : '';
+  if (finalExt && FOXPRO_BLOCKED_DANGEROUS_EXTS.has(finalExt)) return true;
+  return parts.slice(1, -1).some((seg) => FOXPRO_BLOCKED_DANGEROUS_EXTS.has(seg));
+}
+
+function normalizeFoxproRelPath(rawRelPath: unknown): string | null {
+  let clean = String(rawRelPath || '').replace(/\\/g, '/').trim();
+  if (!clean || clean.includes('\0')) return null;
+  if (/^[a-zA-Z]:/.test(clean)) return null;
+  clean = clean.replace(/^\/+/, '');
+  const parts = clean.split('/').filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => p === '.' || p === '..')) return null;
+  return parts.join('/');
+}
+
+interface FoxproFolderFileMeta {
+  relativePath: string;
+  sizeBytes: number;
+  receivedBytes: number;
+  expectedSha256?: string;
+  actualSha256?: string;
+  verifiedSha256: boolean;
+  status: 'pending' | 'uploading' | 'verified' | 'error';
+  lastModified?: number;
+  ext: string;
+  errorMessage?: string;
+}
+
+interface FoxproFolderSessionMeta {
+  type: 'folder';
+  sessionId: string;
+  rootFolderName: string;
+  totalFiles: number;
+  totalBytes: number;
+  createdAt: number;
+  updatedAt: number;
+  duplicateRelativePaths: Array<{
+    relativePath: string;
+    duplicateOf: string;
+    sizeBytes: number;
+  }>;
+  files: Record<string, FoxproFolderFileMeta>;
+}
+
+const foxproSessionLocks = new Map<string, Promise<unknown>>();
+
+async function withFoxproSessionLock<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = foxproSessionLocks.get(sessionId) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  foxproSessionLocks.set(sessionId, next);
+  try {
+    return await next;
+  } finally {
+    if (foxproSessionLocks.get(sessionId) === next) {
+      foxproSessionLocks.delete(sessionId);
+    }
+  }
+}
+
+async function computeFileSha256Stream(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath, { highWaterMark: 1024 * 1024 });
+    rs.on('data', (chunk) => hash.update(chunk));
+    rs.on('error', (err) => reject(err));
+    rs.on('end', () => resolve(hash.digest('hex').toLowerCase()));
+  });
+}
+
+async function inspectDbfHeaderReadOnly(
+  filePath: string
+): Promise<{ valid: boolean; hasMemoFlag: boolean; memoFields: string[] }> {
+  let fh: fsp.FileHandle | null = null;
+  try {
+    fh = await fsp.open(filePath, 'r');
+    const stat = await fh.stat();
+    if (stat.size < 32) {
+      return { valid: false, hasMemoFlag: false, memoFields: [] };
+    }
+    const headerBuf = Buffer.alloc(32);
+    await fh.read(headerBuf, 0, 32, 0);
+    const version = headerBuf[0];
+    const headerLength = headerBuf.readUInt16LE(8);
+    const hasVersionMemoFlag =
+      (version & 0x80) === 0x80 || version === 0x30 || version === 0x31 || version === 0x32 || version === 0xf5;
+    if (headerLength < 33 || headerLength > Math.min(stat.size, 65535)) {
+      return { valid: stat.size >= 32, hasMemoFlag: hasVersionMemoFlag, memoFields: [] };
+    }
+    const descLen = headerLength - 32;
+    const descBuf = Buffer.alloc(descLen);
+    await fh.read(descBuf, 0, descLen, 32);
+    const memoFields: string[] = [];
+    for (let off = 0; off + 32 <= descBuf.length; off += 32) {
+      if (descBuf[off] === 0x0d) break;
+      const rawName = descBuf.subarray(off, off + 11);
+      const nullIdx = rawName.indexOf(0);
+      const name = rawName
+        .subarray(0, nullIdx >= 0 ? nullIdx : 11)
+        .toString('ascii')
+        .trim();
+      const fieldType = String.fromCharCode(descBuf[off + 11]).toUpperCase();
+      if (fieldType === 'M' && name && name.toUpperCase() !== '_NULLFLAGS') {
+        memoFields.push(name);
+      }
+    }
+    return {
+      valid: true,
+      hasMemoFlag: hasVersionMemoFlag || memoFields.length > 0,
+      memoFields,
+    };
+  } catch {
+    return { valid: false, hasMemoFlag: false, memoFields: [] };
+  } finally {
+    if (fh) {
+      await fh.close().catch(() => {});
+    }
+  }
+}
+
+function resolveFoxproSessionDir(rawSessionId: unknown): { sessionId: string; dir: string } | null {
+  const clean = String(rawSessionId || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]{8,64}$/.test(clean)) return null;
+  const resolved = path.resolve(FOXPRO_STAGING_ROOT, clean);
+  if (!resolved.startsWith(FOXPRO_STAGING_ROOT + path.sep)) return null;
+  return { sessionId: clean, dir: resolved };
+}
+
+function resolveInsideDir(baseDir: string, relPath: string): string | null {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm || norm.includes('\0')) return null;
+  const parts = norm.split('/').filter(Boolean);
+  if (parts.length === 0 || parts.some((p) => p === '.' || p === '..')) return null;
+  const resolved = path.resolve(baseDir, ...parts);
+  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  return resolved;
+}
+
+app.post('/api/foxpro/upload-init', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const { sessionId: reqSessionId, fileName, totalBytes, expectedSha256, lastModified } = (req.body || {}) as {
+    sessionId?: string;
+    fileName?: string;
+    totalBytes?: number;
+    expectedSha256?: string;
+    lastModified?: number;
+  };
+  const safeName = path.basename(String(fileName || 'foxpro_archive.zip')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!safeName.toLowerCase().endsWith('.zip')) {
+    res.status(400).json({ ok: false, error: 'Only .ZIP archives are accepted in chunked archive staging.' });
+    return;
+  }
+  const sizeNum = Number(totalBytes || 0);
+  if (!Number.isFinite(sizeNum) || sizeNum <= 0 || sizeNum > MAX_FOXPRO_ZIP_UPLOAD_BYTES) {
+    res.status(400).json({ ok: false, error: 'Archive size exceeds 1.5 GB staging limit or is invalid.' });
+    return;
+  }
+
+  // Resume existing staged ZIP session if sessionId + fileName + totalBytes match
+  const requestedExisting = reqSessionId ? resolveFoxproSessionDir(reqSessionId) : null;
+  if (
+    requestedExisting &&
+    fs.existsSync(path.join(requestedExisting.dir, 'meta.json')) &&
+    fs.existsSync(path.join(requestedExisting.dir, 'archive.zip'))
+  ) {
+    const resumedMeta = await withFoxproSessionLock(requestedExisting.sessionId, async () => {
+      const metaPath = path.join(requestedExisting.dir, 'meta.json');
+      const archivePath = path.join(requestedExisting.dir, 'archive.zip');
+      const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as {
+        sessionId: string;
+        fileName: string;
+        totalBytes: number;
+        receivedBytes: number;
+        expectedSha256?: string;
+        actualSha256?: string;
+        verifiedSha256?: boolean;
+        lastModified?: number;
+        createdAt: number;
+        updatedAt?: number;
+      };
+      if (meta.fileName !== safeName || meta.totalBytes !== sizeNum) {
+        return null;
+      }
+      const stat = await fsp.stat(archivePath);
+      meta.receivedBytes = Math.min(sizeNum, stat.size);
+      meta.updatedAt = Date.now();
+      await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+      return meta;
+    });
+    if (resumedMeta) {
+      res.json({
+        ok: true,
+        resumed: true,
+        sessionId: resumedMeta.sessionId,
+        fileName: resumedMeta.fileName,
+        totalBytes: resumedMeta.totalBytes,
+        receivedBytes: resumedMeta.receivedBytes,
+        verifiedSha256: Boolean(resumedMeta.verifiedSha256),
+        maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+      });
+      return;
+    }
+  }
+
+  const sessionId = crypto.randomUUID().toLowerCase();
+  const resolved = resolveFoxproSessionDir(sessionId);
+  if (!resolved) {
+    res.status(500).json({ ok: false, error: 'Failed to create staging directory.' });
+    return;
+  }
+  await fsp.mkdir(resolved.dir, { recursive: true });
+  await fsp.writeFile(path.join(resolved.dir, 'archive.zip'), Buffer.alloc(0));
+  const cleanExpectedSha =
+    typeof expectedSha256 === 'string' && /^[a-f0-9]{64}$/i.test(expectedSha256.trim())
+      ? expectedSha256.trim().toLowerCase()
+      : undefined;
+  await fsp.writeFile(
+    path.join(resolved.dir, 'meta.json'),
+    JSON.stringify(
+      {
+        type: 'zip',
+        sessionId,
+        fileName: safeName,
+        totalBytes: sizeNum,
+        receivedBytes: 0,
+        ...(cleanExpectedSha ? { expectedSha256: cleanExpectedSha } : {}),
+        ...(Number.isFinite(Number(lastModified)) ? { lastModified: Number(lastModified) } : {}),
+        verifiedSha256: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+  res.json({
+    ok: true,
+    resumed: false,
+    sessionId,
+    fileName: safeName,
+    totalBytes: sizeNum,
+    receivedBytes: 0,
+    verifiedSha256: false,
+    maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+  });
+});
+
+app.get('/api/foxpro/upload-status', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir(req.query.sessionId);
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+  const metaPath = path.join(session.dir, 'meta.json');
+  const archivePath = path.join(session.dir, 'archive.zip');
+  if (!fs.existsSync(metaPath) || !fs.existsSync(archivePath)) {
+    res.status(404).json({ ok: false, error: 'ZIP upload session not found.' });
+    return;
+  }
+  const statusSnapshot = await withFoxproSessionLock(session.sessionId, async () => {
+    const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as {
+      sessionId: string;
+      fileName: string;
+      totalBytes: number;
+      receivedBytes: number;
+      actualSha256?: string;
+      verifiedSha256?: boolean;
+      lastModified?: number;
+      updatedAt?: number;
+    };
+    const stat = await fsp.stat(archivePath);
+    if (meta.receivedBytes !== stat.size) {
+      meta.receivedBytes = stat.size;
+      meta.updatedAt = Date.now();
+      await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+    }
+    return meta;
+  });
+  res.json({
+    ok: true,
+    sessionId: statusSnapshot.sessionId,
+    fileName: statusSnapshot.fileName,
+    totalBytes: statusSnapshot.totalBytes,
+    receivedBytes: statusSnapshot.receivedBytes,
+    actualSha256: statusSnapshot.actualSha256,
+    verifiedSha256: Boolean(statusSnapshot.verifiedSha256),
+    lastModified: statusSnapshot.lastModified,
+    maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+  });
+});
+
+app.post(
+  '/api/foxpro/upload-chunk',
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  async (req, res) => {
+    if (!isMasterAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+      return;
+    }
+    const session = resolveFoxproSessionDir(req.query.sessionId);
+    const offset = Number(req.query.offset ?? -1);
+    const chunkShaHeader =
+      typeof req.query.chunkSha256 === 'string' ? req.query.chunkSha256.trim().toLowerCase() : '';
+    const fileShaHeader =
+      typeof req.query.fileSha256 === 'string' ? req.query.fileSha256.trim().toLowerCase() : '';
+    if (!session || !Number.isInteger(offset) || offset < 0) {
+      res.status(400).json({ ok: false, error: 'Invalid sessionId or chunk offset.' });
+      return;
+    }
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.byteLength === 0) {
+      res.status(400).json({ ok: false, error: 'Empty chunk payload.' });
+      return;
+    }
+    if (chunkShaHeader) {
+      if (!/^[a-f0-9]{64}$/.test(chunkShaHeader)) {
+        res.status(400).json({ ok: false, error: 'Invalid chunkSha256 format.' });
+        return;
+      }
+      const actualChunkSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+      if (actualChunkSha !== chunkShaHeader) {
+        res.status(422).json({
+          ok: false,
+          error: `ZIP chunk SHA-256 mismatch at offset ${offset}.`,
+        });
+        return;
+      }
+    }
+    if (fileShaHeader && !/^[a-f0-9]{64}$/.test(fileShaHeader)) {
+      res.status(400).json({ ok: false, error: 'Invalid fileSha256 format.' });
+      return;
+    }
+
+    const result = await withFoxproSessionLock(session.sessionId, async () => {
+      const archivePath = path.join(session.dir, 'archive.zip');
+      const metaPath = path.join(session.dir, 'meta.json');
+      if (!fs.existsSync(archivePath) || !fs.existsSync(metaPath)) {
+        return { status: 404, body: { ok: false, error: 'Upload session not found.' } };
+      }
+      const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as {
+        sessionId: string;
+        fileName: string;
+        totalBytes: number;
+        receivedBytes: number;
+        expectedSha256?: string;
+        actualSha256?: string;
+        verifiedSha256?: boolean;
+        updatedAt?: number;
+      };
+      const stat = await fsp.stat(archivePath);
+      if (offset !== stat.size) {
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            expectedOffset: stat.size,
+            error: `Chunk offset mismatch (expected ${stat.size}, got ${offset}).`,
+          },
+        };
+      }
+      if (stat.size + buf.byteLength > MAX_FOXPRO_ZIP_UPLOAD_BYTES || stat.size + buf.byteLength > meta.totalBytes) {
+        return { status: 413, body: { ok: false, error: 'Uploaded archive exceeds declared or 1.5 GB limit.' } };
+      }
+      await fsp.appendFile(archivePath, buf);
+      const nextSize = stat.size + buf.byteLength;
+      meta.receivedBytes = nextSize;
+      meta.updatedAt = Date.now();
+      if (fileShaHeader) {
+        meta.expectedSha256 = fileShaHeader;
+      }
+
+      if (nextSize === meta.totalBytes && meta.expectedSha256) {
+        const actualSha = await computeFileSha256Stream(archivePath);
+        if (actualSha !== meta.expectedSha256) {
+          await fsp.writeFile(archivePath, Buffer.alloc(0));
+          meta.receivedBytes = 0;
+          meta.verifiedSha256 = false;
+          await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+          return {
+            status: 422,
+            body: {
+              ok: false,
+              shaMismatch: true,
+              expectedOffset: 0,
+              error: `Full archive SHA-256 verification failed; staging archive reset for clean retry.`,
+            },
+          };
+        }
+        meta.actualSha256 = actualSha;
+        meta.verifiedSha256 = true;
+      }
+      await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          receivedBytes: nextSize,
+          fileCompleted: nextSize === meta.totalBytes,
+          verifiedSha256: Boolean(meta.verifiedSha256),
+          actualSha256: meta.actualSha256,
+        },
+      };
+    });
+
+    res.status(result.status).json(result.body);
+  }
+);
+
+app.post('/api/foxpro/upload-finalize', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir((req.body || {}).sessionId);
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+  const archivePath = path.join(session.dir, 'archive.zip');
+  const metaPath = path.join(session.dir, 'meta.json');
+  const extractDir = path.join(session.dir, 'extracted');
+  if (!fs.existsSync(archivePath)) {
+    res.status(404).json({ ok: false, error: 'Staged ZIP archive not found.' });
+    return;
+  }
+  if (fs.existsSync(metaPath)) {
+    const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as {
+      totalBytes?: number;
+      expectedSha256?: string;
+    };
+    const st = await fsp.stat(archivePath);
+    if (meta.totalBytes && st.size !== meta.totalBytes) {
+      res.status(409).json({
+        ok: false,
+        expectedOffset: st.size,
+        error: `Incomplete archive upload (${st.size} of ${meta.totalBytes} bytes received). Resume upload to finish remaining chunks.`,
+      });
+      return;
+    }
+  }
+  const archiveSha256 = await computeFileSha256Stream(archivePath);
+  const archiveStat = await fsp.stat(archivePath);
+  await fsp.mkdir(extractDir, { recursive: true });
+
+  // Safe Python read-only batch extraction (no shell, strict path confinement, nested ZIP support)
+  const pyExtractScript = `
+import json, os, posixpath, sys, zipfile
+
+archive_path = sys.argv[1]
+extract_dir = os.path.abspath(sys.argv[2])
+manifest = []
+errors = []
+
+def safe_join(base, raw_name):
+    clean = raw_name.replace('\\\\', '/').strip()
+    if not clean or '\\x00' in clean:
+        return None
+    if len(clean) >= 2 and clean[1] == ':' and clean[0].isalpha():
+        clean = clean[2:]
+    clean = clean.lstrip('/')
+    parts = [p for p in clean.split('/') if p]
+    if not parts or any(p in ('.', '..') for p in parts):
+        return None
+    target = os.path.abspath(os.path.join(base, *parts))
+    if not (target == base or target.startswith(base + os.sep)):
+        return None
+    return ('/'.join(parts), target)
+
+def process_zip(zpath, rel_prefix, depth=0):
+    with zipfile.ZipFile(zpath, 'r') as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            joined = safe_join(extract_dir, (rel_prefix + '/' if rel_prefix else '') + info.filename)
+            if not joined:
+                errors.append({'path': info.filename, 'reason': 'Blocked unsafe path in ZIP'})
+                continue
+            rel_p, abs_p = joined
+            ext = os.path.splitext(rel_p)[1].lower()
+            try:
+                if ext == '.zip' and depth < 2:
+                    os.makedirs(os.path.dirname(abs_p), exist_ok=True)
+                    with zf.open(info, 'r') as src, open(abs_p, 'wb') as dst:
+                        while True:
+                            chunk = src.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                    stem = os.path.splitext(rel_p)[0]
+                    process_zip(abs_p, stem, depth + 1)
+                    manifest.append({'relativePath': rel_p, 'sizeBytes': info.file_size, 'ext': ext, 'kind': 'nested_zip'})
+                    continue
+                if ext in ('.dbf', '.fpt', '.dbt', '.xlsx', '.xls', '.csv'):
+                    os.makedirs(os.path.dirname(abs_p), exist_ok=True)
+                    with zf.open(info, 'r') as src, open(abs_p, 'wb') as dst:
+                        while True:
+                            chunk = src.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            dst.write(chunk)
+                manifest.append({'relativePath': rel_p, 'sizeBytes': info.file_size, 'ext': ext, 'kind': 'entry'})
+            except Exception as exc:
+                errors.append({'path': rel_p, 'reason': str(exc)})
+
+process_zip(archive_path, '', 0)
+with open(os.path.join(os.path.dirname(extract_dir), 'manifest.json'), 'w', encoding='utf-8') as mf:
+    json.dump({'entries': manifest, 'errors': errors}, mf)
+print(json.dumps({'totalEntries': len(manifest), 'errorCount': len(errors)}))
+`;
+
+  try {
+    const { stdout } = await execFileAsync('python3', ['-c', pyExtractScript, archivePath, extractDir], {
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    const summary = JSON.parse(stdout.trim() || '{}') as { totalEntries?: number; errorCount?: number };
+    const manifestRaw = await fsp.readFile(path.join(session.dir, 'manifest.json'), 'utf8');
+    const manifestJson = JSON.parse(manifestRaw) as {
+      entries: Array<{ relativePath: string; sizeBytes: number; ext: string; kind: string }>;
+      errors: Array<{ path: string; reason: string }>;
+    };
+    res.json({
+      ok: true,
+      sessionId: session.sessionId,
+      archiveBytes: archiveStat.size,
+      archiveSha256,
+      totalEntries: summary.totalEntries || manifestJson.entries.length,
+      errorCount: summary.errorCount || manifestJson.errors.length,
+      entries: manifestJson.entries,
+      errors: manifestJson.errors,
+    });
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to extract staged ZIP archive.',
+    });
+  }
+});
+
+async function buildFolderSessionStatusSnapshot(sessionDir: string): Promise<FoxproFolderSessionMeta | null> {
+  const metaPath = path.join(sessionDir, 'meta.json');
+  if (!fs.existsSync(metaPath)) return null;
+  const raw = await fsp.readFile(metaPath, 'utf8');
+  const meta = JSON.parse(raw) as FoxproFolderSessionMeta;
+  if (meta.type !== 'folder' || !meta.files) return null;
+  const filesDir = path.join(sessionDir, 'files');
+
+  let updated = false;
+  for (const [key, item] of Object.entries(meta.files)) {
+    const finalPath = resolveInsideDir(filesDir, item.relativePath);
+    if (!finalPath) continue;
+    const partPath = `${finalPath}.part`;
+    if (fs.existsSync(finalPath)) {
+      const st = await fsp.stat(finalPath);
+      if (st.size === item.sizeBytes && item.verifiedSha256) {
+        if (item.receivedBytes !== st.size || item.status !== 'verified') {
+          item.receivedBytes = st.size;
+          item.status = 'verified';
+          meta.files[key] = item;
+          updated = true;
+        }
+      } else if (item.receivedBytes !== st.size) {
+        item.receivedBytes = st.size;
+        meta.files[key] = item;
+        updated = true;
+      }
+    } else if (fs.existsSync(partPath)) {
+      const st = await fsp.stat(partPath);
+      const nextStatus: FoxproFolderFileMeta['status'] = st.size > 0 ? 'uploading' : 'pending';
+      if (item.receivedBytes !== st.size || item.status !== nextStatus) {
+        item.receivedBytes = st.size;
+        item.status = nextStatus;
+        item.verifiedSha256 = false;
+        meta.files[key] = item;
+        updated = true;
+      }
+    } else if (item.sizeBytes > 0 && (item.receivedBytes !== 0 || item.verifiedSha256)) {
+      item.receivedBytes = 0;
+      item.verifiedSha256 = false;
+      item.status = 'pending';
+      meta.files[key] = item;
+      updated = true;
+    }
+  }
+  if (updated) {
+    meta.updatedAt = Date.now();
+    await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+  }
+  return meta;
+}
+
+app.post('/api/foxpro/folder-init', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    sessionId?: string;
+    rootFolderName?: string;
+    files?: Array<{
+      relativePath?: string;
+      sizeBytes?: number;
+      expectedSha256?: string;
+      lastModified?: number;
+    }>;
+  };
+
+  if (!Array.isArray(body.files) || body.files.length === 0) {
+    res.status(400).json({ ok: false, error: 'Folder manifest must contain at least one file.' });
+    return;
+  }
+  if (body.files.length > 25000) {
+    res.status(400).json({ ok: false, error: 'Folder file count exceeds 25,000 safety limit.' });
+    return;
+  }
+
+  const normalizedFilesMap: Record<string, FoxproFolderFileMeta> = {};
+  const duplicateRelativePaths: Array<{
+    relativePath: string;
+    duplicateOf: string;
+    sizeBytes: number;
+  }> = [];
+  let totalBytes = 0;
+
+  for (const rawEntry of body.files) {
+    const cleanRel = normalizeFoxproRelPath(rawEntry?.relativePath);
+    if (!cleanRel) {
+      res.status(400).json({
+        ok: false,
+        error: `Blocked invalid or unsafe relative path: "${String(rawEntry?.relativePath || '')}".`,
+      });
+      return;
+    }
+    const leafName = path.posix.basename(cleanRel);
+    if (isUnsafeFoxproFileName(leafName)) {
+      res.status(400).json({
+        ok: false,
+        error: `Blocked dangerous executable or script file in raw folder: "${cleanRel}".`,
+      });
+      return;
+    }
+    const sizeNum = Number(rawEntry?.sizeBytes ?? -1);
+    if (!Number.isFinite(sizeNum) || sizeNum < 0 || sizeNum > MAX_FOXPRO_SINGLE_FILE_BYTES) {
+      res.status(400).json({
+        ok: false,
+        error: `File "${cleanRel}" has invalid size or exceeds 512 MB per-file limit.`,
+      });
+      return;
+    }
+
+    const lowerKey = cleanRel.toLowerCase();
+    if (normalizedFilesMap[lowerKey]) {
+      duplicateRelativePaths.push({
+        relativePath: cleanRel,
+        duplicateOf: normalizedFilesMap[lowerKey].relativePath,
+        sizeBytes: sizeNum,
+      });
+      continue;
+    }
+
+    totalBytes += sizeNum;
+    if (totalBytes > MAX_FOXPRO_FOLDER_TOTAL_BYTES) {
+      res.status(413).json({
+        ok: false,
+        error: 'Total folder size exceeds 2 GB raw staging limit.',
+      });
+      return;
+    }
+
+    const expectedSha =
+      typeof rawEntry?.expectedSha256 === 'string' && /^[a-f0-9]{64}$/i.test(rawEntry.expectedSha256.trim())
+        ? rawEntry.expectedSha256.trim().toLowerCase()
+        : undefined;
+    const ext = path.posix.extname(leafName).toLowerCase();
+
+    normalizedFilesMap[lowerKey] = {
+      relativePath: cleanRel,
+      sizeBytes: sizeNum,
+      receivedBytes: 0,
+      ...(expectedSha ? { expectedSha256: expectedSha } : {}),
+      verifiedSha256: false,
+      status: 'pending',
+      ...(Number.isFinite(Number(rawEntry?.lastModified))
+        ? { lastModified: Number(rawEntry.lastModified) }
+        : {}),
+      ext,
+    };
+  }
+
+  // Resume existing folder session if valid and still present on disk
+  const requestedExisting = body.sessionId ? resolveFoxproSessionDir(body.sessionId) : null;
+  if (requestedExisting && fs.existsSync(path.join(requestedExisting.dir, 'meta.json'))) {
+    const result = await withFoxproSessionLock(requestedExisting.sessionId, async () => {
+      const existingMeta = await buildFolderSessionStatusSnapshot(requestedExisting.dir);
+      if (!existingMeta) return null;
+      const filesDir = path.join(requestedExisting.dir, 'files');
+      await fsp.mkdir(filesDir, { recursive: true });
+
+      // Merge manifest carefully: keep verified/uploading progress for identical relativePath + sizeBytes
+      const mergedMap: Record<string, FoxproFolderFileMeta> = {};
+      for (const [key, incomingItem] of Object.entries(normalizedFilesMap)) {
+        const prev = existingMeta.files[key];
+        if (prev && prev.sizeBytes === incomingItem.sizeBytes) {
+          if (
+            incomingItem.expectedSha256 &&
+            prev.actualSha256 &&
+            incomingItem.expectedSha256 !== prev.actualSha256
+          ) {
+            // Source file changed on disk since pause: force re-upload of that file
+            const finalPath = resolveInsideDir(filesDir, prev.relativePath);
+            if (finalPath) {
+              await fsp.rm(finalPath, { force: true }).catch(() => {});
+              await fsp.rm(`${finalPath}.part`, { force: true }).catch(() => {});
+            }
+            mergedMap[key] = incomingItem;
+          } else {
+            mergedMap[key] = {
+              ...prev,
+              ...(incomingItem.expectedSha256 ? { expectedSha256: incomingItem.expectedSha256 } : {}),
+            };
+          }
+        } else {
+          mergedMap[key] = incomingItem;
+        }
+      }
+
+      const emptySha = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+      for (const item of Object.values(mergedMap)) {
+        if (item.sizeBytes === 0 && !item.verifiedSha256) {
+          const finalPath = resolveInsideDir(filesDir, item.relativePath);
+          if (finalPath) {
+            await fsp.mkdir(path.dirname(finalPath), { recursive: true });
+            await fsp.writeFile(finalPath, Buffer.alloc(0));
+            item.receivedBytes = 0;
+            item.actualSha256 = emptySha;
+            item.expectedSha256 = item.expectedSha256 || emptySha;
+            item.verifiedSha256 = item.expectedSha256 === emptySha;
+            item.status = item.verifiedSha256 ? 'verified' : 'error';
+          }
+        }
+      }
+
+      const updatedMeta: FoxproFolderSessionMeta = {
+        ...existingMeta,
+        rootFolderName: String(body.rootFolderName || existingMeta.rootFolderName || 'FOXPRO_RAW_FOLDER'),
+        totalFiles: Object.keys(mergedMap).length,
+        totalBytes,
+        duplicateRelativePaths,
+        files: mergedMap,
+        updatedAt: Date.now(),
+      };
+      await fsp.writeFile(
+        path.join(requestedExisting.dir, 'meta.json'),
+        JSON.stringify(updatedMeta, null, 2),
+        'utf8'
+      );
+      return updatedMeta;
+    });
+
+    if (result) {
+      const filesList = Object.values(result.files);
+      const uploadedBytes = filesList.reduce((acc, f) => acc + (f.receivedBytes || 0), 0);
+      const verifiedFiles = filesList.filter((f) => f.verifiedSha256).length;
+      res.json({
+        ok: true,
+        resumed: true,
+        sessionId: result.sessionId,
+        rootFolderName: result.rootFolderName,
+        maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+        totalFiles: result.totalFiles,
+        totalBytes: result.totalBytes,
+        uploadedBytes,
+        verifiedFiles,
+        duplicateRelativePaths: result.duplicateRelativePaths,
+        files: filesList,
+      });
+      return;
+    }
+  }
+
+  const sessionId = crypto.randomUUID().toLowerCase();
+  const resolved = resolveFoxproSessionDir(sessionId);
+  if (!resolved) {
+    res.status(500).json({ ok: false, error: 'Failed to allocate staging session.' });
+    return;
+  }
+
+  const filesDir = path.join(resolved.dir, 'files');
+  await fsp.mkdir(filesDir, { recursive: true });
+
+  const emptySha = crypto.createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  for (const item of Object.values(normalizedFilesMap)) {
+    if (item.sizeBytes === 0) {
+      const finalPath = resolveInsideDir(filesDir, item.relativePath);
+      if (finalPath) {
+        await fsp.mkdir(path.dirname(finalPath), { recursive: true });
+        await fsp.writeFile(finalPath, Buffer.alloc(0));
+        item.receivedBytes = 0;
+        item.actualSha256 = emptySha;
+        item.expectedSha256 = item.expectedSha256 || emptySha;
+        item.verifiedSha256 = item.expectedSha256 === emptySha;
+        item.status = item.verifiedSha256 ? 'verified' : 'error';
+      }
+    }
+  }
+
+  const meta: FoxproFolderSessionMeta = {
+    type: 'folder',
+    sessionId,
+    rootFolderName: String(body.rootFolderName || 'FOXPRO_RAW_FOLDER').slice(0, 120),
+    totalFiles: Object.keys(normalizedFilesMap).length,
+    totalBytes,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    duplicateRelativePaths,
+    files: normalizedFilesMap,
+  };
+  await fsp.writeFile(path.join(resolved.dir, 'meta.json'), JSON.stringify(meta, null, 2), 'utf8');
+
+  const filesList = Object.values(meta.files);
+  res.json({
+    ok: true,
+    resumed: false,
+    sessionId,
+    rootFolderName: meta.rootFolderName,
+    maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+    totalFiles: meta.totalFiles,
+    totalBytes: meta.totalBytes,
+    uploadedBytes: 0,
+    verifiedFiles: filesList.filter((f) => f.verifiedSha256).length,
+    duplicateRelativePaths,
+    files: filesList,
+  });
+});
+
+app.get('/api/foxpro/folder-status', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir(req.query.sessionId);
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+
+  const meta = await withFoxproSessionLock(session.sessionId, () =>
+    buildFolderSessionStatusSnapshot(session.dir)
+  );
+  if (!meta) {
+    res.status(404).json({ ok: false, error: 'Folder upload session not found.' });
+    return;
+  }
+
+  const filesList = Object.values(meta.files);
+  const uploadedBytes = filesList.reduce((acc, f) => acc + (f.receivedBytes || 0), 0);
+  const verifiedFiles = filesList.filter((f) => f.verifiedSha256).length;
+
+  res.json({
+    ok: true,
+    sessionId: meta.sessionId,
+    rootFolderName: meta.rootFolderName,
+    maxChunkBytes: FOXPRO_FOLDER_CHUNK_BYTES,
+    totalFiles: meta.totalFiles,
+    totalBytes: meta.totalBytes,
+    uploadedBytes,
+    verifiedFiles,
+    duplicateRelativePaths: meta.duplicateRelativePaths,
+    files: filesList,
+  });
+});
+
+app.post(
+  '/api/foxpro/folder-chunk',
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  async (req, res) => {
+    if (!isMasterAdminAuthorized(req)) {
+      res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+      return;
+    }
+
+    const session = resolveFoxproSessionDir(req.query.sessionId);
+    const cleanRel = normalizeFoxproRelPath(req.query.relPath);
+    const offset = Number(req.query.offset ?? -1);
+    const chunkShaHeader =
+      typeof req.query.chunkSha256 === 'string' ? req.query.chunkSha256.trim().toLowerCase() : '';
+    const fileShaHeader =
+      typeof req.query.fileSha256 === 'string' ? req.query.fileSha256.trim().toLowerCase() : '';
+
+    if (!session || !cleanRel || !Number.isInteger(offset) || offset < 0) {
+      res.status(400).json({ ok: false, error: 'Invalid sessionId, relPath, or chunk offset.' });
+      return;
+    }
+
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.byteLength === 0) {
+      res.status(400).json({ ok: false, error: 'Empty chunk payload.' });
+      return;
+    }
+
+    if (chunkShaHeader) {
+      if (!/^[a-f0-9]{64}$/.test(chunkShaHeader)) {
+        res.status(400).json({ ok: false, error: 'Invalid chunkSha256 format.' });
+        return;
+      }
+      const actualChunkSha = crypto.createHash('sha256').update(buf).digest('hex').toLowerCase();
+      if (actualChunkSha !== chunkShaHeader) {
+        res.status(422).json({
+          ok: false,
+          error: `Chunk SHA-256 mismatch at offset ${offset} for ${cleanRel}.`,
+        });
+        return;
+      }
+    }
+
+    if (fileShaHeader && !/^[a-f0-9]{64}$/.test(fileShaHeader)) {
+      res.status(400).json({ ok: false, error: 'Invalid fileSha256 format.' });
+      return;
+    }
+
+    const result = await withFoxproSessionLock(session.sessionId, async () => {
+      const metaPath = path.join(session.dir, 'meta.json');
+      if (!fs.existsSync(metaPath)) {
+        return { status: 404, body: { ok: false, error: 'Folder upload session not found.' } };
+      }
+      const meta = JSON.parse(await fsp.readFile(metaPath, 'utf8')) as FoxproFolderSessionMeta;
+      if (meta.type !== 'folder') {
+        return { status: 400, body: { ok: false, error: 'Session is not a folder staging session.' } };
+      }
+
+      const lowerKey = cleanRel.toLowerCase();
+      const item = meta.files[lowerKey];
+      if (!item) {
+        return {
+          status: 404,
+          body: { ok: false, error: `File "${cleanRel}" is not declared in session manifest.` },
+        };
+      }
+
+      const filesDir = path.join(session.dir, 'files');
+      const finalPath = resolveInsideDir(filesDir, item.relativePath);
+      if (!finalPath) {
+        return { status: 400, body: { ok: false, error: 'Unsafe destination path blocked.' } };
+      }
+      const partPath = `${finalPath}.part`;
+
+      // Idempotent return if already completed & verified with matching SHA-256
+      if (fs.existsSync(finalPath) && item.verifiedSha256) {
+        const st = await fsp.stat(finalPath);
+        if (st.size === item.sizeBytes) {
+          if (!fileShaHeader || fileShaHeader === item.actualSha256) {
+            return {
+              status: 200,
+              body: {
+                ok: true,
+                alreadyVerified: true,
+                relPath: item.relativePath,
+                receivedBytes: st.size,
+                fileCompleted: true,
+                actualSha256: item.actualSha256,
+                verifiedSha256: true,
+              },
+            };
+          }
+        }
+      }
+
+      const currentSize = fs.existsSync(partPath) ? (await fsp.stat(partPath)).size : 0;
+      if (offset !== currentSize) {
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            expectedOffset: currentSize,
+            error: `Chunk offset mismatch for ${item.relativePath} (expected ${currentSize}, got ${offset}).`,
+          },
+        };
+      }
+
+      if (currentSize + buf.byteLength > item.sizeBytes) {
+        return {
+          status: 413,
+          body: {
+            ok: false,
+            error: `Chunk exceeds declared size (${item.sizeBytes} bytes) for ${item.relativePath}.`,
+          },
+        };
+      }
+
+      await fsp.mkdir(path.dirname(partPath), { recursive: true });
+      await fsp.appendFile(partPath, buf);
+      const nextSize = currentSize + buf.byteLength;
+      item.receivedBytes = nextSize;
+      item.status = 'uploading';
+      if (fileShaHeader) {
+        item.expectedSha256 = fileShaHeader;
+      }
+
+      if (nextSize === item.sizeBytes) {
+        const actualSha = await computeFileSha256Stream(partPath);
+        if (item.expectedSha256 && actualSha !== item.expectedSha256) {
+          // Delete corrupted assembly cleanly so retry can re-transfer the file from offset 0
+          await fsp.rm(partPath, { force: true }).catch(() => {});
+          item.receivedBytes = 0;
+          item.actualSha256 = undefined;
+          item.verifiedSha256 = false;
+          item.status = 'error';
+          item.errorMessage = `SHA-256 mismatch (expected ${item.expectedSha256}, got ${actualSha})`;
+          meta.files[lowerKey] = item;
+          meta.updatedAt = Date.now();
+          await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+          return {
+            status: 422,
+            body: {
+              ok: false,
+              shaMismatch: true,
+              expectedOffset: 0,
+              error: `SHA-256 verification failed for ${item.relativePath}; staging file reset for retry.`,
+            },
+          };
+        }
+
+        await fsp.rename(partPath, finalPath);
+        item.actualSha256 = actualSha;
+        item.expectedSha256 = item.expectedSha256 || actualSha;
+        item.verifiedSha256 = true;
+        item.status = 'verified';
+        item.errorMessage = undefined;
+        meta.files[lowerKey] = item;
+        meta.updatedAt = Date.now();
+        await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            relPath: item.relativePath,
+            receivedBytes: nextSize,
+            fileCompleted: true,
+            actualSha256: actualSha,
+            verifiedSha256: true,
+          },
+        };
+      }
+
+      meta.files[lowerKey] = item;
+      meta.updatedAt = Date.now();
+      await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf8');
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          relPath: item.relativePath,
+          receivedBytes: nextSize,
+          fileCompleted: false,
+          verifiedSha256: false,
+        },
+      };
+    });
+
+    res.status(result.status).json(result.body);
+  }
+);
+
+app.post('/api/foxpro/folder-finalize', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir((req.body || {}).sessionId);
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+
+  const finalReport = await withFoxproSessionLock(session.sessionId, async () => {
+    const meta = await buildFolderSessionStatusSnapshot(session.dir);
+    if (!meta) return null;
+    const filesDir = path.join(session.dir, 'files');
+
+    const missingFiles: Array<{ relativePath: string; expectedBytes: number; reason: string }> = [];
+    const incompleteFiles: Array<{
+      relativePath: string;
+      expectedBytes: number;
+      actualBytes: number;
+      reason: string;
+    }> = [];
+    const shaMismatchFiles: Array<{
+      relativePath: string;
+      expectedSha256: string;
+      actualSha256: string;
+    }> = [];
+    const verifiedEntries: Array<{
+      relativePath: string;
+      sizeBytes: number;
+      ext: string;
+      sha256: string;
+    }> = [];
+
+    const shaGroups = new Map<string, string[]>();
+    const allItems = Object.values(meta.files);
+    const stagedByLowerRel = new Map<string, { item: FoxproFolderFileMeta; absPath: string }>();
+    let totalVerifiedBytes = 0;
+
+    for (const item of allItems) {
+      const finalPath = resolveInsideDir(filesDir, item.relativePath);
+      if (!finalPath) {
+        missingFiles.push({
+          relativePath: item.relativePath,
+          expectedBytes: item.sizeBytes,
+          reason: 'Unsafe or invalid relative path',
+        });
+        continue;
+      }
+      const partPath = `${finalPath}.part`;
+
+      if (!fs.existsSync(finalPath)) {
+        if (fs.existsSync(partPath)) {
+          const pst = await fsp.stat(partPath);
+          incompleteFiles.push({
+            relativePath: item.relativePath,
+            expectedBytes: item.sizeBytes,
+            actualBytes: pst.size,
+            reason: `Partial transfer (${pst.size} of ${item.sizeBytes} bytes uploaded)`,
+          });
+        } else {
+          missingFiles.push({
+            relativePath: item.relativePath,
+            expectedBytes: item.sizeBytes,
+            reason: 'Declared in folder manifest but missing from staged directory',
+          });
+        }
+        continue;
+      }
+
+      const st = await fsp.stat(finalPath);
+      if (st.size !== item.sizeBytes) {
+        incompleteFiles.push({
+          relativePath: item.relativePath,
+          expectedBytes: item.sizeBytes,
+          actualBytes: st.size,
+          reason: `Size mismatch (expected ${item.sizeBytes} bytes, found ${st.size} bytes)`,
+        });
+        continue;
+      }
+
+      if (st.size === 0 && ['.dbf', '.fpt', '.dbt'].includes(item.ext)) {
+        incompleteFiles.push({
+          relativePath: item.relativePath,
+          expectedBytes: item.sizeBytes,
+          actualBytes: 0,
+          reason: `Empty 0-byte ${item.ext.toUpperCase()} FoxPro file`,
+        });
+      }
+
+      const diskSha = await computeFileSha256Stream(finalPath);
+      if (item.expectedSha256 && diskSha !== item.expectedSha256) {
+        shaMismatchFiles.push({
+          relativePath: item.relativePath,
+          expectedSha256: item.expectedSha256,
+          actualSha256: diskSha,
+        });
+        continue;
+      }
+
+      item.actualSha256 = diskSha;
+      item.verifiedSha256 = true;
+      item.status = 'verified';
+      totalVerifiedBytes += st.size;
+      verifiedEntries.push({
+        relativePath: item.relativePath,
+        sizeBytes: st.size,
+        ext: item.ext,
+        sha256: diskSha,
+      });
+      stagedByLowerRel.set(item.relativePath.toLowerCase(), { item, absPath: finalPath });
+
+      if (st.size > 0) {
+        const list = shaGroups.get(diskSha) || [];
+        list.push(item.relativePath);
+        shaGroups.set(diskSha, list);
+      }
+    }
+
+    const contentDuplicates: Array<{ sha256: string; paths: string[] }> = [];
+    for (const [sha, paths] of shaGroups.entries()) {
+      if (paths.length > 1) {
+        contentDuplicates.push({ sha256: sha, paths });
+      }
+    }
+
+    // Protect DBF <-> FPT / DBT relationships strictly read-only without modifying source bytes
+    const memoPairingIssues: Array<{ kind: string; filePath: string; detail: string }> = [];
+    const protectedMemoPairs: Array<{ dbfPath: string; memoPath: string; memoKind: 'fpt' | 'dbt' }> = [];
+    const pairedMemoLowerPaths = new Set<string>();
+
+    for (const [lowerRel, { item, absPath }] of stagedByLowerRel.entries()) {
+      if (item.ext !== '.dbf') continue;
+      const dbfInfo = await inspectDbfHeaderReadOnly(absPath);
+      const dirPart = path.posix.dirname(lowerRel);
+      const stem = path.posix.basename(lowerRel, '.dbf');
+      const fptKey = dirPart === '.' ? `${stem}.fpt` : `${dirPart}/${stem}.fpt`;
+      const dbtKey = dirPart === '.' ? `${stem}.dbt` : `${dirPart}/${stem}.dbt`;
+      const companion = stagedByLowerRel.get(fptKey) || stagedByLowerRel.get(dbtKey);
+
+      if (dbfInfo.hasMemoFlag) {
+        if (!companion) {
+          memoPairingIssues.push({
+            kind: 'MISSING_MEMO_COMPANION',
+            filePath: item.relativePath,
+            detail: `DBF requires companion .FPT/.DBT memo file${dbfInfo.memoFields.length > 0 ? ` for [${dbfInfo.memoFields.join(', ')}]` : ''}, but none found in same folder.`,
+          });
+        } else {
+          pairedMemoLowerPaths.add(companion.item.relativePath.toLowerCase());
+          protectedMemoPairs.push({
+            dbfPath: item.relativePath,
+            memoPath: companion.item.relativePath,
+            memoKind: companion.item.ext === '.dbt' ? 'dbt' : 'fpt',
+          });
+        }
+      } else if (companion) {
+        pairedMemoLowerPaths.add(companion.item.relativePath.toLowerCase());
+        protectedMemoPairs.push({
+          dbfPath: item.relativePath,
+          memoPath: companion.item.relativePath,
+          memoKind: companion.item.ext === '.dbt' ? 'dbt' : 'fpt',
+        });
+      }
+    }
+
+    for (const [lowerRel, { item }] of stagedByLowerRel.entries()) {
+      if ((item.ext === '.fpt' || item.ext === '.dbt') && !pairedMemoLowerPaths.has(lowerRel)) {
+        memoPairingIssues.push({
+          kind: 'ORPHAN_MEMO_FILE',
+          filePath: item.relativePath,
+          detail: `Companion ${item.ext.toUpperCase()} memo file has no matching .DBF table in the same folder.`,
+        });
+      }
+    }
+
+    const complete =
+      missingFiles.length === 0 &&
+      incompleteFiles.length === 0 &&
+      shaMismatchFiles.length === 0;
+
+    return {
+      ok: true,
+      complete,
+      sessionId: meta.sessionId,
+      rootFolderName: meta.rootFolderName,
+      totalDeclaredFiles: meta.totalFiles,
+      verifiedFilesCount: verifiedEntries.length,
+      totalDeclaredBytes: meta.totalBytes,
+      totalVerifiedBytes,
+      missingFiles,
+      incompleteFiles,
+      shaMismatchFiles,
+      duplicateRelativePaths: meta.duplicateRelativePaths,
+      contentDuplicates,
+      memoPairingIssues,
+      protectedMemoPairs,
+      entries: verifiedEntries,
+    };
+  });
+
+  if (!finalReport) {
+    res.status(404).json({ ok: false, error: 'Folder upload session not found.' });
+    return;
+  }
+
+  res.json(finalReport);
+});
+
+app.get('/api/foxpro/session-file', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir(req.query.sessionId);
+  const relPath = String(req.query.relPath || '');
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+  const extractDir = path.join(session.dir, 'extracted');
+  const filesDir = path.join(session.dir, 'files');
+  const resolvedExtract = resolveInsideDir(extractDir, relPath);
+  const resolvedFolderFile = resolveInsideDir(filesDir, relPath);
+  const targetFile =
+    resolvedExtract && fs.existsSync(resolvedExtract)
+      ? resolvedExtract
+      : resolvedFolderFile && fs.existsSync(resolvedFolderFile)
+      ? resolvedFolderFile
+      : null;
+  if (!targetFile) {
+    res.status(404).json({ ok: false, error: 'Staged file not found in session.' });
+    return;
+  }
+  res.sendFile(targetFile);
+});
+
+app.post('/api/foxpro/cleanup-session', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const session = resolveFoxproSessionDir((req.body || {}).sessionId);
+  if (!session) {
+    res.status(400).json({ ok: false, error: 'Invalid upload sessionId.' });
+    return;
+  }
+  await fsp.rm(session.dir, { recursive: true, force: true });
+  res.json({ ok: true });
+});
+
+app.post('/api/foxpro/save-scan-report', async (req, res) => {
+  if (!isMasterAdminAuthorized(req)) {
+    res.status(401).json({ ok: false, error: 'Master Admin authorization required.' });
+    return;
+  }
+  const { markdown, reportJson } = (req.body || {}) as { markdown?: string; reportJson?: unknown };
+  if (typeof markdown !== 'string' || !markdown.trim()) {
+    res.status(400).json({ ok: false, error: 'Markdown report content is required.' });
+    return;
+  }
+  await fsp.mkdir(FOXPRO_REPORT_DIR, { recursive: true });
+  const mdPath = path.join(FOXPRO_REPORT_DIR, 'FOXPRO_FULL_SCAN_REPORT.md');
+  await fsp.writeFile(mdPath, markdown, 'utf8');
+  if (reportJson && typeof reportJson === 'object') {
+    const jsonPath = path.join(FOXPRO_REPORT_DIR, 'FOXPRO_FULL_SCAN_REPORT.json');
+    await fsp.writeFile(jsonPath, JSON.stringify(reportJson, null, 2), 'utf8');
+  }
+  res.json({ ok: true, savedPath: 'tmp/foxpro-scan-report/FOXPRO_FULL_SCAN_REPORT.md' });
 });
 
 function maskKeyHint(key: string): string {
@@ -1920,12 +3574,14 @@ async function runAutonomousAiTask(params: {
       }
       parts.push({ text: params.promptText });
 
-      const invokeGemini = async (modelId: string) => {
+      const invokeGemini = async (modelId: string, omitThinking = false) => {
         const config: Record<string, unknown> = {};
-        if (params.thinkingHigh) {
-          config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
-        } else if (params.thinkingLow) {
-          config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+        if (!omitThinking) {
+          if (params.thinkingHigh) {
+            config.thinkingConfig = { thinkingLevel: ThinkingLevel.HIGH };
+          } else if (params.thinkingLow) {
+            config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
         }
         if (params.systemInstruction) {
           config.systemInstruction = params.systemInstruction;
@@ -1945,12 +3601,14 @@ async function runAutonomousAiTask(params: {
 
       let response;
       try {
-        response = await invokeGemini(resolved.selectedModel);
+        response = await invokeGemini(resolved.selectedModel, false);
       } catch (firstErr) {
         const msg = firstErr instanceof Error ? firstErr.message : '';
-        if (/404|not found|unsupported/i.test(msg)) {
+        if (/400|invalid|thinking/i.test(msg) && (params.thinkingHigh || params.thinkingLow)) {
+          response = await invokeGemini(resolved.selectedModel, true);
+        } else if (/404|not found|unsupported/i.test(msg)) {
           resolved = await resolveBestActiveGeminiModel(true);
-          response = await invokeGemini(resolved.selectedModel);
+          response = await invokeGemini(resolved.selectedModel, false);
         } else {
           throw firstErr;
         }
@@ -2074,7 +3732,9 @@ function buildPublicAiStatus() {
   };
 }
 
-app.get('/api/ai/status', async (_req, res) => {
+app.get('/api/ai/status', async (req, res) => {
+  const authCtx = requireErpAuth(req, res);
+  if (!authCtx) return;
   res.setHeader('Cache-Control', 'no-store');
   if (cachedGeminiModel.fetchedAt === 0 && (process.env.GEMINI_API_KEY || '').trim()) {
     await resolveBestActiveGeminiModel(false);
@@ -2146,6 +3806,7 @@ app.post('/api/ai/fallback-config', async (req, res) => {
 });
 
 app.post('/api/gemini/ocr-lr', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { imageBase64, mimeType, tesseractText } = req.body as {
       imageBase64?: string;
@@ -2266,6 +3927,7 @@ app.post('/api/gemini/ocr-lr', async (req, res) => {
 });
 
 app.post('/api/gemini/ocr-pod', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { imageBase64, mimeType, tesseractText } = req.body as {
       imageBase64?: string;
@@ -2326,6 +3988,7 @@ app.post('/api/gemini/ocr-pod', async (req, res) => {
 });
 
 app.post('/api/gemini/mis-advice', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { query, summaryData } = req.body as {
       query?: string;
@@ -2373,6 +4036,7 @@ app.post('/api/gemini/mis-advice', async (req, res) => {
 });
 
 app.post('/api/gemini/system-doctor', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { divisionMetrics, formulaFixesApplied, remainingAnomalies, runtimeErrors, activeFy } = req.body as {
       divisionMetrics?: Record<string, unknown>;
@@ -2433,6 +4097,7 @@ app.post('/api/gemini/system-doctor', async (req, res) => {
 });
 
 app.post('/api/gemini/ocr-kyc', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { imageBase64, mimeType, entityRole, tesseractText } = req.body as {
       imageBase64?: string;
@@ -2503,6 +4168,7 @@ app.post('/api/gemini/ocr-kyc', async (req, res) => {
 });
 
 app.post('/api/ai/voice-route', async (req, res) => {
+  if (!requireErpAuth(req, res)) return;
   try {
     const { transcript, lang, activeTab, activeBusinessMode, knownParties, knownTrucks } = (req.body || {}) as {
       transcript?: string;

@@ -67,7 +67,9 @@ export const BillReceivedLedgerModule: React.FC<BillReceivedLedgerModuleProps> =
   const today = todayISO();
 
   const taxBillsOnly = useMemo(() => {
-    return invoices.filter((inv) => (inv.docKind || 'Tax Invoice') === 'Tax Invoice');
+    return invoices.filter(
+      (inv) => inv.finalized !== false && (inv.docKind || 'Tax Invoice') === 'Tax Invoice'
+    );
   }, [invoices]);
 
   const partyOptions = useMemo(() => {

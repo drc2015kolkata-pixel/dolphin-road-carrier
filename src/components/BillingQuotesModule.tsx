@@ -50,6 +50,7 @@ import {
   getFyShortCode,
   isAllFinancialYears,
   makeSafeDocId,
+  matchesSelectedFinancialYear,
   normalizeFyLabel,
   resolveSaveFinancialYear,
   roundPaise,
@@ -139,6 +140,8 @@ import { PrintOrientation } from '../lib/printOrientation';
 import { BillReceivedUploadModal } from './BillReceivedUploadModal';
 import { BillReceivedLedgerModule } from './BillReceivedLedgerModule';
 import { computeBillAcknowledgementMetrics } from '../lib/billReceivedEngine';
+import { FoxProBillFormBody } from './FoxProBillFormBody';
+import { FoxProCreditNoteFormBody } from './FoxProCreditNoteFormBody';
 
 interface BillingQuotesModuleProps {
   ownerUid: string;
@@ -330,6 +333,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const billDateInputRef = useRef<HTMLInputElement | null>(null);
   const remarksInputRef = useRef<HTMLInputElement | null>(null);
   const saveInvBtnRef = useRef<HTMLButtonElement | null>(null);
+  const saveQuoteBtnRef = useRef<HTMLButtonElement | null>(null);
+  const saveDeclBtnRef = useRef<HTMLButtonElement | null>(null);
   const invoiceListRef = useRef<HTMLDivElement | null>(null);
   const quoteListRef = useRef<HTMLDivElement | null>(null);
   const declListRef = useRef<HTMLDivElement | null>(null);
@@ -353,8 +358,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       : 0;
     invoices.forEach((inv) => {
       if (inv.docKind && inv.docKind !== 'Tax Invoice') return;
-      const invFy = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
-      if (invFy !== activeFyNorm) return;
+      if (!matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFyNorm)) return;
       const bid = Number(inv.billId || 0);
       if (Number.isFinite(bid) && bid > maxNum && bid < 1000000) maxNum = bid;
       const m = String(inv.invoiceNo || '').match(/(\d+)(?=\/\d{2}-\d{2}|$)/);
@@ -479,6 +483,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const [divideFreightMap, setDivideFreightMap] = useState<Record<string, string>>({});
   const [busyCnActionId, setBusyCnActionId] = useState<string | null>(null);
   const [manualTotalOverride, setManualTotalOverride] = useState<string | null>(null);
+  const [gstEnabledYn, setGstEnabledYn] = useState<'Y' | 'N' | ''>('');
+  const [billStatusText, setBillStatusText] = useState('');
+  const [billStatusConfirmYn, setBillStatusConfirmYn] = useState<'Y' | 'N'>('Y');
+  const [additionalNotesYn, setAdditionalNotesYn] = useState<'Y' | 'N'>('N');
+  const [saveBillYn, setSaveBillYn] = useState<'Y' | 'N'>('Y');
+  const [printBillPdfYn, setPrintBillPdfYn] = useState<'Y' | 'N'>('N');
+  const [selectBiltyYn, setSelectBiltyYn] = useState<'Y' | 'N'>('Y');
+  const [billMultiSelections, setBillMultiSelections] = useState<Record<string, string[]>>({});
+  const [againstBillDate, setAgainstBillDate] = useState('');
+  const [againstBillAmount, setAgainstBillAmount] = useState('0');
+  const [ngstValue, setNgstValue] = useState('0.00');
+  const [gstExemptionNoteYn, setGstExemptionNoteYn] = useState<'Y' | 'N' | ''>('');
 
   const [invSearch, setInvSearch] = useState('');
   const debouncedInvSearch = useDebouncedValue(invSearch, 200);
@@ -544,9 +560,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       if (batchRange === '1d') return d === todayStr;
       if (batchRange === '6m') return Boolean(d && d >= sixMonthsAgo && d <= todayStr);
       if (batchRange === '1y') {
-        if (isAllFinancialYears(activeFy)) return true;
-        const invFy = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
-        return invFy === activeFyNorm;
+        return matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy);
       }
       if (batchFrom && d && d < batchFrom) return false;
       if (batchTo && d && d > batchTo) return false;
@@ -603,18 +617,46 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     const onGlobalFormSave = () => {
       if (subTab === 'invoice') {
         saveInvBtnRef.current?.click();
+      } else if (subTab === 'quotation') {
+        saveQuoteBtnRef.current?.click();
+      } else if (subTab === '194c') {
+        saveDeclBtnRef.current?.click();
       }
     };
     const onGlobalFormNew = () => {
       if (subTab === 'invoice') {
         resetInvoiceForm();
         setScanMsg('Ready for a new Tax Invoice / Credit / Debit Note.');
+      } else if (subTab === 'quotation') {
+        resetQuotationForm();
+        setScanMsg('Ready for a new Rate Quotation.');
+      } else if (subTab === '194c') {
+        resetDeclForm();
+        setScanMsg('Ready for a new Section 194C Declaration.');
       }
     };
     const onGlobalFormPrint = () => {
       if (subTab === 'invoice') {
         void generateInvoicePDF(buildInvoiceObject(), company, includeAnnexure, billOrientation, copyCount).then(
           (pdf) => onPreviewPdf(pdf, 'Bills_Invoices')
+        );
+      } else if (subTab === 'quotation') {
+        const qObj = buildQuotationObject();
+        if (!qObj.partyName) {
+          setScanMsg('Enter Quotation Party Name before previewing PDF.');
+          return;
+        }
+        void generateQuotationPDF(qObj, company, quoteOrientation).then((pdf) =>
+          onPreviewPdf(pdf, 'Quotations')
+        );
+      } else if (subTab === '194c') {
+        const decl = buildDeclarationObject();
+        if (!decl.partyName) {
+          setScanMsg('Select or enter Party Name before previewing 194C PDF.');
+          return;
+        }
+        void generateDeclaration194CPDF(decl, company, declOrientation).then((pdf) =>
+          onPreviewPdf(pdf, 'Declarations')
         );
       }
     };
@@ -911,57 +953,62 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   }, [pendingCnForInvoice, onClearPendingCn, partyName, parties, invoiceDate, billingCountry, partyGstin]);
 
   const freightSum = useMemo(
-    () => rows.reduce((s, r) => s + Number(r.freight || 0), 0),
+    () => roundPaise(rows.reduce((s, r) => s + Number(r.freight || 0), 0)),
     [rows]
   );
 
-  const insNum = Math.max(0, Number(insuranceCharge) || 0);
-  const collNum = Math.max(0, Number(collCharge) || 0);
-  const loadChgNum = Math.max(0, Number(loadingCharge) || 0);
-  const detNum = Math.max(0, Number(detentionCharges) || 0);
-  const unlNum = Math.max(0, Number(unloadingCharges) || 0);
-  const surchgNum = Math.max(0, Number(surchargeAmt) || 0);
-  const stNum = Math.max(0, Number(stCharges) || 0);
-  const fumNum = Math.max(0, Number(fumigationCharge) || 0);
-  const extraChgNum = Math.max(0, Number(extraCharge) || 0);
-  const taxableSubtotal =
+  const insNum = Math.max(0, roundPaise(Number(insuranceCharge) || 0));
+  const collNum = Math.max(0, roundPaise(Number(collCharge) || 0));
+  const loadChgNum = Math.max(0, roundPaise(Number(loadingCharge) || 0));
+  const detNum = Math.max(0, roundPaise(Number(detentionCharges) || 0));
+  const unlNum = Math.max(0, roundPaise(Number(unloadingCharges) || 0));
+  const surchgNum = Math.max(0, roundPaise(Number(surchargeAmt) || 0));
+  const stNum = Math.max(0, roundPaise(Number(stCharges) || 0));
+  const fumNum = Math.max(0, roundPaise(Number(fumigationCharge) || 0));
+  const extraChgNum = Math.max(0, roundPaise(Number(extraCharge) || 0));
+  const taxableSubtotal = roundPaise(
     freightSum +
-    insNum +
-    collNum +
-    loadChgNum +
-    detNum +
-    unlNum +
-    surchgNum +
-    stNum +
-    fumNum +
-    extraChgNum;
+      insNum +
+      collNum +
+      loadChgNum +
+      detNum +
+      unlNum +
+      surchgNum +
+      stNum +
+      fumNum +
+      extraChgNum
+  );
   const effectiveGstRate = isExportCountry ? 0 : gstRate;
-  const totalTax = Number(((taxableSubtotal * effectiveGstRate) / 100).toFixed(2));
-  const cgstAmt = isExportCountry || interstate ? 0 : Number((totalTax / 2).toFixed(2));
-  const sgstAmt = isExportCountry || interstate ? 0 : Number((totalTax - cgstAmt).toFixed(2));
+  const totalTax = roundPaise((taxableSubtotal * effectiveGstRate) / 100);
+  const cgstAmt = isExportCountry || interstate ? 0 : roundPaise(totalTax / 2);
+  const sgstAmt = isExportCountry || interstate ? 0 : roundPaise(totalTax - cgstAmt);
   const igstAmt = !isExportCountry && interstate ? totalTax : 0;
-  const rawGrossBillAmount = Number(
-    (isExportCountry || reverseCharge ? taxableSubtotal : taxableSubtotal + totalTax).toFixed(2)
+  const rawGrossBillAmount = roundPaise(
+    isExportCountry || reverseCharge ? taxableSubtotal : taxableSubtotal + totalTax
   );
   const roundOffAmt = autoRoundOff
-    ? Number((Math.round(rawGrossBillAmount) - rawGrossBillAmount).toFixed(2))
+    ? roundPaise(Math.round(rawGrossBillAmount) - rawGrossBillAmount)
     : 0;
-  const computedGrossBillAmount = Number((rawGrossBillAmount + roundOffAmt).toFixed(2));
+  const computedGrossBillAmount = roundPaise(rawGrossBillAmount + roundOffAmt);
   const hasManualTotalOverride = manualTotalOverride !== null && manualTotalOverride.trim() !== '';
   const grossBillAmount = hasManualTotalOverride
-    ? Math.max(0, Number(Number(manualTotalOverride || 0).toFixed(2)))
+    ? Math.max(0, roundPaise(Number(manualTotalOverride || 0)))
     : computedGrossBillAmount;
+  const ngstNumVal =
+    !hasManualTotalOverride && docKind !== 'Tax Invoice'
+      ? Math.max(0, roundPaise(Number(ngstValue) || 0))
+      : 0;
+  const grandTotal = roundPaise(grossBillAmount + ngstNumVal);
   const tdsAmtNum = useMemo(() => {
     if (manualTdsAmount !== null && manualTdsAmount.trim() !== '') {
-      return Math.min(grossBillAmount, Math.max(0, roundPaise(Number(manualTdsAmount) || 0)));
+      return Math.min(grandTotal, Math.max(0, roundPaise(Number(manualTdsAmount) || 0)));
     }
     if (tdsRatePct <= 0) return 0;
-    return Math.min(grossBillAmount, roundPaise((taxableSubtotal * tdsRatePct) / 100));
-  }, [manualTdsAmount, tdsRatePct, taxableSubtotal, grossBillAmount]);
-  const netReceivableAfterTds = Number(Math.max(0, grossBillAmount - tdsAmtNum).toFixed(2));
-  const advRecNum = Math.min(netReceivableAfterTds, Math.max(0, Number(advanceReceived) || 0));
-  const netBalanceAfterAdvance = Number(Math.max(0, netReceivableAfterTds - advRecNum).toFixed(2));
-  const grandTotal = grossBillAmount;
+    return Math.min(grandTotal, roundPaise((taxableSubtotal * tdsRatePct) / 100));
+  }, [manualTdsAmount, tdsRatePct, taxableSubtotal, grandTotal]);
+  const netReceivableAfterTds = roundPaise(Math.max(0, grandTotal - tdsAmtNum));
+  const advRecNum = Math.min(netReceivableAfterTds, Math.max(0, roundPaise(Number(advanceReceived) || 0)));
+  const netBalanceAfterAdvance = roundPaise(Math.max(0, netReceivableAfterTds - advRecNum));
 
   const autoGeneratedNarration = useMemo(() => {
     const valid = rows.filter((r) => r.cnNo || r.vehicle || r.freight > 0);
@@ -1251,6 +1298,81 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true })
     );
   }, [billingCustomerParties, mergedAllConsignments, mergedAllInvoices, ownerUid]);
+
+  const billBranchOptions = useMemo(() => {
+    const s = new Set<string>(ALL_INDIA_BRANCH_OPTIONS);
+    (company.branches || []).forEach((b) => {
+      if (b.branchName) s.add(b.branchName.toUpperCase());
+      if (b.branchCode) s.add(b.branchCode.toUpperCase());
+    });
+    mergedAllInvoices.forEach((inv) => {
+      if (inv.billedAtBranch) s.add(inv.billedAtBranch.toUpperCase());
+    });
+    return Array.from(s);
+  }, [company.branches, mergedAllInvoices]);
+
+  const billPartyOptions = useMemo(
+    () => taxInvoiceCustomerParties.map((p) => p.name),
+    [taxInvoiceCustomerParties]
+  );
+
+  const billGstinOptions = useMemo(() => {
+    const s = new Set<string>();
+    taxInvoiceCustomerParties.forEach((p) => {
+      if (p.gstin?.trim()) s.add(p.gstin.trim().toUpperCase());
+    });
+    mergedAllInvoices.forEach((inv) => {
+      if (inv.partyGstin?.trim()) s.add(inv.partyGstin.trim().toUpperCase());
+    });
+    return Array.from(s);
+  }, [taxInvoiceCustomerParties, mergedAllInvoices]);
+
+  const billInvoiceNoOptions = useMemo(
+    () => mergedAllInvoices.map((inv) => inv.invoiceNo).filter(Boolean),
+    [mergedAllInvoices]
+  );
+
+  const billParticularsOptions = useMemo(() => {
+    const s = new Set<string>(effectiveGoodsList);
+    mergedAllConsignments.forEach((c) => {
+      if (c.cnNo && c.particulars) s.add(`${c.cnNo} · ${c.particulars}`);
+      else if (c.particulars) s.add(c.particulars);
+    });
+    mergedAllInvoices.forEach((inv) => {
+      (inv.consignmentRows || []).forEach((r) => {
+        if (r.cnNo && r.description) s.add(`${r.cnNo} · ${r.description}`);
+        else if (r.description) s.add(r.description);
+      });
+    });
+    return Array.from(s);
+  }, [effectiveGoodsList, mergedAllConsignments, mergedAllInvoices]);
+
+  const billCnOptions = useMemo(
+    () =>
+      Array.from(new Set(mergedAllConsignments.map((c) => c.cnNo).filter(Boolean))),
+    [mergedAllConsignments]
+  );
+
+  const billRemarkOptions = useMemo(() => {
+    const s = new Set<string>([...BILL_REMARK_PRESETS, ...COMMON_REMARK_PRESETS]);
+    mergedAllInvoices.forEach((inv) => {
+      if (inv.remarks?.trim()) s.add(inv.remarks.trim());
+    });
+    return Array.from(s);
+  }, [mergedAllInvoices]);
+
+  const billFootnoteOptions = useMemo(() => {
+    const s = new Set<string>(BILL_FOOTNOTE_PRESETS);
+    mergedAllInvoices.forEach((inv) => {
+      if (inv.billFootnote?.trim()) s.add(inv.billFootnote.trim());
+    });
+    return Array.from(s);
+  }, [mergedAllInvoices]);
+
+  const lastSavedInvoiceObj = useMemo(
+    () => (mergedAllInvoices.length > 0 ? mergedAllInvoices[mergedAllInvoices.length - 1] : null),
+    [mergedAllInvoices]
+  );
 
   // Strictly unbilled CNs ONLY — deduplicated + natural numeric sort (1, 2, 3...)
   const modalUnbilledCns = useMemo(() => {
@@ -1572,7 +1694,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
           finalized: true,
           roundOffAmt: rOff,
           narrationText: narration,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, invoiceDate),
           division: invDivision,
           billedByCode,
           billedAtBranch: billedAtBranch.trim() || defaultBranchLabel,
@@ -2007,9 +2129,9 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       return { paid: netReceivableAfterTds, status: 'Paid' };
     }
     const basePaid = Math.max(advRecNum, editingInvoiceId ? editingOriginalPaidAmount : 0);
-    const clamped = Math.min(netReceivableAfterTds, Math.round(basePaid * 100) / 100);
+    const clamped = Math.min(netReceivableAfterTds, roundPaise(basePaid));
     const status: 'Unpaid' | 'Partial' | 'Paid' =
-      clamped + tdsAmtNum >= grossBillAmount - 1 && grossBillAmount > 0
+      clamped + tdsAmtNum >= grandTotal - 1 && grandTotal > 0
         ? 'Paid'
         : clamped > 0 || tdsAmtNum > 0
           ? 'Partial'
@@ -2063,6 +2185,18 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setManualTotalOverride(null);
     setRemarks('');
     setAdditionalNotes('');
+    setGstEnabledYn('');
+    setBillStatusText('');
+    setBillStatusConfirmYn('Y');
+    setAdditionalNotesYn('N');
+    setSaveBillYn('Y');
+    setPrintBillPdfYn('N');
+    setSelectBiltyYn('Y');
+    setBillMultiSelections({});
+    setAgainstBillDate('');
+    setAgainstBillAmount('0');
+    setNgstValue('0.00');
+    setGstExemptionNoteYn('');
     setRows([
       {
         cnNo: '',
@@ -2158,6 +2292,46 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setRemarks(inv.remarks || '');
     setBillFootnote(inv.billFootnote || BILL_FOOTNOTE_PRESETS[0] || '');
     setAdditionalNotes(inv.additionalNotes || '');
+    const ed = (inv.extra_data || {}) as Record<string, unknown>;
+    setGstEnabledYn(
+      typeof ed.gstEnabledYn === 'string'
+        ? (ed.gstEnabledYn as 'Y' | 'N' | '')
+        : Number(inv.gstRate || 0) > 0
+          ? 'Y'
+          : ''
+    );
+    setBillStatusText(
+      typeof ed.billStatusText === 'string' ? ed.billStatusText : inv.status || ''
+    );
+    setBillStatusConfirmYn(ed.billStatusConfirmYn === 'N' ? 'N' : 'Y');
+    if (ed.billMultiSelections && typeof ed.billMultiSelections === 'object') {
+      setBillMultiSelections(ed.billMultiSelections as Record<string, string[]>);
+    } else {
+      setBillMultiSelections({});
+    }
+    const linkedOrigInv = inv.againstInvoiceId
+      ? invoices.find((x) => x.id === inv.againstInvoiceId)
+      : inv.againstInvoiceNo
+        ? invoices.find((x) => x.invoiceNo === inv.againstInvoiceNo)
+        : undefined;
+    setAgainstBillDate(
+      typeof ed.againstBillDate === 'string'
+        ? ed.againstBillDate
+        : linkedOrigInv?.invoiceDate || ''
+    );
+    setAgainstBillAmount(
+      typeof ed.againstBillAmount === 'string'
+        ? ed.againstBillAmount
+        : linkedOrigInv
+          ? String(linkedOrigInv.grandTotal ?? 0)
+          : '0'
+    );
+    setNgstValue(typeof ed.ngstValue === 'string' ? ed.ngstValue : '0.00');
+    setGstExemptionNoteYn(
+      ed.gstExemptionNoteYn === 'Y' || ed.gstExemptionNoteYn === 'N'
+        ? ed.gstExemptionNoteYn
+        : ''
+    );
     setRows(
       inv.consignmentRows && inv.consignmentRows.length > 0
         ? inv.consignmentRows
@@ -2252,6 +2426,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setDocKind('Credit Note');
     setAgainstInvoiceId(origInv.id);
     setAgainstInvoiceNo(origInv.invoiceNo);
+    setAgainstBillDate(origInv.invoiceDate || '');
+    setAgainstBillAmount(String(origInv.grandTotal ?? 0));
     setCreditDebitReason(`Credit reversal against Tax Invoice ${origInv.invoiceNo}`);
     setBillId(String(nextSeq));
     setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Credit Note', fyShort));
@@ -2276,6 +2452,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     setDocKind('Debit Note');
     setAgainstInvoiceId(origInv.id);
     setAgainstInvoiceNo(origInv.invoiceNo);
+    setAgainstBillDate(origInv.invoiceDate || '');
+    setAgainstBillAmount(String(origInv.grandTotal ?? 0));
     setCreditDebitReason(`Supplementary / detention adjustment against Tax Invoice ${origInv.invoiceNo}`);
     setBillId(String(nextSeq));
     setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Debit Note', fyShort));
@@ -2316,6 +2494,8 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const applyOriginalInvoiceLinkForNote = (origInv: Invoice) => {
     setAgainstInvoiceId(origInv.id);
     setAgainstInvoiceNo(origInv.invoiceNo);
+    setAgainstBillDate(origInv.invoiceDate || '');
+    setAgainstBillAmount(String(origInv.grandTotal ?? 0));
     setPartyName(origInv.partyName || '');
     const matched = billingCustomerParties.find(
       (p) => p.name.trim().toLowerCase() === (origInv.partyName || '').trim().toLowerCase()
@@ -2411,12 +2591,46 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       additionalNotes: additionalNotes.trim(),
       copyCount,
       selectedBankId: selectedBankId || undefined,
-      consignmentRows: rows.filter((r) => r.cnNo || r.vehicle || r.freight > 0),
+      consignmentRows: (() => {
+        const filtered = rows.filter((r) => r.cnNo || r.vehicle || r.freight > 0);
+        if (filtered.length > 0) return filtered;
+        if (
+          docKind !== 'Tax Invoice' &&
+          (creditDebitReason.trim() || Number(ngstValue || 0) > 0 || taxableSubtotal > 0)
+        ) {
+          return [
+            {
+              cnNo: againstInvoiceNo ? `REF-${againstInvoiceNo}` : '',
+              cnDate: invoiceDate || todayISO(),
+              vehicle: '',
+              from: billedAtBranch || 'KOLKATA',
+              to: '',
+              weight: 0,
+              packages: '',
+              rateType: 'Fixed' as const,
+              ratePerMt: 0,
+              freight: taxableSubtotal,
+              description: creditDebitReason.trim() || `${docKind} Adjustment`,
+            },
+          ];
+        }
+        return filtered;
+      })(),
       annexureLorries: rows
         .filter((r) => r.cnNo || r.vehicle)
         .map((r) => ({ cnNo: r.cnNo || '-', lorryNumbers: r.vehicle || '-' })),
       branchCode: billedAtBranch.trim() || activeBranchCode,
       createdByStaff: activeStaffCode,
+      extra_data: {
+        gstEnabledYn,
+        billStatusText,
+        billStatusConfirmYn,
+        billMultiSelections,
+        againstBillDate,
+        againstBillAmount,
+        ngstValue,
+        gstExemptionNoteYn,
+      },
       ownerUid,
     };
   };
@@ -2424,10 +2638,45 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (readOnly) return;
+    if (saveBillYn === 'N') {
+      setScanMsg('Save (Y/N) is set to [N]. Set Save (Y/N) = Y to save this bill.');
+      return;
+    }
     setInvValidationError(null);
-    const validRows = rows.filter((r) => r.cnNo || r.vehicle || r.freight > 0);
+    const rawValidRows = rows.filter((r) => r.cnNo || r.vehicle || r.freight > 0);
+    const ngstNumVal = docKind !== 'Tax Invoice' ? Math.max(0, Number(ngstValue) || 0) : 0;
+    const isStandaloneCnDn =
+      docKind !== 'Tax Invoice' &&
+      (Boolean(creditDebitReason.trim()) ||
+        ngstNumVal > 0 ||
+        taxableSubtotal > 0 ||
+        grossBillAmount > 0);
+    const validRows =
+      rawValidRows.length > 0
+        ? rawValidRows
+        : isStandaloneCnDn
+          ? [
+              {
+                cnNo: againstInvoiceNo ? `REF-${againstInvoiceNo}` : '',
+                cnDate: invoiceDate || todayISO(),
+                vehicle: '',
+                from: billedAtBranch || 'KOLKATA',
+                to: '',
+                weight: 0,
+                packages: '',
+                rateType: 'Fixed' as const,
+                ratePerMt: 0,
+                freight: taxableSubtotal,
+                description: creditDebitReason.trim() || `${docKind} Adjustment`,
+              },
+            ]
+          : [];
     if (!partyName.trim() || validRows.length === 0) {
-      setInvValidationError('Bill To Party and at least 1 Bilty/Freight row are mandatory.');
+      setInvValidationError(
+        docKind === 'Tax Invoice'
+          ? 'Bill To Party and at least 1 Bilty/Freight row are mandatory.'
+          : 'Party Name and either Description / Amount or at least 1 row are mandatory.'
+      );
       return;
     }
 
@@ -2489,7 +2738,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
           finalized: Boolean(finalizeBill),
           roundOffAmt: invObj.roundOffAmt ?? 0,
           narrationText: invObj.narrationText || '',
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, invObj.invoiceDate),
           division: invDivision,
           billedByCode: invObj.billedByCode || 'B',
           billedAtBranch: invObj.billedAtBranch || defaultBranchLabel,
@@ -2539,6 +2788,16 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
           annexureLorries: invObj.annexureLorries || [],
           branchCode: invObj.billedAtBranch || activeBranchCode,
           createdByStaff: activeStaffCode,
+          extra_data: {
+            gstEnabledYn,
+            billStatusText,
+            billStatusConfirmYn,
+            billMultiSelections,
+            againstBillDate,
+            againstBillAmount,
+            ngstValue,
+            gstExemptionNoteYn,
+          },
           ownerUid,
         },
         !editingInvoiceId
@@ -2564,14 +2823,22 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
         }
       } else if (docKind === 'Tax Invoice') {
         for (const cn of consignments) {
+          const isInInvoice = cnSet.has(cn.cnNo.trim().toUpperCase());
           if (
-            cnSet.has(cn.cnNo.trim().toUpperCase()) &&
+            isInInvoice &&
             (!cn.billed || cn.invoiceId !== id || cn.taxInvNo !== finalInvoiceNo)
           ) {
             await upsertDocument(
               'consignments',
               cn.id,
               { billed: true, invoiceId: id, taxInvNo: finalInvoiceNo },
+              false
+            );
+          } else if (editingInvoiceId && !isInInvoice && cn.invoiceId === id) {
+            await upsertDocument(
+              'consignments',
+              cn.id,
+              { billed: false, invoiceId: '', taxInvNo: '' },
               false
             );
           }
@@ -2628,12 +2895,22 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       await deleteIdbObject('drc_draft_invoice_v1');
       playVerifiedBeep();
 
+      const builtForPdf = { ...invObj, id };
       if (onAutoUploadPdfToDrive) {
         try {
-          const pdf = await generateInvoicePDF({ ...invObj, id }, company, includeAnnexure, billOrientation, copyCount);
+          const pdf = await generateInvoicePDF(builtForPdf, company, includeAnnexure, billOrientation, copyCount);
           void onAutoUploadPdfToDrive(pdf, 'Bills_Invoices');
         } catch {
           // Silent background upload fallback
+        }
+      }
+
+      if (printBillPdfYn === 'Y') {
+        try {
+          const pdf = await generateInvoicePDF(builtForPdf, company, includeAnnexure, billOrientation, copyCount);
+          onPreviewPdf(pdf, 'Bills_Invoices');
+        } catch {
+          // Silent preview fallback
         }
       }
 
@@ -2661,8 +2938,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
     const prefix = (company.serialConfig?.ftlQuotePrefix || 'QTN/2026').trim();
     let maxNum = 0;
     quotations.forEach((q) => {
-      const qFy = normalizeFyLabel(q.financialYear || getDynamicFinancialYear(q.quotationDate));
-      if (qFy !== activeFyNorm) return;
+      if (!matchesSelectedFinancialYear(q.financialYear, q.quotationDate, activeFyNorm)) return;
       const m = String(q.quotationNo || '').match(/(\d+)\s*$/);
       if (m) {
         const n = parseInt(m[1], 10);
@@ -3492,22 +3768,26 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 <button
                   type="button"
                   onClick={() => {
+                    const existingTds = roundPaise(Number(inv.tdsAmount || 0));
+                    const settleCashAmt = Math.max(0, roundPaise(Number(inv.grandTotal || 0) - existingTds));
                     onShowConfirm({
                       title: `Mark Invoice ${inv.invoiceNo} as Paid?`,
-                      description: `Record full settlement of ₹${formatINR(inv.grandTotal)} from ${inv.partyName}?`,
+                      description: existingTds > 0
+                        ? `Record remaining settlement of ₹${formatINR(settleCashAmt)} (Gross ₹${formatINR(inv.grandTotal)} less TDS ₹${formatINR(existingTds)}) from ${inv.partyName}?`
+                        : `Record full settlement of ₹${formatINR(settleCashAmt)} from ${inv.partyName}?`,
                       confirmLabel: 'Mark Paid',
                       onConfirm: async () => {
                         await upsertDocument(
                           'invoices',
                           inv.id,
-                          { paidAmount: inv.grandTotal, status: 'Paid' },
+                          { paidAmount: settleCashAmt, status: 'Paid' },
                           false
                         );
                         await logBranchActivity({
                           action: 'Marked Invoice Paid',
                           module: 'Billing',
                           docRefCode: inv.invoiceNo,
-                          summary: `Full payment ₹${formatINR(inv.grandTotal)} received from ${inv.partyName}`,
+                          summary: `Full payment ₹${formatINR(settleCashAmt)} received from ${inv.partyName}${existingTds > 0 ? ` (TDS ₹${formatINR(existingTds)})` : ''}`,
                           staffCode: activeStaffCode,
                           staffName: activeStaffName,
                           branchCode: activeBranchCode,
@@ -3532,10 +3812,32 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                   onClick={() => {
                     onShowConfirm({
                       title: `Delete Invoice ${inv.invoiceNo}?`,
-                      description: `Permanently delete ${inv.invoiceNo}?`,
+                      description: `Permanently delete ${inv.invoiceNo}? Linked consignments will be marked unbilled.`,
                       confirmLabel: 'Delete',
                       variant: 'danger',
-                      onConfirm: () => removeDocument('invoices', inv.id),
+                      onConfirm: async () => {
+                        if ((inv.docKind || 'Tax Invoice') === 'Tax Invoice') {
+                          const invCnSet = new Set(
+                            (inv.consignmentRows || [])
+                              .map((r) => String(r.cnNo || '').trim().toUpperCase())
+                              .filter(Boolean)
+                          );
+                          for (const cn of consignments) {
+                            if (
+                              cn.invoiceId === inv.id ||
+                              (cn.billed && cn.taxInvNo === inv.invoiceNo && invCnSet.has(cn.cnNo.trim().toUpperCase()))
+                            ) {
+                              await upsertDocument(
+                                'consignments',
+                                cn.id,
+                                { billed: false, invoiceId: '', taxInvNo: '' },
+                                false
+                              );
+                            }
+                          }
+                        }
+                        await removeDocument('invoices', inv.id);
+                      },
                     });
                   }}
                   className="p-1 rounded hover:bg-red-50 text-slate-500 hover:text-red-600 cursor-pointer"
@@ -3808,15 +4110,73 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
       <div className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-xl border border-slate-200 shadow-sm">
         <button
           type="button"
-          onClick={() => setSubTab('invoice')}
+          onClick={() => {
+            setSubTab('invoice');
+            if (docKind !== 'Tax Invoice' && !editingInvoiceId) {
+              setDocKind('Tax Invoice');
+              invoiceNoDirtyRef.current = false;
+              setBillId(String(nextSequentialBillInfo.seqNum));
+              setInvoiceNo(nextSequentialBillInfo.formattedNo);
+            } else if (docKind !== 'Tax Invoice' && editingInvoiceId) {
+              resetInvoiceForm();
+            }
+          }}
           className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-            subTab === 'invoice'
+            subTab === 'invoice' && docKind === 'Tax Invoice'
               ? 'bg-[#0D47A1] text-white'
               : 'text-slate-700 hover:bg-slate-100'
           }`}
         >
           <FileSpreadsheet className="w-4 h-4" />
           Tax Invoice / Bill of Supply
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('invoice');
+            if (editingInvoiceId && docKind !== 'Credit Note') {
+              resetInvoiceForm();
+            }
+            setDocKind('Credit Note');
+            invoiceNoDirtyRef.current = false;
+            if (!editingInvoiceId || docKind !== 'Credit Note') {
+              const nextSeq = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
+              setBillId(String(nextSeq));
+              setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Credit Note', fyShort));
+            }
+          }}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'invoice' && docKind === 'Credit Note'
+              ? 'bg-[#7C2B2B] text-white'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <RotateCcw className="w-4 h-4" />
+          Credit Note (CN)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('invoice');
+            if (editingInvoiceId && docKind !== 'Debit Note') {
+              resetInvoiceForm();
+            }
+            setDocKind('Debit Note');
+            invoiceNoDirtyRef.current = false;
+            if (!editingInvoiceId || docKind !== 'Debit Note') {
+              const nextSeq = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
+              setBillId(String(nextSeq));
+              setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, 'Debit Note', fyShort));
+            }
+          }}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+            subTab === 'invoice' && docKind === 'Debit Note'
+              ? 'bg-[#5E1919] text-white'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <ArrowRightLeft className="w-4 h-4" />
+          Debit Note (DN)
         </button>
         {quotationsAccess !== 'blocked' && (
           <button
@@ -3876,338 +4236,566 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
             onSubmit={handleSaveInvoice}
             className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden"
           >
-            <div className="bg-gradient-to-r from-[#0D47A1] to-[#1976D2] text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-bold">
-                {editingInvoiceId
-                  ? `Editing ${docKind} ${invoiceNo} (${billedAtBranch})`
-                  : `${docKind} Builder (${billedAtBranch}) — Background PDF & Atomic Serials`}
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1 bg-white/10 rounded px-1.5 py-0.5">
-                  <input
-                    type="text"
-                    value={directBillSearch}
-                    onChange={(e) => setDirectBillSearch(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleFoxProBillRecall(directBillSearch, 'bar');
-                      }
-                    }}
-                    placeholder="Bill / CRN No Load..."
-                    className="w-32 px-2 py-0.5 rounded bg-white text-slate-900 text-[11px] font-mono-num focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!directBillSearch.trim()) {
-                        invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                        return;
-                      }
-                      void handleFoxProBillRecall(directBillSearch, 'bar');
-                    }}
-                    className="px-2 py-0.5 rounded bg-amber-300 hover:bg-amber-200 text-slate-950 text-[11px] font-extrabold cursor-pointer"
-                  >
-                    Load
-                  </button>
-                  <button
-                    type="button"
-                    onClick={resetInvoiceForm}
-                    className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold cursor-pointer"
-                  >
-                    Clear / Skip
-                  </button>
-                </div>
-                {editingInvoiceId && (
-                  <button
-                    type="button"
-                    onClick={resetInvoiceForm}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold cursor-pointer"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Cancel Edit
-                  </button>
+            {docKind === 'Credit Note' || docKind === 'Debit Note' ? (
+              <FoxProCreditNoteFormBody
+                readOnly={readOnly}
+                company={company}
+                ownerUid={ownerUid}
+                docKind={docKind}
+                onChangeDocKind={(nextKind) => {
+                  setDocKind(nextKind);
+                  if (!editingInvoiceId) {
+                    if (nextKind === 'Credit Note' || nextKind === 'Debit Note') {
+                      setInvoiceNo(
+                        formatFoxProCreditDebitNo(Number(billId) || 105, nextKind, fyShort)
+                      );
+                    } else {
+                      const code =
+                        (billedAtBranch || branchTag)
+                          .replace(/[^A-Z0-9]/gi, '')
+                          .slice(0, 3)
+                          .toUpperCase() || branchTag;
+                      setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
+                    }
+                  }
+                }}
+                editingInvoiceId={editingInvoiceId}
+                onResetInvoiceForm={() => {
+                  const activeKind = docKind;
+                  resetInvoiceForm();
+                  if (activeKind === 'Credit Note' || activeKind === 'Debit Note') {
+                    setDocKind(activeKind);
+                    const nextSeq = 100 + dedupeAndSortInvoices(invoices, 'asc').length;
+                    setBillId(String(nextSeq));
+                    setInvoiceNo(formatFoxProCreditDebitNo(nextSeq, activeKind, fyShort));
+                  }
+                }}
+                invoiceNo={invoiceNo}
+                onChangeInvoiceNo={(val) => {
+                  const matched = mergedAllInvoices.find(
+                    (x) => x.invoiceNo.trim().toUpperCase() === val.trim().toUpperCase()
+                  );
+                  if (matched && matched.id !== editingInvoiceId) {
+                    handleLoadInvoiceForEdit(matched);
+                  } else {
+                    invoiceNoDirtyRef.current = true;
+                    setInvoiceNo(val);
+                  }
+                }}
+                invoiceNoOptions={billInvoiceNoOptions}
+                invoiceDate={invoiceDate}
+                onChangeInvoiceDate={(val) => {
+                  setInvoiceDate(val);
+                  updateDueDateFromCredit(val, creditDays);
+                }}
+                againstInvoiceId={againstInvoiceId}
+                againstInvoiceNo={againstInvoiceNo}
+                onSelectOriginalBillNo={(val) => {
+                  const billCode = val.split(' · ')[0].trim();
+                  setAgainstInvoiceNo(billCode);
+                  const matched = mergedAllInvoices.find(
+                    (x) =>
+                      (!x.docKind || x.docKind === 'Tax Invoice') &&
+                      x.invoiceNo.trim().toUpperCase() === billCode.toUpperCase()
+                  );
+                  if (matched) applyOriginalInvoiceLinkForNote(matched);
+                }}
+                allTaxInvoices={mergedAllInvoices.filter(
+                  (x) => !x.docKind || x.docKind === 'Tax Invoice'
                 )}
-                <div className="w-40">
-                  <SearchableSelect
-                    ariaLabel="Invoice Division"
-                    value={invDivision}
-                    onChange={(val) => setInvDivision(val === 'LOGISTICS' ? 'LOGISTICS' : 'FTL')}
-                    options={[
-                      { value: 'FTL', label: 'FTL Division' },
-                      { value: 'LOGISTICS', label: 'LOGISTICS Division' },
-                    ]}
-                    buttonClassName="py-1 text-[#0D47A1] font-extrabold"
-                  />
-                </div>
-                <label className="inline-flex items-center gap-1.5 text-[11px] bg-white/10 px-2.5 py-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoAtomicInvoice}
-                    onChange={(e) => setAutoAtomicInvoice(e.target.checked)}
-                  />
-                  Auto Atomic Serial
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setBillingScanStudioOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <ScanLine className="w-3.5 h-3.5" />
-                  Interactive Scan Studio
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedModalCnIds([]);
-                    setBiltyCursorIdx(0);
-                    setBiltyModalOpen(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                >
-                  <Keyboard className="w-3.5 h-3.5" />
-                  Select Bilty? [Y/N] ({modalUnbilledCns.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowCnPicker((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Quick Unbilled CNs ({pickerConsignments.length})
-                </button>
-              </div>
-            </div>
-
-            {/* FoxPro Fast Keyboard Billing Strip */}
-            <div className="px-4 py-2.5 bg-slate-900 text-white grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs border-b border-slate-700">
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Document Type *
-                </label>
-                <SearchableSelect
-                  ariaLabel="Document Type"
-                  value={docKind}
-                  onChange={(val) => {
-                    const nextKind =
-                      val === 'Credit Note'
-                        ? 'Credit Note'
-                        : val === 'Debit Note'
-                          ? 'Debit Note'
-                          : 'Tax Invoice';
-                    setDocKind(nextKind);
-                    if (!editingInvoiceId) {
-                      if (nextKind === 'Credit Note' || nextKind === 'Debit Note') {
-                        setInvoiceNo(
-                          formatFoxProCreditDebitNo(Number(billId) || 105, nextKind, fyShort)
-                        );
-                      } else {
-                        const code =
-                          (billedAtBranch || branchTag)
-                            .replace(/[^A-Z0-9]/gi, '')
-                            .slice(0, 3)
-                            .toUpperCase() || branchTag;
-                        setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
-                      }
+                billId={billId}
+                onChangeBillId={(nextId) => {
+                  invoiceNoDirtyRef.current = true;
+                  setBillId(nextId);
+                  if (!editingInvoiceId) {
+                    setInvoiceNo(
+                      formatFoxProCreditDebitNo(Number(nextId) || 105, docKind, fyShort)
+                    );
+                  }
+                }}
+                onRecallByBillId={() => {
+                  void handleFoxProBillRecall(billId.trim() || invoiceNo, 'enter');
+                }}
+                againstBillDate={againstBillDate}
+                onChangeAgainstBillDate={setAgainstBillDate}
+                againstBillAmount={againstBillAmount}
+                onChangeAgainstBillAmount={setAgainstBillAmount}
+                partyName={partyName}
+                onPartySelect={handlePartySelect}
+                partyOptions={billPartyOptions}
+                creditDebitReason={creditDebitReason}
+                setCreditDebitReason={setCreditDebitReason}
+                descriptionOptions={billRemarkOptions}
+                ngstValue={ngstValue}
+                setNgstValue={setNgstValue}
+                taxableSubtotal={taxableSubtotal}
+                onChangeTaxableValue={(nextTaxable) => {
+                  const otherCharges =
+                    insNum +
+                    collNum +
+                    loadChgNum +
+                    detNum +
+                    unlNum +
+                    surchgNum +
+                    stNum +
+                    fumNum +
+                    extraChgNum;
+                  const extraRowsFreight = rows
+                    .slice(1)
+                    .reduce((s, r) => s + Number(r.freight || 0), 0);
+                  const targetFirstFreight = Math.max(
+                    0,
+                    Number((nextTaxable - otherCharges - extraRowsFreight).toFixed(2))
+                  );
+                  setRows((prev) =>
+                    prev.map((r, i) => (i === 0 ? { ...r, freight: targetFirstFreight } : r))
+                  );
+                }}
+                gstRate={gstRate}
+                setGstRate={setGstRate}
+                effectiveGstRate={effectiveGstRate}
+                interstate={interstate}
+                setInterstate={setInterstate}
+                reverseCharge={reverseCharge}
+                setReverseCharge={setReverseCharge}
+                isExportCountry={isExportCountry}
+                cgstAmt={cgstAmt}
+                sgstAmt={sgstAmt}
+                igstAmt={igstAmt}
+                grossBillAmount={grossBillAmount}
+                manualTotalOverride={manualTotalOverride}
+                setManualTotalOverride={setManualTotalOverride}
+                billStatusText={billStatusText}
+                onChangeBillStatusText={(v) => {
+                  setBillStatusText(v);
+                  if (v === 'Paid') setFullPaymentReceived(true);
+                  else if (v === 'Unpaid') setFullPaymentReceived(false);
+                }}
+                gstExemptionNoteYn={gstExemptionNoteYn}
+                setGstExemptionNoteYn={setGstExemptionNoteYn}
+                saveBillYn={saveBillYn}
+                setSaveBillYn={setSaveBillYn}
+                printBillPdfYn={printBillPdfYn}
+                setPrintBillPdfYn={setPrintBillPdfYn}
+                multiFieldValues={billMultiSelections}
+                onChangeMultiFieldValues={(fieldKey, vals) =>
+                  setBillMultiSelections((prev) => ({ ...prev, [fieldKey]: vals }))
+                }
+                onOpenBiltyModal={() => {
+                  setSelectedModalCnIds([]);
+                  setBiltyCursorIdx(0);
+                  setBiltyModalOpen(true);
+                }}
+                unbilledCnCount={modalUnbilledCns.length}
+                onOpenScanStudio={() => setBillingScanStudioOpen(true)}
+                rows={rows}
+                setRows={setRows}
+                finalizeBill={finalizeBill}
+                onChangeFinalizeBill={(val) => {
+                  setFinalizeBill(val);
+                  setBillStatusConfirmYn(val ? 'Y' : 'N');
+                }}
+                billedAtBranch={billedAtBranch}
+                onChangeBilledAtBranch={setBilledAtBranch}
+                branchOptions={billBranchOptions}
+                partyAddress={partyAddress}
+                setPartyAddress={setPartyAddress}
+                partyGstin={partyGstin}
+                onChangePartyGstin={(val) => {
+                  setPartyGstin(val);
+                  const st = resolveGstStateCode(val, partyAddress, billingCountry);
+                  if (st.code) setPartyStateCode(st.code);
+                  applyAutoGstRules(billingCountry, val, gstPaidBy);
+                }}
+                gstinOptions={billGstinOptions}
+                partyStateCode={partyStateCode}
+                onChangePartyStateCode={(nextCode) => {
+                  setPartyStateCode(nextCode);
+                  if (billingCountry === 'India' && nextCode) {
+                    setInterstate(nextCode !== '19' && nextCode !== '99');
+                  }
+                }}
+                partyPan={partyPan}
+                onChangePartyPan={(val) => {
+                  setPartyPan(val);
+                  if (val.trim()) setInvValidationError(null);
+                }}
+                billingCountry={billingCountry}
+                onChangeBillingCountry={(nextC) => {
+                  setBillingCountry(nextC);
+                  setInvValidationError(null);
+                  const st = resolveGstStateCode(partyGstin, partyAddress, nextC);
+                  setPartyStateCode(st.code);
+                  applyAutoGstRules(nextC, partyGstin, gstPaidBy);
+                }}
+                gstPaidBy={gstPaidBy}
+                onChangeGstPaidBy={(next) => {
+                  setGstPaidBy(next);
+                  if (!isExportCountry) {
+                    if (next === 'Transporter') setReverseCharge(false);
+                    else if (next === 'Consignee' || next === 'Consignor') setReverseCharge(true);
+                  }
+                }}
+                remarks={remarks}
+                setRemarks={setRemarks}
+                remarkOptions={billRemarkOptions}
+                billFootnote={billFootnote}
+                setBillFootnote={setBillFootnote}
+                footnoteOptions={billFootnoteOptions}
+                additionalNotes={additionalNotes}
+                setAdditionalNotes={setAdditionalNotes}
+                autoRoundOff={autoRoundOff}
+                setAutoRoundOff={setAutoRoundOff}
+                roundOffAmt={roundOffAmt}
+                copyCount={copyCount}
+                setCopyCount={setCopyCount}
+                includeAnnexure={includeAnnexure}
+                setIncludeAnnexure={setIncludeAnnexure}
+                effectiveNarration={effectiveNarration}
+                narrationCustom={narrationCustom}
+                onResetNarration={() => {
+                  setNarrationCustom(false);
+                  setNarrationText('');
+                }}
+                onChangeNarration={(val) => {
+                  setNarrationCustom(true);
+                  setNarrationText(val);
+                }}
+                invValidationError={invValidationError}
+                scanMsg={scanMsg}
+              />
+            ) : (
+              <FoxProBillFormBody
+                readOnly={readOnly}
+                company={company}
+                ownerUid={ownerUid}
+                lastSavedInvoiceNo={lastSavedInvoiceObj?.invoiceNo || invoiceNo}
+                onRecallLastBill={() => {
+                  if (lastSavedInvoiceObj) handleLoadInvoiceForEdit(lastSavedInvoiceObj);
+                }}
+                billedAtBranch={billedAtBranch}
+                onChangeBilledAtBranch={(val) => {
+                  setBilledAtBranch(val);
+                  if (!editingInvoiceId && val.trim()) {
+                    const code =
+                      val.replace(/[^A-Z0-9]/gi, '').slice(0, 3).toUpperCase() || branchTag;
+                    setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
+                  }
+                }}
+                branchOptions={billBranchOptions}
+                billId={billId}
+                onChangeBillId={(nextId) => {
+                  invoiceNoDirtyRef.current = true;
+                  setBillId(nextId);
+                  if (!editingInvoiceId) {
+                    const code =
+                      (billedAtBranch || branchTag)
+                        .replace(/[^A-Z0-9]/gi, '')
+                        .slice(0, 3)
+                        .toUpperCase() || branchTag;
+                    setInvoiceNo(`${code}/${nextId || '105'}/${fyShort}`);
+                  }
+                }}
+                onRecallByBillId={() => {
+                  void handleFoxProBillRecall(billId.trim() || invoiceNo, 'enter');
+                }}
+                billedByCode={billedByCode}
+                onChangeBilledByCode={setBilledByCode}
+                invoiceDate={invoiceDate}
+                onChangeInvoiceDate={(val) => {
+                  setInvoiceDate(val);
+                  updateDueDateFromCredit(val, creditDays);
+                }}
+                billDateInputRef={billDateInputRef}
+                partyName={partyName}
+                onPartySelect={handlePartySelect}
+                selectedInvPartyId={selectedInvPartyId}
+                taxInvoiceCustomerParties={taxInvoiceCustomerParties}
+                unbilledPartyCounts={unbilledPartyCounts}
+                onApplyPartyEntity={applyPartyEntityDetails}
+                partyOptions={billPartyOptions}
+                partyGstin={partyGstin}
+                onChangePartyGstin={(val) => {
+                  setPartyGstin(val);
+                  const st = resolveGstStateCode(val, partyAddress, billingCountry);
+                  if (st.code) setPartyStateCode(st.code);
+                  applyAutoGstRules(billingCountry, val, gstPaidBy);
+                }}
+                gstinOptions={billGstinOptions}
+                selectBiltyYn={selectBiltyYn}
+                onChangeSelectBiltyYn={setSelectBiltyYn}
+                onOpenBiltyModal={() => {
+                  setSelectedModalCnIds([]);
+                  setBiltyCursorIdx(0);
+                  setBiltyModalOpen(true);
+                }}
+                unbilledCnCount={modalUnbilledCns.length}
+                validInvoiceRowsCount={validInvoiceRows.length}
+                finalizeBill={finalizeBill}
+                onChangeFinalizeBill={(val) => {
+                  setFinalizeBill(val);
+                  setBillStatusConfirmYn(val ? 'Y' : 'N');
+                }}
+                invoiceNo={invoiceNo}
+                onChangeInvoiceNo={(val) => {
+                  const matched = mergedAllInvoices.find(
+                    (x) => x.invoiceNo.trim().toUpperCase() === val.trim().toUpperCase()
+                  );
+                  if (matched && matched.id !== editingInvoiceId) {
+                    handleLoadInvoiceForEdit(matched);
+                  } else {
+                    invoiceNoDirtyRef.current = true;
+                    setInvoiceNo(val);
+                  }
+                }}
+                onRecallByInvoiceNo={(trigger) => {
+                  void handleFoxProBillRecall(invoiceNo, trigger);
+                }}
+                invoiceNoOptions={billInvoiceNoOptions}
+                rows={rows}
+                setRows={setRows}
+                particularsOptions={billParticularsOptions}
+                cnOptions={billCnOptions}
+                freightSum={freightSum}
+                stCharges={stCharges}
+                setStCharges={setStCharges}
+                collCharge={collCharge}
+                setCollCharge={setCollCharge}
+                loadingCharge={loadingCharge}
+                setLoadingCharge={setLoadingCharge}
+                unloadingCharges={unloadingCharges}
+                setUnloadingCharges={setUnloadingCharges}
+                insuranceCharge={insuranceCharge}
+                setInsuranceCharge={setInsuranceCharge}
+                surchargeAmt={surchargeAmt}
+                setSurchargeAmt={setSurchargeAmt}
+                fumigationCharge={fumigationCharge}
+                setFumigationCharge={setFumigationCharge}
+                extraCharge={extraCharge}
+                setExtraCharge={setExtraCharge}
+                detentionCharges={detentionCharges}
+                setDetentionCharges={setDetentionCharges}
+                remarks={remarks}
+                setRemarks={setRemarks}
+                remarkOptions={billRemarkOptions}
+                remarksInputRef={remarksInputRef}
+                gstEnabledYn={gstEnabledYn}
+                onChangeGstEnabledYn={(yn) => {
+                  setGstEnabledYn(yn);
+                  if (yn === 'N') {
+                    setGstRate(0);
+                  } else if (yn === 'Y' && gstRate === 0 && !isExportCountry) {
+                    setGstRate(5);
+                    setReverseCharge(false);
+                  }
+                }}
+                gstRate={gstRate}
+                setGstRate={setGstRate}
+                effectiveGstRate={effectiveGstRate}
+                interstate={interstate}
+                setInterstate={setInterstate}
+                reverseCharge={reverseCharge}
+                setReverseCharge={setReverseCharge}
+                isExportCountry={isExportCountry}
+                cgstAmt={cgstAmt}
+                sgstAmt={sgstAmt}
+                igstAmt={igstAmt}
+                totalTax={totalTax}
+                billStatusText={billStatusText}
+                onChangeBillStatusText={(v) => {
+                  setBillStatusText(v);
+                  if (v === 'Paid') setFullPaymentReceived(true);
+                  else if (v === 'Unpaid') setFullPaymentReceived(false);
+                }}
+                billStatusConfirmYn={billStatusConfirmYn}
+                onChangeBillStatusConfirmYn={(yn) => {
+                  setBillStatusConfirmYn(yn);
+                  setFinalizeBill(yn === 'Y');
+                }}
+                taxableSubtotal={taxableSubtotal}
+                rawGrossBillAmount={rawGrossBillAmount}
+                grossBillAmount={grossBillAmount}
+                manualTotalOverride={manualTotalOverride}
+                setManualTotalOverride={setManualTotalOverride}
+                advanceReceived={advanceReceived}
+                setAdvanceReceived={setAdvanceReceived}
+                availableBanks={availableBanks}
+                selectedBankId={selectedBankId}
+                setSelectedBankId={setSelectedBankId}
+                additionalNotesYn={additionalNotesYn}
+                setAdditionalNotesYn={setAdditionalNotesYn}
+                additionalNotes={additionalNotes}
+                setAdditionalNotes={setAdditionalNotes}
+                billFootnote={billFootnote}
+                setBillFootnote={setBillFootnote}
+                footnoteOptions={billFootnoteOptions}
+                saveBillYn={saveBillYn}
+                setSaveBillYn={setSaveBillYn}
+                printBillPdfYn={printBillPdfYn}
+                setPrintBillPdfYn={setPrintBillPdfYn}
+                multiFieldValues={billMultiSelections}
+                onChangeMultiFieldValues={(fieldKey, vals) =>
+                  setBillMultiSelections((prev) => ({ ...prev, [fieldKey]: vals }))
+                }
+                editingInvoiceId={editingInvoiceId}
+                onResetInvoiceForm={resetInvoiceForm}
+                invDivision={invDivision}
+                setInvDivision={setInvDivision}
+                autoAtomicInvoice={autoAtomicInvoice}
+                setAutoAtomicInvoice={setAutoAtomicInvoice}
+                docKind={docKind}
+                onChangeDocKind={(nextKind) => {
+                  setDocKind(nextKind);
+                  if (!editingInvoiceId) {
+                    if (nextKind === 'Credit Note' || nextKind === 'Debit Note') {
+                      setInvoiceNo(
+                        formatFoxProCreditDebitNo(Number(billId) || 105, nextKind, fyShort)
+                      );
+                    } else {
+                      const code =
+                        (billedAtBranch || branchTag)
+                          .replace(/[^A-Z0-9]/gi, '')
+                          .slice(0, 3)
+                          .toUpperCase() || branchTag;
+                      setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
                     }
-                  }}
-                  options={['Tax Invoice', 'Credit Note', 'Debit Note']}
-                  buttonClassName="py-1 text-slate-900 font-extrabold bg-amber-50"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Billing Branch (Billed At)
-                </label>
-                <EditableSearchSelect
-                  ariaLabel="Bill Branch"
-                  value={billedAtBranch}
-                  onChange={(val) => {
-                    setBilledAtBranch(val);
-                    if (!editingInvoiceId && val.trim()) {
-                      if (docKind === 'Credit Note' || docKind === 'Debit Note') {
-                        setInvoiceNo(
-                          formatFoxProCreditDebitNo(Number(billId) || 105, docKind, fyShort)
-                        );
-                      } else {
-                        const code = val.replace(/[^A-Z0-9]/gi, '').slice(0, 3).toUpperCase() || branchTag;
-                        setInvoiceNo(`${code}/${billId || '105'}/${fyShort}`);
-                      }
-                    }
-                  }}
-                  options={ALL_INDIA_BRANCH_OPTIONS}
-                  placeholder="Branch..."
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Bill ID &amp; Against Inv
-                </label>
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    value={billId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      invoiceNoDirtyRef.current = true;
-                      setBillId(nextId);
-                      if (!editingInvoiceId) {
-                        if (docKind === 'Credit Note' || docKind === 'Debit Note') {
-                          setInvoiceNo(
-                            formatFoxProCreditDebitNo(Number(nextId) || 105, docKind, fyShort)
-                          );
-                        } else {
-                          const code =
-                            (billedAtBranch || branchTag)
-                              .replace(/[^A-Z0-9]/gi, '')
-                              .slice(0, 3)
-                              .toUpperCase() || branchTag;
-                          setInvoiceNo(`${code}/${nextId || '105'}/${fyShort}`);
-                        }
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleFoxProBillRecall(billId.trim() || invoiceNo, 'enter');
-                      }
-                    }}
-                    title="Type Bill ID (e.g. 105) and press Enter to recall saved Tax Invoice"
-                    placeholder="Bill ID"
-                    className="w-16 px-2 py-1.5 rounded bg-slate-800 border border-slate-600 text-white font-mono-num font-bold"
-                  />
-                  <input
-                    type="text"
-                    value={againstInvoiceNo}
-                    onChange={(e) => setAgainstInvoiceNo(e.target.value)}
-                    placeholder="Against Inv (CN/DN)"
-                    className="flex-1 min-w-0 px-2 py-1.5 rounded bg-slate-800 border border-slate-600 text-amber-200 font-mono-num"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Billed By [B / P] + Enter
-                </label>
-                <input
-                  type="text"
-                  maxLength={1}
-                  value={billedByCode}
-                  onChange={(e) => {
-                    const v = e.target.value.toUpperCase();
-                    if (v === 'P') setBilledByCode('P');
-                    else setBilledByCode('B');
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'b' || e.key === 'B') {
-                      e.preventDefault();
-                      setBilledByCode('B');
-                    } else if (e.key === 'p' || e.key === 'P') {
-                      e.preventDefault();
-                      setBilledByCode('P');
-                    } else if (e.key === 'Enter') {
-                      e.preventDefault();
-                      billDateInputRef.current?.focus();
-                    }
-                  }}
-                  className="w-full px-2 py-1.5 rounded bg-slate-800 border border-slate-600 text-amber-300 font-mono-num font-extrabold text-center uppercase"
-                />
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Select Bilty? [Y / N]
-                </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedModalCnIds([]);
-                    setBiltyCursorIdx(0);
-                    setBiltyModalOpen(true);
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded bg-amber-400 hover:bg-amber-500 text-slate-950 font-extrabold text-xs cursor-pointer"
-                >
-                  Open Unbilled Bilty ({modalUnbilledCns.length})
-                </button>
-              </div>
-              <div>
-                <label className="block text-[10px] font-bold text-amber-300 uppercase mb-0.5">
-                  Finalize Bill [Y / N]
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setFinalizeBill((v) => !v)}
-                  className={`w-full px-2.5 py-1.5 rounded font-extrabold text-xs cursor-pointer ${
-                    finalizeBill ? 'bg-emerald-500 text-slate-950' : 'bg-rose-600 text-white'
-                  }`}
-                >
-                  Finalize: {finalizeBill ? 'YES [Y]' : 'DRAFT [N]'}
-                </button>
-              </div>
-            </div>
-
-            {/* Credit / Debit Note Original Tax Invoice Linker & Reason Strip */}
-            {docKind !== 'Tax Invoice' && (
-              <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-300 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
-                <div>
-                  <label className="block font-extrabold text-amber-950 mb-1">
-                    Link Original Tax Invoice (Auto-Fills Party &amp; GST) *
-                  </label>
-                  <SearchableSelect
-                    ariaLabel="Link Original Tax Invoice"
-                    value={againstInvoiceId}
-                    onChange={(nextId) => {
-                      const orig = invoices.find((x) => x.id === nextId);
-                      if (orig) applyOriginalInvoiceLinkForNote(orig);
-                    }}
-                    placeholder="-- Select Original Tax Invoice --"
-                    searchPlaceholder="Search Invoice No or Party..."
-                    options={[
-                      { value: '', label: '-- Select Original Tax Invoice --' },
-                      ...invoices
-                        .filter((x) => !x.docKind || x.docKind === 'Tax Invoice')
-                        .map((x) => ({
-                          value: x.id,
-                          label: `${x.invoiceNo} · ${x.partyName} (₹${formatINR(x.grandTotal)})`,
-                        })),
-                    ]}
-                    buttonClassName="bg-white border-amber-400 font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="block font-extrabold text-amber-950 mb-1">
-                    Reason for {docKind} * (Prints on PDF &amp; Tally Narration)
-                  </label>
-                  <input
-                    type="text"
-                    value={creditDebitReason}
-                    onChange={(e) => setCreditDebitReason(e.target.value)}
-                    placeholder="e.g. Rate Difference / Freight Deduction / Detention / GST Reversal"
-                    className="w-full px-2.5 py-1.5 rounded border border-amber-400 bg-white text-slate-900 font-semibold"
-                  />
-                </div>
-                <div className="flex flex-col justify-center bg-white/80 rounded border border-amber-200 px-3 py-1.5">
-                  <span className="font-bold text-amber-950">
-                    Custom / Backdated Date Supported (Edit &quot;Inv Date&quot; below, e.g. 14-11-2026)
-                  </span>
-                  <span className="text-[11px] text-amber-800">
-                    GST Tax ({effectiveGstRate}%), Grand Total &amp; Indian Words update automatically.
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {scanMsg && (
-              <div className="px-4 py-2 bg-emerald-50 border-b border-emerald-200 text-xs font-semibold text-emerald-800 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>{scanMsg}</span>
-              </div>
+                  }
+                }}
+                againstInvoiceId={againstInvoiceId}
+                againstInvoiceNo={againstInvoiceNo}
+                setAgainstInvoiceNo={setAgainstInvoiceNo}
+                creditDebitReason={creditDebitReason}
+                setCreditDebitReason={setCreditDebitReason}
+                allTaxInvoices={invoices.filter((x) => !x.docKind || x.docKind === 'Tax Invoice')}
+                onApplyOriginalInvoiceLink={applyOriginalInvoiceLinkForNote}
+                onOpenScanStudio={() => setBillingScanStudioOpen(true)}
+                showCnPicker={showCnPicker}
+                onToggleCnPicker={() => setShowCnPicker((v) => !v)}
+                pickerConsignmentsCount={pickerConsignments.length}
+                directBillSearch={directBillSearch}
+                setDirectBillSearch={setDirectBillSearch}
+                onDirectBillSearch={() => {
+                  if (!directBillSearch.trim()) {
+                    invoiceListRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    return;
+                  }
+                  void handleFoxProBillRecall(directBillSearch, 'bar');
+                }}
+                partyAddress={partyAddress}
+                setPartyAddress={setPartyAddress}
+                partyPinCode={partyPinCode}
+                setPartyPinCode={setPartyPinCode}
+                billingCountry={billingCountry}
+                onChangeBillingCountry={(nextC) => {
+                  setBillingCountry(nextC);
+                  setInvValidationError(null);
+                  const st = resolveGstStateCode(partyGstin, partyAddress, nextC);
+                  setPartyStateCode(st.code);
+                  applyAutoGstRules(nextC, partyGstin, gstPaidBy);
+                }}
+                partyStateCode={partyStateCode}
+                onChangePartyStateCode={(nextCode) => {
+                  setPartyStateCode(nextCode);
+                  if (billingCountry === 'India' && nextCode) {
+                    setInterstate(nextCode !== '19' && nextCode !== '99');
+                  }
+                }}
+                partyPan={partyPan}
+                onChangePartyPan={(val) => {
+                  setPartyPan(val);
+                  if (val.trim()) setInvValidationError(null);
+                }}
+                creditDays={creditDays}
+                onChangeCreditDays={(d) => {
+                  setCreditDays(d);
+                  updateDueDateFromCredit(invoiceDate, d);
+                }}
+                dueDate={dueDate}
+                setDueDate={setDueDate}
+                poWorkOrderNo={poWorkOrderNo}
+                setPoWorkOrderNo={setPoWorkOrderNo}
+                sac={sac}
+                setSac={setSac}
+                gstPaidBy={gstPaidBy}
+                onChangeGstPaidBy={(next) => {
+                  setGstPaidBy(next);
+                  if (!isExportCountry) {
+                    if (next === 'Transporter') setReverseCharge(false);
+                    else if (next === 'Consignee' || next === 'Consignor') setReverseCharge(true);
+                  }
+                }}
+                effectiveInvoiceExpenses={effectiveInvoiceExpenses}
+                invExpenseHead={invExpenseHead}
+                setInvExpenseHead={setInvExpenseHead}
+                invExpenseAmt={invExpenseAmt}
+                setInvExpenseAmt={setInvExpenseAmt}
+                onApplyInvoiceExpenseHead={applyInvoiceExpenseHead}
+                advanceMode={advanceMode}
+                setAdvanceMode={setAdvanceMode}
+                fullPaymentReceived={fullPaymentReceived}
+                setFullPaymentReceived={setFullPaymentReceived}
+                fullPaymentMode={fullPaymentMode}
+                setFullPaymentMode={setFullPaymentMode}
+                effectivePaymentModes={effectivePaymentModes}
+                tdsRatePct={tdsRatePct}
+                setTdsRatePct={setTdsRatePct}
+                manualTdsAmount={manualTdsAmount}
+                setManualTdsAmount={setManualTdsAmount}
+                tdsAmtNum={tdsAmtNum}
+                netReceivableAfterTds={netReceivableAfterTds}
+                netBalanceAfterAdvance={netBalanceAfterAdvance}
+                advRecNum={advRecNum}
+                autoRoundOff={autoRoundOff}
+                setAutoRoundOff={setAutoRoundOff}
+                roundOffAmt={roundOffAmt}
+                computedGrossBillAmount={computedGrossBillAmount}
+                hasManualTotalOverride={hasManualTotalOverride}
+                grandTotal={grandTotal}
+                includeAnnexure={includeAnnexure}
+                setIncludeAnnexure={setIncludeAnnexure}
+                copyCount={copyCount}
+                setCopyCount={setCopyCount}
+                effectiveNarration={effectiveNarration}
+                narrationCustom={narrationCustom}
+                onResetNarration={() => {
+                  setNarrationCustom(false);
+                  setNarrationText('');
+                }}
+                onChangeNarration={(val) => {
+                  setNarrationCustom(true);
+                  setNarrationText(val);
+                }}
+                selectedPartySavedInvoices={selectedPartySavedInvoices}
+                selectedPartyUnbilledCns={selectedPartyUnbilledCns}
+                selectedPartyBilledCns={selectedPartyBilledCns}
+                partyUnbilledTruckGroups={partyUnbilledTruckGroups}
+                batchSavingTrucks={batchSavingTrucks}
+                onGenerateSeparateInvoicesPerTruck={handleGenerateSeparateInvoicesPerTruck}
+                onLoadInvoiceForEdit={handleLoadInvoiceForEdit}
+                onLoadTruckGroupIntoInvoice={handleLoadTruckGroupIntoInvoice}
+                divideFreightMap={divideFreightMap}
+                setDivideFreightMap={setDivideFreightMap}
+                onDivideTruckGroupFreight={handleDivideTruckGroupFreight}
+                busyCnActionId={busyCnActionId}
+                rectifyPartyMap={rectifyPartyMap}
+                setRectifyPartyMap={setRectifyPartyMap}
+                onRectifyUnbilledCnParty={handleRectifyUnbilledCnParty}
+                editCnFreightMap={editCnFreightMap}
+                setEditCnFreightMap={setEditCnFreightMap}
+                onSaveUnbilledCnFreight={handleSaveUnbilledCnFreight}
+                mergedAllInvoices={mergedAllInvoices}
+                onPasteSavedCN={handlePasteSavedCN}
+                invValidationError={invValidationError}
+                scanMsg={scanMsg}
+                onPressTabToSave={() => saveInvBtnRef.current?.click()}
+              />
             )}
 
             {showCnPicker && (
-              <div className="p-3 bg-blue-50 border-b border-blue-200 space-y-2">
+              <div className="p-3 bg-blue-50 border-t border-blue-200 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-bold text-blue-900">
-                    Click any Saved Consignment Note to auto-paste (showing up to 50 matches):
+                    Click any Saved Consignment Note to auto-paste (showing up to 60 matches):
                   </p>
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
@@ -4235,1439 +4823,6 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 </div>
               </div>
             )}
-
-            {invValidationError && (
-              <div className="mx-4 mt-3 px-4 py-2.5 rounded-lg bg-red-50 border border-red-300 text-xs font-bold text-red-800">
-                {invValidationError}
-              </div>
-            )}
-
-            <div className="p-4 space-y-4 text-xs">
-              {/* Party, Country & Invoice Header Fields */}
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                <div className="md:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Bill To Party *{' '}
-                    <span className="text-[10px] font-bold text-blue-700">
-                      (All Billing Parties: {taxInvoiceCustomerParties.length})
-                    </span>
-                  </label>
-                  <div className="mb-1.5">
-                    <SearchableSelect
-                      ariaLabel="Bill To Party Customer Dropdown"
-                      value={
-                        selectedInvPartyId ||
-                        (() => {
-                          const clean = partyName.trim().toLowerCase();
-                          const m = taxInvoiceCustomerParties.filter(
-                            (p) => p.name.trim().toLowerCase() === clean
-                          );
-                          return m.length === 1 ? m[0].id : '';
-                        })()
-                      }
-                      onChange={(nextId) => {
-                        const chosen = taxInvoiceCustomerParties.find((p) => p.id === nextId);
-                        if (chosen) applyPartyEntityDetails(chosen);
-                      }}
-                      placeholder={`-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`}
-                      searchPlaceholder={`Search All ${taxInvoiceCustomerParties.length} Billing Parties...`}
-                      options={[
-                        {
-                          value: '',
-                          label: `-- Select Customer / Billing Party (${taxInvoiceCustomerParties.length}) --`,
-                        },
-                        ...taxInvoiceCustomerParties.map((p) => {
-                          const unb = unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0;
-                          return {
-                            value: p.id,
-                            label: `${p.name}${unb > 0 ? ` [${unb} UNBILLED CN]` : ''} | ${formatPartyDetailsLine(p)}`,
-                          };
-                        }),
-                      ]}
-                      buttonClassName="border-blue-300 bg-blue-50/40"
-                    />
-                  </div>
-                  <RichEntityPicker<Party>
-                    ariaLabel="Bill To Party Search"
-                    value={partyName}
-                    selectedId={selectedInvPartyId}
-                    onChangeText={(nextText) => handlePartySelect(nextText)}
-                    onSelectEntity={(p) => applyPartyEntityDetails(p)}
-                    items={taxInvoiceCustomerParties}
-                    maxResults={500}
-                    getId={(p) => p.id}
-                    getValue={(p) => p.name}
-                    getSearchText={(p) =>
-                      `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''}`
-                    }
-                    renderTitle={(p) => p.name}
-                    renderBadge={(p) => {
-                      const unb = unbilledPartyCounts.get(p.name.trim().toLowerCase()) || 0;
-                      return unb > 0 ? `${unb} CN` : p.partyType;
-                    }}
-                    renderDetails={(p) => formatPartyDetailsLine(p)}
-                    placeholder="Or search Any Billing Party by Name, GSTIN, City, Address or Phone..."
-                    required
-                    quickPreview={(() => {
-                      const clean = partyName.trim().toLowerCase();
-                      if (!clean) return null;
-                      const matches = taxInvoiceCustomerParties.filter(
-                        (p) => p.name.trim().toLowerCase() === clean
-                      );
-                      const resolved =
-                        (selectedInvPartyId
-                          ? taxInvoiceCustomerParties.find((p) => p.id === selectedInvPartyId)
-                          : undefined) ||
-                        (matches.length === 1 ? matches[0] : matches[0]);
-                      return (
-                        <EntityQuickPreviewCard
-                          kind="party"
-                          party={resolved}
-                          duplicateCount={matches.length}
-                          ambiguousSelected={matches.length > 1 && !selectedInvPartyId}
-                        />
-                      );
-                    })()}
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Party Address &amp; Auto-PIN {partyPinCode ? <span className="text-emerald-700 font-mono-num">({partyPinCode})</span> : ''}
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={partyAddress}
-                      onChange={(e) => setPartyAddress(e.target.value)}
-                      placeholder="City / Address (auto-fills PIN & Country)"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded border border-slate-300"
-                    />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={partyPinCode}
-                      onChange={(e) => setPartyPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="PIN"
-                      title="Auto-filled Postal PIN Code (India 6d / BD 4d / NP & BT 5d)"
-                      className="w-20 px-2 py-1.5 rounded border border-emerald-300 bg-emerald-50/40 font-mono-num font-bold text-emerald-900"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Billing Country *</label>
-                  <SearchableSelect
-                    ariaLabel="Billing Country"
-                    value={billingCountry}
-                    onChange={(val) => {
-                      const nextC = val as 'India' | 'Nepal' | 'Bangladesh' | 'Bhutan';
-                      setBillingCountry(nextC);
-                      setInvValidationError(null);
-                      const st = resolveGstStateCode(partyGstin, partyAddress, nextC);
-                      setPartyStateCode(st.code);
-                      applyAutoGstRules(nextC, partyGstin, gstPaidBy);
-                    }}
-                    options={[
-                      { value: 'Bangladesh', label: 'Bangladesh (GST Exempt 0% · PAN Only)' },
-                      { value: 'Bhutan', label: 'Bhutan (GST Exempt 0% · PAN Only)' },
-                      { value: 'India', label: 'India (Auto GST by State Code)' },
-                      { value: 'Nepal', label: 'Nepal (GST Exempt 0% · PAN Only)' },
-                    ]}
-                  />
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div className="col-span-2">
-                    <GstinInputField
-                      label={isExportCountry ? 'Party GSTIN (Optional)' : 'Party GSTIN'}
-                      value={partyGstin}
-                      onChange={(val) => {
-                        setPartyGstin(val);
-                        const st = resolveGstStateCode(val, partyAddress, billingCountry);
-                        if (st.code) setPartyStateCode(st.code);
-                        applyAutoGstRules(billingCountry, val, gstPaidBy);
-                      }}
-                      placeholder={isExportCountry ? 'Optional (Export)' : '19XXXXX... (WB) or other'}
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">State Code</label>
-                    <SearchableSelect
-                      ariaLabel="Party State Code"
-                      value={partyStateCode}
-                      onChange={(nextCode) => {
-                        setPartyStateCode(nextCode);
-                        if (billingCountry === 'India' && nextCode) {
-                          setInterstate(nextCode !== '19' && nextCode !== '99');
-                        }
-                      }}
-                      options={[
-                        { value: '', label: '--' },
-                        ...ALL_INDIA_STATES_DISTRICTS.map((st) => ({
-                          value: st.code,
-                          label: `${st.code} - ${st.name}`,
-                        })),
-                      ]}
-                      buttonClassName="font-mono-num font-bold text-blue-900"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Party PAN {isExportCountry ? <span className="text-red-600">* (Required)</span> : ''}
-                  </label>
-                  <input
-                    type="text"
-                    required={isExportCountry}
-                    value={partyPan}
-                    onChange={(e) => {
-                      setPartyPan(e.target.value.toUpperCase());
-                      if (e.target.value.trim()) setInvValidationError(null);
-                    }}
-                    placeholder="ABCDE1234F"
-                    className={`w-full px-2.5 py-1.5 rounded border font-mono-num uppercase ${
-                      isExportCountry && !partyPan.trim() ? 'border-red-400 bg-red-50/40' : 'border-slate-300'
-                    }`}
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Invoice No * {!editingInvoiceId && docKind === 'Tax Invoice' ? '(Auto Last+1 · Enter Recalls)' : autoAtomicInvoice ? '(Atomic · Enter Recalls)' : ''}
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="text"
-                      required
-                      value={invoiceNo}
-                      onChange={(e) => {
-                        invoiceNoDirtyRef.current = true;
-                        setInvoiceNo(e.target.value.toUpperCase());
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleFoxProBillRecall(invoiceNo, 'enter');
-                        }
-                      }}
-                      onBlur={() => {
-                        void handleFoxProBillRecall(invoiceNo, 'blur');
-                      }}
-                      title="Type Bill / Invoice Number (e.g. 105 or KOL/105/26-27) and press Enter to recall saved Bill"
-                      className="w-full pl-2.5 pr-7 py-1.5 rounded border border-slate-300 font-mono-num font-bold"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleFoxProBillRecall(invoiceNo, 'click')}
-                      title="Recall Bill by Invoice No (Enter)"
-                      aria-label="Recall Bill by Invoice No"
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-[#0D47A1] cursor-pointer"
-                    >
-                      <Search className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Inv Date *</label>
-                    <input
-                      ref={billDateInputRef}
-                      type="date"
-                      required
-                      value={invoiceDate}
-                      onChange={(e) => {
-                        setInvoiceDate(e.target.value);
-                        updateDueDateFromCredit(e.target.value, creditDays);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          setSelectedModalCnIds([]);
-                          setBiltyCursorIdx(0);
-                          setBiltyModalOpen(true);
-                        }
-                      }}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Credit Days</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={365}
-                      value={creditDays}
-                      onChange={(e) => {
-                        const d = Math.max(0, Math.min(365, Number(e.target.value) || 0));
-                        setCreditDays(d);
-                        updateDueDateFromCredit(invoiceDate, d);
-                      }}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-center"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Due Date</label>
-                    <input
-                      type="date"
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                      className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">PO / Work Order No.</label>
-                  <input
-                    type="text"
-                    value={poWorkOrderNo}
-                    onChange={(e) => setPoWorkOrderNo(e.target.value)}
-                    placeholder="Optional Customer PO / WO No."
-                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">SAC / HSN</label>
-                  <input
-                    type="text"
-                    value={sac}
-                    onChange={(e) => setSac(e.target.value)}
-                    className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">
-                    Bank Account &amp; UPI QR on Invoice PDF
-                  </label>
-                  <SearchableSelect
-                    ariaLabel="Bank Account for Tax Invoice"
-                    value={selectedBankId}
-                    onChange={setSelectedBankId}
-                    options={availableBanks.map((b) => ({
-                      value: b.id,
-                      label: `${b.accountName} — ${b.bankName} (${b.accountNo})`,
-                    }))}
-                  />
-                </div>
-              </div>
-
-              {/* Party Saved Bills, Unbilled CN Vehicle Groups & Billed CN Records */}
-              {partyName.trim() && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Truck className="w-4 h-4 text-indigo-700" />
-                      <div>
-                        <p className="text-xs font-extrabold text-indigo-950">
-                          Party Bills &amp; CN / Bilty Records — {partyName.trim()}
-                        </p>
-                        <p className="text-[11px] text-indigo-800">
-                          {selectedPartySavedInvoices.length} Saved Bill(s) ·{' '}
-                          {selectedPartyUnbilledCns.length} Unbilled CN(s) ·{' '}
-                          {selectedPartyBilledCns.length} Billed CN(s)
-                        </p>
-                      </div>
-                    </div>
-
-                    {docKind === 'Tax Invoice' && !editingInvoiceId && partyUnbilledTruckGroups.length > 1 && !readOnly && (
-                      <button
-                        type="button"
-                        disabled={batchSavingTrucks}
-                        onClick={handleGenerateSeparateInvoicesPerTruck}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                      >
-                        <Layers className="w-3.5 h-3.5" />
-                        {batchSavingTrucks
-                          ? 'Generating Truck Invoices...'
-                          : `Generate ${partyUnbilledTruckGroups.length} Separate Invoices (1 per Truck No)`}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Saved Bills / Invoices for Selected Party */}
-                  {selectedPartySavedInvoices.length > 0 && (
-                    <div className="rounded-lg border border-blue-200 bg-white overflow-hidden">
-                      <div className="px-3 py-1.5 bg-blue-50 border-b border-blue-200 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-[#0D47A1]">
-                          Saved Bills / Invoices for {partyName.trim()} ({selectedPartySavedInvoices.length})
-                        </span>
-                        <span className="text-[10px] font-semibold text-blue-700">
-                          Click &ldquo;Recall Bill&rdquo; to load immediately into form
-                        </span>
-                      </div>
-                      <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-                        {selectedPartySavedInvoices.map((inv) => {
-                          const bal = roundPaise(
-                            Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0))
-                          );
-                          const cnList = (inv.consignmentRows || [])
-                            .map((r) => r.cnNo)
-                            .filter(Boolean)
-                            .slice(0, 4)
-                            .join(', ');
-                          const isLoaded = editingInvoiceId === inv.id;
-                          return (
-                            <div
-                              key={inv.id}
-                              className={`px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] ${
-                                isLoaded ? 'bg-amber-50' : 'hover:bg-slate-50'
-                              }`}
-                            >
-                              <div className="min-w-[220px]">
-                                <span className="font-mono-num font-extrabold text-[#0D47A1]">
-                                  {inv.invoiceNo}
-                                </span>{' '}
-                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
-                                  {inv.docKind || 'Tax Invoice'}
-                                </span>{' '}
-                                <span className="text-slate-600 font-mono-num">
-                                  · {formatDateDDMMYYYY(inv.invoiceDate)}
-                                  {inv.financialYear ? ` · ${inv.financialYear}` : ''}
-                                </span>
-                                {cnList && (
-                                  <div className="text-[10px] text-slate-500 font-mono-num">
-                                    CN(s): {cnList}
-                                    {(inv.consignmentRows?.length || 0) > 4
-                                      ? ` +${(inv.consignmentRows?.length || 0) - 4}`
-                                      : ''}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-mono-num font-extrabold text-slate-900">
-                                  ₹{formatINR(inv.grandTotal)}
-                                </span>
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                    bal <= 0
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-amber-100 text-amber-800'
-                                  }`}
-                                >
-                                  {bal <= 0 ? 'Paid' : `Bal ₹${formatINR(bal)}`}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleLoadInvoiceForEdit(inv);
-                                    playVerifiedBeep();
-                                  }}
-                                  className="px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-900 text-white text-[10px] font-extrabold cursor-pointer"
-                                >
-                                  {isLoaded ? 'Loaded' : 'Recall Bill'}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {partyUnbilledTruckGroups.length > 0 && (
-                    <div className="space-y-2.5">
-                      {partyUnbilledTruckGroups.map((group) => {
-                        const isMultiCnTruck = group.cns.length > 1;
-                        const isDividing = busyCnActionId === `truck:${group.truckLabel}`;
-                        const divideVal = divideFreightMap[group.truckKey] ?? String(group.totalFreight || '');
-                        return (
-                          <div
-                            key={group.truckKey}
-                            className="rounded-lg border border-indigo-200 bg-white overflow-hidden"
-                          >
-                            <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono-num text-[11px] font-extrabold">
-                                  {group.truckLabel}
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                    isMultiCnTruck
-                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                                      : 'bg-blue-100 text-blue-800'
-                                  }`}
-                                >
-                                  {group.cns.length} CN{isMultiCnTruck ? 's · Same Truck (Combine Eligible)' : ''}
-                                </span>
-                                <span className="text-[11px] font-mono-num text-slate-700 font-semibold">
-                                  Wt: {group.totalWeight.toFixed(2)} MT · Sum: ₹{formatINR(group.totalFreight)}
-                                </span>
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {isMultiCnTruck && !readOnly && (
-                                  <div className="flex items-center gap-1 bg-amber-50 border border-amber-300 rounded px-1.5 py-0.5">
-                                    <Split className="w-3 h-3 text-amber-700 shrink-0" />
-                                    <span className="text-[10px] font-bold text-amber-900">Divide ₹:</span>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={divideVal}
-                                      onChange={(e) =>
-                                        setDivideFreightMap((prev) => ({
-                                          ...prev,
-                                          [group.truckKey]: e.target.value,
-                                        }))
-                                      }
-                                      className="w-20 px-1.5 py-0.5 rounded border border-amber-300 bg-white text-[11px] font-mono-num text-right"
-                                      placeholder="Truck ₹"
-                                    />
-                                    <button
-                                      type="button"
-                                      disabled={isDividing}
-                                      onClick={() =>
-                                        handleDivideTruckGroupFreight(
-                                          group.cns,
-                                          group.truckLabel,
-                                          divideVal,
-                                          'equal'
-                                        )
-                                      }
-                                      className="px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                                    >
-                                      Split Equal
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isDividing}
-                                      onClick={() =>
-                                        handleDivideTruckGroupFreight(
-                                          group.cns,
-                                          group.truckLabel,
-                                          divideVal,
-                                          'weight'
-                                        )
-                                      }
-                                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-900 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                                    >
-                                      By Wt
-                                    </button>
-                                  </div>
-                                )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleLoadTruckGroupIntoInvoice(group.cns, group.truckLabel)}
-                                  className={`px-2.5 py-1 rounded text-[11px] font-extrabold cursor-pointer ${
-                                    isMultiCnTruck
-                                      ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                      : 'bg-blue-600 hover:bg-blue-700 text-white'
-                                  }`}
-                                >
-                                  {isMultiCnTruck
-                                    ? `Combine ${group.cns.length} CNs into 1 Invoice`
-                                    : 'Load into 1 Invoice'}
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="divide-y divide-slate-100">
-                              {group.cns.map((cn) => {
-                                const currentParty = resolveCnBillingParty(cn);
-                                const nextPartyDraft = rectifyPartyMap[cn.id] ?? currentParty;
-                                const nextFreightDraft =
-                                  editCnFreightMap[cn.id] ?? String(roundPaise(cn.totalFreight || 0));
-                                const partyChanged =
-                                  nextPartyDraft.trim().toLowerCase() !== currentParty.toLowerCase();
-                                const freightChanged =
-                                  roundPaise(Number(nextFreightDraft) || 0) !==
-                                  roundPaise(Number(cn.totalFreight || 0));
-                                const cnBusy = busyCnActionId === cn.id;
-
-                                return (
-                                  <div
-                                    key={cn.id}
-                                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                                  >
-                                    <div className="min-w-[200px]">
-                                      <span className="font-mono-num font-extrabold text-blue-900">
-                                        {cn.cnNo}
-                                      </span>{' '}
-                                      · {formatDateDDMMYYYY(cn.cnDate)} · {cn.fromCity} → {cn.toCity} ·{' '}
-                                      <span className="font-mono-num">
-                                        {Number(cn.nettWeight || 0).toFixed(2)} MT
-                                      </span>
-                                    </div>
-
-                                    {!readOnly && (
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <div className="flex items-center gap-1">
-                                          <ArrowRightLeft className="w-3 h-3 text-indigo-600 shrink-0" />
-                                          <div className="w-52">
-                                            <SearchableSelect
-                                              ariaLabel={`Rectify Billing Party for ${cn.cnNo}`}
-                                              value={nextPartyDraft}
-                                              onChange={(val) =>
-                                                setRectifyPartyMap((prev) => ({ ...prev, [cn.id]: val }))
-                                              }
-                                              options={taxInvoiceCustomerParties.map((p) => ({
-                                                value: p.name,
-                                                label: p.name,
-                                              }))}
-                                              placeholder="Billing Party..."
-                                              buttonClassName="py-0.5 text-[11px] bg-white"
-                                            />
-                                          </div>
-                                          {partyChanged && (
-                                            <button
-                                              type="button"
-                                              disabled={cnBusy}
-                                              onClick={() =>
-                                                handleRectifyUnbilledCnParty(cn, nextPartyDraft)
-                                              }
-                                              className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white font-bold cursor-pointer disabled:opacity-50"
-                                            >
-                                              {cnBusy ? '...' : 'Move Party'}
-                                            </button>
-                                          )}
-                                        </div>
-
-                                        <div className="flex items-center gap-1">
-                                          <span className="font-bold text-slate-600">Freight ₹</span>
-                                          <input
-                                            type="number"
-                                            min={0}
-                                            step="0.01"
-                                            value={nextFreightDraft}
-                                            onChange={(e) =>
-                                              setEditCnFreightMap((prev) => ({
-                                                ...prev,
-                                                [cn.id]: e.target.value,
-                                              }))
-                                            }
-                                            className="w-24 px-2 py-0.5 rounded border border-slate-300 font-mono-num text-right font-bold"
-                                          />
-                                          <button
-                                            type="button"
-                                            disabled={cnBusy || !freightChanged}
-                                            onClick={() =>
-                                              handleSaveUnbilledCnFreight(cn, nextFreightDraft)
-                                            }
-                                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-40"
-                                          >
-                                            Save ₹
-                                          </button>
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {/* Billed / Saved CN & Bilty Records for Selected Party */}
-                  {selectedPartyBilledCns.length > 0 && (
-                    <div className="rounded-lg border border-slate-200 bg-white overflow-hidden">
-                      <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-extrabold text-slate-800">
-                          Billed / Saved CN &amp; Bilty Records for {partyName.trim()} ({selectedPartyBilledCns.length})
-                        </span>
-                      </div>
-                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
-                        {selectedPartyBilledCns.map((cn) => {
-                          const linkedInv =
-                            (cn.invoiceId
-                              ? mergedAllInvoices.find((inv) => inv.id === cn.invoiceId)
-                              : undefined) ||
-                            mergedAllInvoices.find((inv) =>
-                              (inv.consignmentRows || []).some(
-                                (r) => (r.cnNo || '').trim().toUpperCase() === cn.cnNo.trim().toUpperCase()
-                              )
-                            );
-                          return (
-                            <div
-                              key={cn.id}
-                              className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] hover:bg-slate-50"
-                            >
-                              <div className="min-w-[220px]">
-                                <span className="font-mono-num font-extrabold text-slate-900">
-                                  {cn.cnNo}
-                                </span>{' '}
-                                · {formatDateDDMMYYYY(cn.cnDate)} · {cn.truckNo || '—'} ·{' '}
-                                {cn.fromCity} → {cn.toCity} ·{' '}
-                                <span className="font-mono-num font-bold">
-                                  ₹{formatINR(cn.totalFreight)}
-                                </span>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {linkedInv ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      handleLoadInvoiceForEdit(linkedInv);
-                                      playVerifiedBeep();
-                                    }}
-                                    className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold cursor-pointer"
-                                  >
-                                    Recall Bill {linkedInv.invoiceNo}
-                                  </button>
-                                ) : (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">
-                                    Billed
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handlePasteSavedCN(cn);
-                                    playVerifiedBeep();
-                                  }}
-                                  className="px-2 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold cursor-pointer"
-                                >
-                                  + Use CN Row
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Unlimited Consignment & Vehicle Rows */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-bold text-slate-800">
-                    Consignment / Vehicle Rows ({rows.length} row{rows.length > 1 ? 's' : ''} — Unlimited Multi-Page A4)
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRows((prev) => [
-                        ...prev,
-                        {
-                          cnNo: '',
-                          cnDate: todayISO(),
-                          vehicle: '',
-                          from: 'KOLKATA',
-                          to: '',
-                          weight: 0,
-                          packages: '',
-                          rateType: 'Fixed',
-                          ratePerMt: 0,
-                          freight: 0,
-                          description: '',
-                        },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Vehicle Row
-                  </button>
-                </div>
-
-                <div className="overflow-x-auto border border-slate-200 rounded-lg">
-                  <table className="w-full text-xs border-collapse">
-                    <thead className="bg-slate-100 text-slate-700">
-                      <tr>
-                        <th className="p-2 text-left">#</th>
-                        <th className="p-2 text-left">CN/LR NO</th>
-                        <th className="p-2 text-left">DATE</th>
-                        <th className="p-2 text-left">VEHICLE NO.</th>
-                        <th className="p-2 text-left">FROM</th>
-                        <th className="p-2 text-left">TO</th>
-                        <th className="p-2 text-right">WT (MT)</th>
-                        <th className="p-2 text-left">PKGS</th>
-                        <th className="p-2 text-left">RATE TYPE</th>
-                        <th className="p-2 text-right">RATE (₹)</th>
-                        <th className="p-2 text-right">FREIGHT (₹)</th>
-                        <th className="p-2 text-left">DESCRIPTION</th>
-                        <th className="p-2"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {rows.map((row, idx) => (
-                        <tr key={idx}>
-                          <td className="p-1.5 font-mono-num text-slate-500">{idx + 1}</td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.cnNo}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, cnNo: e.target.value } : r))
-                                )
-                              }
-                              placeholder="KOL/118/26-27"
-                              className="w-24 px-2 py-1 rounded border border-slate-300 font-mono-num"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="date"
-                              value={row.cnDate}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, cnDate: e.target.value } : r))
-                                )
-                              }
-                              className="px-2 py-1 rounded border border-slate-300 font-mono-num"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.vehicle}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx ? { ...r, vehicle: e.target.value.toUpperCase() } : r
-                                  )
-                                )
-                              }
-                              placeholder="WB23C6597"
-                              className="w-24 px-2 py-1 rounded border border-slate-300 font-mono-num uppercase"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.from}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, from: e.target.value } : r))
-                                )
-                              }
-                              className="w-20 px-2 py-1 rounded border border-slate-300"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.to}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, to: e.target.value } : r))
-                                )
-                              }
-                              className="w-24 px-2 py-1 rounded border border-slate-300"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.001"
-                              value={row.weight}
-                              onChange={(e) => {
-                                const w = Math.max(0, Number(e.target.value) || 0);
-                                setRows((prev) =>
-                                  prev.map((r, i) => {
-                                    if (i !== idx) return r;
-                                    const autoFreight =
-                                      r.rateType === 'Per Ton' && w > 0 && (r.ratePerMt || 0) > 0
-                                        ? Math.round(w * r.ratePerMt * 100) / 100
-                                        : r.freight;
-                                    return { ...r, weight: w, freight: autoFreight };
-                                  })
-                                );
-                              }}
-                              className="w-16 px-2 py-1 rounded border border-slate-300 text-right font-mono-num"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.packages || ''}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) => (i === idx ? { ...r, packages: e.target.value } : r))
-                                )
-                              }
-                              placeholder="120 Box"
-                              className="w-16 px-2 py-1 rounded border border-slate-300"
-                            />
-                          </td>
-                          <td className="p-1.5 min-w-[110px]">
-                            <SearchableSelect
-                              ariaLabel="Row Rate Type"
-                              value={row.rateType || 'Fixed'}
-                              onChange={(val) => {
-                                const rt = val as 'Fixed' | 'Per Ton';
-                                setRows((prev) =>
-                                  prev.map((r, i) => {
-                                    if (i !== idx) return r;
-                                    const autoFreight =
-                                      rt === 'Per Ton' && (r.weight || 0) > 0 && (r.ratePerMt || 0) > 0
-                                        ? Math.round(r.weight * r.ratePerMt * 100) / 100
-                                        : r.freight;
-                                    return { ...r, rateType: rt, freight: autoFreight };
-                                  })
-                                );
-                              }}
-                              options={['Fixed', 'Per Ton']}
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              value={row.ratePerMt}
-                              onChange={(e) => {
-                                const rate = Math.max(0, Number(e.target.value) || 0);
-                                setRows((prev) =>
-                                  prev.map((r, i) => {
-                                    if (i !== idx) return r;
-                                    const autoFreight =
-                                      r.rateType === 'Per Ton' && (r.weight || 0) > 0 && rate > 0
-                                        ? Math.round(r.weight * rate * 100) / 100
-                                        : r.freight;
-                                    return { ...r, ratePerMt: rate, freight: autoFreight };
-                                  })
-                                );
-                              }}
-                              className="w-20 px-2 py-1 rounded border border-slate-300 text-right font-mono-num"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              step="0.01"
-                              value={row.freight}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx ? { ...r, freight: Math.max(0, Number(e.target.value) || 0) } : r
-                                  )
-                                )
-                              }
-                              className="w-24 px-2 py-1 rounded border border-slate-300 text-right font-mono-num font-bold"
-                            />
-                          </td>
-                          <td className="p-1.5">
-                            <input
-                              type="text"
-                              value={row.description}
-                              onChange={(e) =>
-                                setRows((prev) =>
-                                  prev.map((r, i) =>
-                                    i === idx ? { ...r, description: e.target.value } : r
-                                  )
-                                )
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey && idx === rows.length - 1)) {
-                                  e.preventDefault();
-                                  remarksInputRef.current?.focus();
-                                }
-                              }}
-                              className="w-28 px-2 py-1 rounded border border-slate-300"
-                            />
-                          </td>
-                          <td className="p-1.5 text-center">
-                            {rows.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
-                                className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Split Tax Calculation & Extra Freight Boxes */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 bg-slate-50 p-4 rounded-lg border border-slate-200">
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-bold text-slate-900">TAX CALCULATION &amp; AUTO-GST</p>
-                    <span
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                        isExportCountry
-                          ? 'bg-red-100 text-red-800'
-                          : /^19/.test(partyGstin.trim()) || partyStateCode === '19'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : interstate
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {isExportCountry
-                        ? `${billingCountry}: GST Exempt (0%)`
-                        : (/^19/.test(partyGstin.trim()) || partyStateCode === '19') && !interstate
-                          ? `WB (19): CGST ${(effectiveGstRate / 2).toFixed(1)}% + SGST ${(effectiveGstRate / 2).toFixed(1)}%`
-                          : interstate
-                            ? `Interstate: IGST ${effectiveGstRate.toFixed(1)}%`
-                            : `Intra-State: CGST ${(effectiveGstRate / 2).toFixed(1)}% + SGST ${(effectiveGstRate / 2).toFixed(1)}%`}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="inline-flex items-center gap-1.5 font-medium">
-                      <input
-                        type="checkbox"
-                        disabled={isExportCountry}
-                        checked={!isExportCountry && reverseCharge}
-                        onChange={(e) => setReverseCharge(e.target.checked)}
-                      />
-                      Reverse Charge (RCM)
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 font-medium">
-                      <input
-                        type="checkbox"
-                        disabled={isExportCountry}
-                        checked={!isExportCountry && interstate}
-                        onChange={(e) => setInterstate(e.target.checked)}
-                      />
-                      IGST (Outside WB)
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <span>GST %:</span>
-                      <div className="w-32">
-                        <SearchableSelect
-                          ariaLabel="GST Slab Percent"
-                          disabled={isExportCountry}
-                          value={String(effectiveGstRate)}
-                          onChange={(val) => setGstRate(Number(val))}
-                          options={[
-                            { value: '0', label: '0% (Exempt)' },
-                            { value: '5', label: '5%' },
-                            { value: '12', label: '12%' },
-                            { value: '18', label: '18%' },
-                          ]}
-                          buttonClassName="font-mono-num"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="font-bold text-slate-800">GST Paid By:</label>
-                    <div className="w-40">
-                      <SearchableSelect
-                        ariaLabel="GST Paid By"
-                        value={gstPaidBy}
-                        onChange={(val) => {
-                          const next = val as 'Consignee' | 'Consignor' | 'Transporter' | 'Others';
-                          setGstPaidBy(next);
-                          if (!isExportCountry) {
-                            if (next === 'Transporter') setReverseCharge(false);
-                            else if (next === 'Consignee' || next === 'Consignor') setReverseCharge(true);
-                          }
-                        }}
-                        options={['Consignee', 'Consignor', 'Others', 'Transporter']}
-                        buttonClassName="font-bold text-blue-900"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1 text-slate-700 font-mono-num pt-1">
-                    <span>CGST ({(effectiveGstRate / 2).toFixed(1)}%): ₹{formatINR(cgstAmt)}</span>
-                    <span>SGST ({(effectiveGstRate / 2).toFixed(1)}%): ₹{formatINR(sgstAmt)}</span>
-                    <span>IGST ({effectiveGstRate.toFixed(1)}%): ₹{formatINR(igstAmt)}</span>
-                    <span className="font-bold">Total Tax: ₹{formatINR(totalTax)}</span>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5">
-                  <p className="font-bold text-slate-900">PARTY BILL ITEMIZED CHARGES &amp; SETTLEMENT</p>
-                  <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Insurance (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={insuranceCharge}
-                        onChange={(e) => setInsuranceCharge(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Coll. Chg (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={collCharge}
-                        onChange={(e) => setCollCharge(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Loading (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={loadingCharge}
-                        onChange={(e) => setLoadingCharge(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Unloading (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={unloadingCharges}
-                        onChange={(e) => setUnloadingCharges(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Surcharge (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={surchargeAmt}
-                        onChange={(e) => setSurchargeAmt(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Detention (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={detentionCharges}
-                        onChange={(e) => setDetentionCharges(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">ST Charges (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={stCharges}
-                        onChange={(e) => setStCharges(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Fumigation (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={fumigationCharge}
-                        onChange={(e) => setFumigationCharge(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold text-slate-600">Extra Chg (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={extraCharge}
-                        onChange={(e) => setExtraCharge(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Pre-loaded Invoice Expense Auto-Dropdown (+Add/Edit/Delete) */}
-                  <div className="flex flex-wrap items-end gap-2 p-2 rounded-lg bg-blue-50/60 border border-blue-200">
-                    <div className="flex-1 min-w-[180px]">
-                      <label className="block text-[10px] font-bold text-blue-950 mb-0.5">
-                        Invoice Expense Head (+Add / Edit)
-                      </label>
-                      <EditableSearchSelect
-                        ariaLabel="Invoice Expense Head"
-                        value={invExpenseHead}
-                        onChange={setInvExpenseHead}
-                        options={effectiveInvoiceExpenses}
-                        onAddOption={(v) => addDropdownItem(ownerUid, company, 'invoiceExpenses', v)}
-                        onEditOption={(o, n) => editDropdownItem(ownerUid, company, 'invoiceExpenses', o, n)}
-                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, company, 'invoiceExpenses', v)}
-                        inputClassName="!py-1 !text-xs"
-                        placeholder="Select or +Add Invoice Expense..."
-                      />
-                    </div>
-                    <div className="w-24">
-                      <label className="block text-[10px] font-bold text-blue-950 mb-0.5">Amount (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={invExpenseAmt}
-                        onChange={(e) => setInvExpenseAmt(e.target.value)}
-                        placeholder="500"
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={applyInvoiceExpenseHead}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D47A1] hover:bg-blue-800 text-white text-[11px] font-bold cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Apply Charge
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-200">
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">Adv. Recd (₹)</label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        value={advanceReceived}
-                        onChange={(e) => setAdvanceReceived(e.target.value)}
-                        className="w-full px-2 py-1 rounded border border-slate-300 bg-white font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">Adv. Mode</label>
-                      <EditableSearchSelect
-                        ariaLabel="Advance Payment Mode"
-                        value={advanceMode}
-                        onChange={setAdvanceMode}
-                        options={effectivePaymentModes}
-                        onAddOption={(v) => addDropdownItem(ownerUid, company, 'paymentModes', v)}
-                        onEditOption={(o, n) => editDropdownItem(ownerUid, company, 'paymentModes', o, n)}
-                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, company, 'paymentModes', v)}
-                        inputClassName="!py-1 !text-xs"
-                      />
-                    </div>
-                    <div className="flex items-end pb-1">
-                      <label className="inline-flex items-center gap-1.5 font-bold text-emerald-800 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={fullPaymentReceived}
-                          onChange={(e) => setFullPaymentReceived(e.target.checked)}
-                        />
-                        Full Paid Now
-                      </label>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-slate-600">Pay Mode</label>
-                      <EditableSearchSelect
-                        ariaLabel="Full Payment Mode"
-                        value={fullPaymentMode}
-                        onChange={setFullPaymentMode}
-                        options={effectivePaymentModes}
-                        onAddOption={(v) => addDropdownItem(ownerUid, company, 'paymentModes', v)}
-                        onEditOption={(o, n) => editDropdownItem(ownerUid, company, 'paymentModes', o, n)}
-                        onDeleteOption={(v) => deleteDropdownItem(ownerUid, company, 'paymentModes', v)}
-                        inputClassName="!py-1 !text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Sec 194C Party TDS Deduction Tracking */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1.5 border-t border-indigo-200/80 bg-indigo-50/50 rounded-md px-2 py-1.5">
-                    <div>
-                      <label className="block text-[10px] font-bold text-indigo-950 mb-0.5">
-                        Party TDS u/s 194C (%)
-                      </label>
-                      <div className="flex items-center gap-1">
-                        {[0, 1, 2].map((pct) => (
-                          <button
-                            key={pct}
-                            type="button"
-                            onClick={() => {
-                              setTdsRatePct(pct);
-                              setManualTdsAmount(null);
-                            }}
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer ${
-                              tdsRatePct === pct && manualTdsAmount === null
-                                ? 'bg-indigo-700 text-white border-indigo-700'
-                                : 'bg-white text-indigo-900 border-indigo-300 hover:bg-indigo-100'
-                            }`}
-                          >
-                            {pct}%
-                          </button>
-                        ))}
-                        <input
-                          type="number"
-                          min={0}
-                          max={30}
-                          step="0.1"
-                          aria-label="TDS Rate Percentage"
-                          value={tdsRatePct}
-                          onChange={(e) => {
-                            setTdsRatePct(Math.max(0, Number(e.target.value) || 0));
-                            setManualTdsAmount(null);
-                          }}
-                          className="w-16 px-1.5 py-0.5 rounded border border-indigo-300 bg-white font-mono-num text-xs text-right"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold text-indigo-950 mb-0.5">
-                        TDS Deducted (₹)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step="0.01"
-                        aria-label="TDS Deducted Amount"
-                        value={manualTdsAmount !== null ? manualTdsAmount : tdsAmtNum}
-                        onChange={(e) => setManualTdsAmount(e.target.value)}
-                        className="w-full px-2 py-0.5 rounded border border-indigo-300 bg-white font-mono-num font-bold text-indigo-950 text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-col justify-center text-right">
-                      <span className="text-[10px] font-bold text-indigo-900 uppercase">
-                        Net Receivable After TDS
-                      </span>
-                      <span className="text-sm font-extrabold font-mono-num text-indigo-800">
-                        ₹ {formatINR(netReceivableAfterTds)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-300">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={autoRoundOff}
-                          onChange={(e) => setAutoRoundOff(e.target.checked)}
-                        />
-                        Auto Round-Off ({roundOffAmt >= 0 ? '+' : ''}
-                        {roundOffAmt.toFixed(2)})
-                      </label>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-slate-900">GROSS / GRAND TOTAL:</span>
-                        <span className="text-base font-extrabold font-mono-num text-[#0D47A1]">
-                          ₹ {formatINR(grandTotal)}
-                        </span>
-                        <label className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 cursor-pointer ml-1">
-                          <input
-                            type="checkbox"
-                            checked={hasManualTotalOverride}
-                            onChange={(e) =>
-                              setManualTotalOverride(
-                                e.target.checked ? String(computedGrossBillAmount) : null
-                              )
-                            }
-                          />
-                          Manual Override
-                        </label>
-                        {hasManualTotalOverride && (
-                          <input
-                            type="number"
-                            step="0.01"
-                            min={0}
-                            aria-label="Manual Grand Total Override"
-                            value={manualTotalOverride ?? ''}
-                            onChange={(e) => setManualTotalOverride(e.target.value)}
-                            className="w-28 px-2 py-0.5 rounded border border-amber-400 bg-amber-50 font-mono-num font-bold text-amber-950 text-xs"
-                          />
-                        )}
-                      </div>
-                    </div>
-                    {(advRecNum > 0 || tdsAmtNum > 0) && !fullPaymentReceived && (
-                      <div className="text-xs font-extrabold text-orange-700 font-mono-num">
-                        Net Due{tdsAmtNum > 0 ? ' (after TDS' : ''}{advRecNum > 0 ? (tdsAmtNum > 0 ? ' & Adv)' : ' after Adv') : tdsAmtNum > 0 ? ')' : ''}: ₹ {formatINR(netBalanceAfterAdvance)}
-                      </div>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600">{amountToIndianWords(grandTotal)}</p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-start">
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <label className="font-semibold text-slate-700">Remarks</label>
-                    <div className="w-48 max-w-full">
-                      <SearchableSelect
-                        ariaLabel="Invoice Remark Preset"
-                        value=""
-                        onChange={(preset) => {
-                          if (!preset) return;
-                          setRemarks((prev) => (prev.trim() ? `${prev.trim()} | ${preset}` : preset));
-                        }}
-                        placeholder="+ Remark Preset..."
-                        options={[...BILL_REMARK_PRESETS, ...COMMON_REMARK_PRESETS]}
-                      />
-                    </div>
-                  </div>
-                  <input
-                    ref={remarksInputRef}
-                    type="text"
-                    value={remarks}
-                    onChange={(e) => setRemarks(e.target.value)}
-                    placeholder="1) INV- PFPL/26-27/E/21"
-                    className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block font-semibold text-slate-700">Bill Footnote Preset</label>
-                  <EditableSearchSelect
-                    ariaLabel="Bill Footnote"
-                    value={billFootnote}
-                    onChange={setBillFootnote}
-                    options={BILL_FOOTNOTE_PRESETS}
-                    placeholder="Select or type footnote..."
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <label className="block font-semibold text-slate-700">Additional Notes (Auto CNs)</label>
-                  <input
-                    type="text"
-                    value={additionalNotes}
-                    onChange={(e) => setAdditionalNotes(e.target.value)}
-                    placeholder="Linked Bilty/CNs appear here..."
-                    className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-                  />
-                  <label className="inline-flex items-center gap-2 font-semibold text-slate-700 pt-1">
-                    <input
-                      type="checkbox"
-                      checked={includeAnnexure}
-                      onChange={(e) => setIncludeAnnexure(e.target.checked)}
-                    />
-                    Include Invoice Annexure Page
-                  </label>
-                </div>
-              </div>
-
-              {/* Tally-Grade Auto Narration Row */}
-              <div className="bg-blue-50/60 border border-blue-200 rounded-lg p-2.5 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-[11px] font-bold text-blue-900 uppercase">
-                    Voucher Narration (Auto-Generated · Editable for Tax Audit)
-                  </label>
-                  {narrationCustom && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNarrationCustom(false);
-                        setNarrationText('');
-                      }}
-                      className="text-[10px] font-bold text-blue-700 underline cursor-pointer"
-                    >
-                      Reset to Auto Narration
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={effectiveNarration}
-                  onChange={(e) => {
-                    setNarrationCustom(true);
-                    setNarrationText(e.target.value);
-                  }}
-                  className="w-full px-2.5 py-1.5 rounded border border-blue-300 bg-white text-xs text-slate-800"
-                />
-              </div>
-            </div>
 
             {/* FoxPro Keyboard Bilty Selection Modal */}
             {biltyModalOpen && (
@@ -6861,6 +6016,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 Preview PDF
               </button>
               <button
+                ref={saveQuoteBtnRef}
                 type="submit"
                 disabled={quotationReadOnly}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
@@ -7274,6 +6430,7 @@ const BillingQuotesModuleInner: React.FC<BillingQuotesModuleProps> = ({
                 Preview 194C PDF
               </button>
               <button
+                ref={saveDeclBtnRef}
                 type="submit"
                 disabled={declarationReadOnly}
                 className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"

@@ -51,14 +51,17 @@ export function extractPaymentMetadata(params: {
     upiRefId = upiDigitRrn[1];
   }
 
-  // 2. Detect UTR No. (NEFT / RTGS / IMPS / PNB PUNB... codes)
+  // 2. Detect UTR No. (NEFT / RTGS / IMPS / RBI bank UTR codes / UTRxxxxxxxx; require >=1 digit to avoid English words like TRANSFER/RECEIVED)
   const utrMatch =
-    combined.match(/\bUTR[:\s\-\/#]*([A-Z0-9]{10,24})/i) ||
-    combined.match(/\b(?:NEFT|RTGS|IMPS)[\/:\-\s]+([A-Z0-9]{8,24})/i) ||
-    combined.match(/\b(PUNB[A-Z0-9]{8,18}|HDFC[A-Z0-9]{8,18}|ICIC[A-Z0-9]{8,18}|SBIN[A-Z0-9]{8,18}|AXIS[A-Z0-9]{8,18})\b/i);
-  if (utrMatch?.[1]) {
+    combined.match(/\b(UTR[A-Z0-9]*\d[A-Z0-9]{4,21})\b/i) ||
+    combined.match(/\bUTR(?:\s*(?:NO\.?|REF\.?|ID))?[:\s\-\/#]+(?=[^\s]*\d)([A-Z0-9]{6,24})/i) ||
+    combined.match(/\b(?:NEFT|RTGS|IMPS)[\/:\-\s]+(?!REF\b|NO\b|UTR\b)(?=[A-Z0-9]*\d)([A-Z0-9]{8,24})/i) ||
+    combined.match(
+      /\b((?:PUNB|HDFC|ICIC|SBIN|AXIS|UTIB|KKBK|BARB|CNRB|UBIN|INDB|YESB|IDIB|BKID|CBIN|UCBA|IBKL|FDRL|BDBL|IOBA|MAHB|PSIB)[A-Z0-9]{6,18})\b/i
+    );
+  if (utrMatch?.[1] && /\d/.test(utrMatch[1])) {
     utrNo = utrMatch[1].toUpperCase();
-  } else if (!upiRefId && /^[A-Z0-9]{10,22}$/i.test(ref) && !/^\d{6}$/.test(ref)) {
+  } else if (!upiRefId && /^[A-Z0-9]{10,22}$/i.test(ref) && /\d/.test(ref) && !/^\d{6}$/.test(ref)) {
     utrNo = ref.toUpperCase();
   }
 

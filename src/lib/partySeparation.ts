@@ -818,6 +818,7 @@ function mergeDriverFields(primary: Driver, secondary: Driver): { merged: Driver
         : primary.dlNo || secondary.dlNo || '';
   const merged: Driver = {
     ...primary,
+    fatherName: primary.fatherName || secondary.fatherName || undefined,
     dlNo: betterDl,
     dlExpiry: primary.dlExpiry || secondary.dlExpiry || '',
     phone: primary.phone || secondary.phone || '',
@@ -831,6 +832,7 @@ function mergeDriverFields(primary: Driver, secondary: Driver): { merged: Driver
     bankIfsc: primary.bankIfsc || secondary.bankIfsc || '',
   };
   const changed =
+    (merged.fatherName || '') !== (primary.fatherName || '') ||
     merged.dlNo !== primary.dlNo ||
     merged.dlExpiry !== (primary.dlExpiry || '') ||
     merged.phone !== (primary.phone || '') ||
@@ -845,8 +847,10 @@ function mergeDriverFields(primary: Driver, secondary: Driver): { merged: Driver
 }
 
 const NON_HUMAN_DRIVER_TOKENS_REGEX =
-  /^(self|owner|market|nil|n\/?a|none|null|unknown|unspecified|driver|party|customer|-+|\.+|\d+)$/i;
+  /^(self|owner|market|nil|n\/?a|none|null|unknown|unspecified|invalid|dummy|sample|test|driver|party|customer|-+|\.+|\d+)$/i;
 const TRUCK_REG_AS_NAME_REGEX = /^[A-Z]{2}[-\s]?\d{1,2}[-\s]?[A-Z]{0,3}[-\s]?\d{3,4}$/i;
+const NON_HUMAN_DRIVER_PLACEHOLDER_REGEX =
+  /\b(invalid|dummy|test|truck|vehicle|lorry|placeholder|unspecified|sample|fixture)\b|^[A-Z0-9]+(?:-[A-Z0-9]+)*-\d+$/i;
 
 export function isIndividualHumanDriverName(name: string | undefined | null): boolean {
   const clean = String(name || '').trim();
@@ -854,6 +858,8 @@ export function isIndividualHumanDriverName(name: string | undefined | null): bo
   if (NON_HUMAN_DRIVER_TOKENS_REGEX.test(clean)) return false;
   if (/^unspecified[-\s]*driver/i.test(clean) || /^dl[-\s]*old[-\s]*\d+$/i.test(clean)) return false;
   if (TRUCK_REG_AS_NAME_REGEX.test(clean)) return false;
+  if (NON_HUMAN_DRIVER_PLACEHOLDER_REGEX.test(clean)) return false;
+  if (/\d{2,}/.test(clean)) return false;
   if (hasBillingCompanySuffixOrKeyword(clean)) return false;
   if (COMPANY_OR_NON_DRIVER_REGEX.test(clean)) return false;
   return /[a-zA-Z]/.test(clean);

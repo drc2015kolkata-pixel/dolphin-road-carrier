@@ -9,7 +9,8 @@ import {
   repairAndInspectAppsScriptQueue,
 } from './indestructibleStorage';
 import { dedupeIndexedDbRecordsSafely } from './dedupeAndSort';
-import { getDynamicFinancialYear } from './formatters';
+import { computeRateModeAmount, getDynamicFinancialYear } from './formatters';
+import { getErpAuthHeaders } from './firestoreStore';
 
 const LAST_90DAY_MAINT_KEY = 'drc_erp_last_90day_autofix_v1';
 const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
@@ -664,11 +665,19 @@ export async function runAiDeepFormulaAndBugRepair(params: {
   // 1. Repair Consignment freight & paid/to-pay parity (only if NaN/corrupt or mismatched where no manual override exists)
   for (const cn of allData.consignments || []) {
     const patch: Record<string, unknown> = {};
-    const wt = safePaise(cn.nettWeight || cn.grossWeight || 0);
+    const wt = safePaise(cn.chargedWeight || cn.nettWeight || cn.grossWeight || 0);
     const rate = safePaise(cn.ratePerUnit || 0);
     const curFreight = safePaise(cn.totalFreight);
-    if (isCorruptNum(cn.totalFreight) || (curFreight === 0 && wt > 0 && rate > 0 && String(cn.rateMode || '') !== 'Fixed')) {
-      const calc = safePaise(wt * rate);
+    if (isCorruptNum(cn.totalFreight) || (curFreight === 0 && rate > 0)) {
+      const calc = safePaise(
+        computeRateModeAmount({
+          rateMode: String(cn.rateMode || ''),
+          ratePerUnit: rate,
+          weightMt: wt,
+          weightKg: safePaise(cn.nettWeight),
+          packages: safePaise(cn.packages),
+        })
+      );
       patch.totalFreight = calc;
       cn.totalFreight = calc;
     }
@@ -702,7 +711,7 @@ export async function runAiDeepFormulaAndBugRepair(params: {
     const totalAdv = advList.length > 0
       ? safePaise(advList.reduce((s, a) => s + safePaise(a.amount), 0))
       : safePaise(lh.advancePaid);
-    const tdsAmt = safePaise(lh.tdsAmount);
+    const tdsAmt = safePaise(lh.tdsAmount || lh.payTdsAmt);
     const ded = safePaise(
       safePaise(lh.extraAdvanceAmt) +
         safePaise(lh.commissionAmount) +
@@ -714,8 +723,15 @@ export async function runAiDeepFormulaAndBugRepair(params: {
         safePaise(lh.damageCharge) +
         tdsAmt
     );
-    const expectedBal = safePaise(Math.max(0, hire + det + halt - totalAdv - ded));
-    if (isCorruptNum(lh.balancePayable) || Math.abs(safePaise(lh.balancePayable) - expectedBal) > 0.5) {
+    const expectedBal = lh.balancePaid
+      ? 0
+      : safePaise(Math.max(0, hire + det + halt - totalAdv - ded - safePaise(lh.balancePaidAmt)));
+    if (
+      isCorruptNum(lh.balancePayable) ||
+      (lh.balancePaid
+        ? safePaise(lh.balancePayable) !== 0
+        : Math.abs(safePaise(lh.balancePayable) - expectedBal) > 0.5)
+    ) {
       patch.balancePayable = expectedBal;
       lh.balancePayable = expectedBal;
     }
@@ -734,7 +750,7 @@ export async function runAiDeepFormulaAndBugRepair(params: {
     }
   }
 
-  // 3. Repair Invoice Tax & Grand Total parity
+  // 3. Repair Invoice Tax & Grand Total parity (respecting RCM/Export & all 9 invoice extra charges + round-off)
   for (const inv of allData.invoices || []) {
     const patch: Record<string, unknown> = {};
     const cgst = safePaise(inv.cgstAmt);
@@ -745,12 +761,27 @@ export async function runAiDeepFormulaAndBugRepair(params: {
       patch.totalTax = calcTax;
       inv.totalTax = calcTax;
     }
-    const baseSum = safePaise(
+    const taxableSub = safePaise(
       safePaise(inv.freightCharges) +
+        safePaise(inv.insuranceCharge) +
+        safePaise(inv.collCharge) +
+        safePaise(inv.loadingCharge) +
         safePaise(inv.detentionCharges) +
         safePaise(inv.unloadingCharges) +
+        safePaise(inv.surchargeAmt) +
         safePaise(inv.stCharges) +
-        calcTax
+        safePaise(inv.fumigationCharge) +
+        safePaise(inv.extraCharge)
+    );
+    const isExportCountry =
+      Boolean(inv.billingCountry) && String(inv.billingCountry).trim().toLowerCase() !== 'india';
+    const isExportOrRcm = Boolean(inv.reverseCharge) || isExportCountry;
+    const ngstVal =
+      inv.docKind && String(inv.docKind) !== 'Tax Invoice'
+        ? Math.max(0, safePaise((inv.extra_data as Record<string, unknown> | undefined)?.ngstValue))
+        : 0;
+    const baseSum = safePaise(
+      (isExportOrRcm ? taxableSub : taxableSub + calcTax) + safePaise(inv.roundOffAmt) + ngstVal
     );
     if (isCorruptNum(inv.grandTotal) || (!inv.manualTotalOverride && Math.abs(safePaise(inv.grandTotal) - baseSum) > 0.5)) {
       patch.grandTotal = baseSum;
@@ -817,7 +848,8 @@ export async function runAiDeepFormulaAndBugRepair(params: {
     try {
       const resp = await fetch('/api/gemini/system-doctor', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           divisionMetrics,
           formulaFixesApplied: fixesAppliedEn,
@@ -1228,13 +1260,14 @@ export async function run24HourSilentErrorCleaner(params: {
     for (const cn of params.allData.consignments || []) {
       if (!cn || typeof cn.id !== 'string') continue;
       if (cn.billed && cn.invoiceId && !invById.has(String(cn.invoiceId))) {
-        const recoveredInv = (params.allData.invoices || []).find(
-          (inv) =>
-            Array.isArray(inv.rows) &&
-            (inv.rows as Array<Record<string, unknown>>).some(
-              (r) => normLinkSerial(r.cnNo) === normLinkSerial(cn.cnNo)
-            )
-        );
+        const recoveredInv = (params.allData.invoices || []).find((inv) => {
+          const invRows = Array.isArray(inv.consignmentRows)
+            ? (inv.consignmentRows as Array<Record<string, unknown>>)
+            : Array.isArray(inv.rows)
+              ? (inv.rows as Array<Record<string, unknown>>)
+              : [];
+          return invRows.some((r) => normLinkSerial(r.cnNo) === normLinkSerial(cn.cnNo));
+        });
         if (recoveredInv && typeof recoveredInv.id === 'string') {
           cn.invoiceId = recoveredInv.id;
           cn.invoiceNo = recoveredInv.invoiceNo;
@@ -1310,8 +1343,13 @@ export async function run24HourSilentErrorCleaner(params: {
         patch.financialYear = fy;
         inv.financialYear = fy;
       }
-      if (!String(inv.partyName || '').trim() && Array.isArray(inv.rows) && inv.rows.length > 0) {
-        const firstCnNo = normLinkSerial((inv.rows[0] as Record<string, unknown>)?.cnNo);
+      const invRows = Array.isArray(inv.consignmentRows)
+        ? (inv.consignmentRows as Array<Record<string, unknown>>)
+        : Array.isArray(inv.rows)
+          ? (inv.rows as Array<Record<string, unknown>>)
+          : [];
+      if (!String(inv.partyName || '').trim() && invRows.length > 0) {
+        const firstCnNo = normLinkSerial(invRows[0]?.cnNo);
         const linkedCn = cnBySerial.get(firstCnNo);
         const recoveredParty = String(
           linkedCn?.billingPartyName || linkedCn?.consignorName || ''

@@ -146,7 +146,11 @@ function resolveOpeningBalance(
         side: partyObj.balanceType === 'Cr' ? 'Cr' : 'Dr',
       };
     }
-    const allFyKeys = Object.keys(company.fyOpeningBalances || {}).sort((a, b) => a.localeCompare(b));
+    const allFyKeys = Object.keys(company.fyOpeningBalances || {}).sort((a, b) => {
+      const ay = Number(a.match(/(\d{4})/)?.[1] || 9999);
+      const by = Number(b.match(/(\d{4})/)?.[1] || 9999);
+      return ay !== by ? ay - by : a.localeCompare(b);
+    });
     for (const fyKey of allFyKeys) {
       const fyOpenings = company.fyOpeningBalances?.[fyKey] || {};
       const match =
@@ -343,7 +347,7 @@ function getLedgerDatasetIndex(params: {
 
   const partyByKey = new Map<string, Party>();
   const partyById = new Map<string, Party>();
-  for (const p of params.parties) {
+  for (const p of params.parties || []) {
     if (p.id) partyById.set(p.id, p);
     const k = normKey(p.name);
     if (k && !partyByKey.has(k)) partyByKey.set(k, p);
@@ -370,7 +374,7 @@ function getLedgerDatasetIndex(params: {
   const cnByOwner = new Map<string, ConsignmentNote[]>();
   const cnByDriver = new Map<string, ConsignmentNote[]>();
   const cnByTruck = new Map<string, ConsignmentNote[]>();
-  for (const cn of params.consignments) {
+  for (const cn of params.consignments || []) {
     pushBucket(cnByBillingParty, normKey(cn.billingPartyName || cn.consignorName), cn);
     pushBucket(cnByBroker, normKey(cn.brokerName), cn);
     (cn.additionalBrokers || []).forEach((ab) => pushBucket(cnByBroker, normKey(ab.name), cn));
@@ -382,40 +386,65 @@ function getLedgerDatasetIndex(params: {
   }
 
   const invByParty = new Map<string, Invoice[]>();
-  for (const inv of params.invoices) {
+  for (const inv of params.invoices || []) {
     pushBucket(invByParty, normKey(inv.partyName), inv);
   }
 
   const brByParty = new Map<string, BankReceiptRecord[]>();
   const brMatchedInvSet = new Set<string>();
   const brTdsInvSet = new Set<string>();
-  for (const br of params.bankReceipts) {
+  for (const br of params.bankReceipts || []) {
+    // Only reconciled/applied bank receipts post to Tally ledger; unapplied drafts stay in staging
+    if (!br.appliedToInvoice) continue;
     pushBucket(brByParty, normKey(br.partyName), br);
-    if (br.appliedToInvoice && br.matchedInvoiceNo) {
-      brMatchedInvSet.add(br.matchedInvoiceNo);
-      if (Number(br.tdsAmount || 0) > 0) {
-        brTdsInvSet.add(br.matchedInvoiceNo);
-      }
+    const brRefs = new Set<string>();
+    if (br.matchedInvoiceNo) {
+      br.matchedInvoiceNo
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean)
+        .forEach((invNo) => brRefs.add(invNo));
     }
+    const extraBrNos = (br as unknown as { matchedInvoiceNos?: unknown }).matchedInvoiceNos;
+    if (Array.isArray(extraBrNos)) {
+      extraBrNos.forEach((s) => {
+        const clean = String(s || '').trim().toUpperCase();
+        if (clean) brRefs.add(clean);
+      });
+    }
+    brRefs.forEach((invNo) => {
+      brMatchedInvSet.add(invNo);
+      if (Number(br.tdsAmount || 0) > 0) {
+        brTdsInvSet.add(invNo);
+      }
+    });
   }
 
   const txByParty = new Map<string, TransactionRecord[]>();
   const txLinkedInvSet = new Set<string>();
   const txTdsInvSet = new Set<string>();
-  for (const tx of params.transactions) {
+  for (const tx of params.transactions || []) {
     pushBucket(txByParty, normKey(tx.partyName), tx);
     const invRefs = new Set<string>();
     if (tx.linkedInvoiceNo) {
-      tx.linkedInvoiceNo.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => invRefs.add(invNo));
+      tx.linkedInvoiceNo
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean)
+        .forEach((invNo) => invRefs.add(invNo));
     }
-    const extraNos = tx.extra_data?.linkedInvoiceNos;
+    const extraNos = tx.extra_data?.linkedInvoiceNos ?? (tx as unknown as { linkedInvoiceNos?: unknown }).linkedInvoiceNos;
     if (Array.isArray(extraNos)) {
       extraNos.forEach((s) => {
-        const clean = String(s || '').trim();
+        const clean = String(s || '').trim().toUpperCase();
         if (clean) invRefs.add(clean);
       });
     } else if (typeof extraNos === 'string' && extraNos.trim()) {
-      extraNos.split(',').map((s) => s.trim()).filter(Boolean).forEach((invNo) => invRefs.add(invNo));
+      extraNos
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean)
+        .forEach((invNo) => invRefs.add(invNo));
     }
     invRefs.forEach((invNo) => {
       txLinkedInvSet.add(invNo);
@@ -433,7 +462,7 @@ function getLedgerDatasetIndex(params: {
   const brokerAdvancesByKey = new Map<string, PayeeAdvanceBucketItem[]>();
   const driverAdvancesByKey = new Map<string, PayeeAdvanceBucketItem[]>();
 
-  for (const lh of params.lorryHires) {
+  for (const lh of params.lorryHires || []) {
     pushBucket(lhByCnNo, String(lh.cnNo || '').trim().toUpperCase(), lh);
     pushBucket(lhByBroker, normKey(lh.brokerName), lh);
     (lh.additionalBrokers || []).forEach((ab) => pushBucket(lhByBroker, normKey(ab.name), lh));
@@ -458,7 +487,7 @@ function getLedgerDatasetIndex(params: {
   }
 
   const scByStaff = new Map<string, StaffCommissionEntry[]>();
-  for (const sc of params.staffCommissions) {
+  for (const sc of params.staffCommissions || []) {
     pushBucket(scByStaff, normKey(sc.staffName), sc);
   }
 
@@ -640,30 +669,31 @@ export function computeTallyRoleLedger(params: {
         totalGrossAmount = roundPaise(totalGrossAmount + grand);
       }
 
+      const invKey = String(inv.invoiceNo || '').trim().toUpperCase();
       const advAmt = roundPaise(Number(inv.advanceReceived || 0));
       const paidAmt = roundPaise(Number(inv.paidAmount || 0));
       const invTdsAmt = roundPaise(Number(inv.tdsAmount || 0));
-      if (paidAmt > 0 && !idx.txLinkedInvSet.has(inv.invoiceNo)) {
-        const coveredByBr = idx.brMatchedInvSet.has(inv.invoiceNo);
+      const directRecAmt = paidAmt > 0 ? paidAmt : advAmt;
+      if (directRecAmt > 0 && !idx.txLinkedInvSet.has(invKey)) {
+        const coveredByBr = idx.brMatchedInvSet.has(invKey);
         if (!coveredByBr) {
-          const recAmt = paidAmt > 0 ? paidAmt : advAmt;
           rawItems.push({
             id: `inv_pay_${inv.id}`,
             date: inv.invoiceDate || todayISO(),
             particulars: `${inv.fullPaymentMode || inv.advanceMode || 'NEFT'} Bill Receipt (${inv.invoiceNo})`,
-            narration: `Being ${inv.fullPaymentMode || inv.advanceMode || 'NEFT'} receipt of Rs.${formatINR(recAmt)} recorded against Bill ${inv.invoiceNo}.`,
+            narration: `Being ${inv.fullPaymentMode || inv.advanceMode || 'NEFT'} receipt of Rs.${formatINR(directRecAmt)} recorded against Bill ${inv.invoiceNo}.`,
             voucherType: 'Receipt',
             voucherNo: `REC-${inv.invoiceNo}`,
             debit: 0,
-            credit: recAmt,
+            credit: directRecAmt,
           });
-          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + paidAmt);
+          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + directRecAmt);
         }
       }
       if (
         invTdsAmt > 0 &&
-        !idx.brTdsInvSet.has(inv.invoiceNo) &&
-        !idx.txTdsInvSet.has(inv.invoiceNo)
+        !idx.brTdsInvSet.has(invKey) &&
+        !idx.txTdsInvSet.has(invKey)
       ) {
         rawItems.push({
           id: `inv_tds_${inv.id}`,
@@ -682,7 +712,42 @@ export function computeTallyRoleLedger(params: {
 
     tripCount = Math.max(seenCnTrips.size, partyInvoices.length);
 
+    const partyIncomeTxs = (idx.txByParty.get(accountKey) || []).filter((t) => t.txType === 'Income');
+    const normRefVal = (s?: string) => String(s || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    const isCoveredByIncomeTx = (br: BankReceiptRecord): boolean => {
+      const brCr = roundPaise(Number(br.creditAmount || 0));
+      const brRefs = [br.utrNo, br.upiRefId, br.chequeNo, br.referenceNo]
+        .map(normRefVal)
+        .filter((r) => r.length >= 4);
+      const brInvTokens = new Set(
+        String(br.matchedInvoiceNo || '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      );
+      return partyIncomeTxs.some((tx) => {
+        const txAmt = roundPaise(Number(tx.amount || 0));
+        if (Math.abs(txAmt - brCr) > 0.5) return false;
+        const txRefs = [tx.utrNo, tx.upiRefId, tx.chequeNo, tx.referenceNo]
+          .map(normRefVal)
+          .filter((r) => r.length >= 4);
+        if (brRefs.length > 0 && txRefs.some((r) => brRefs.includes(r))) return true;
+        if ((br.receiptDate || '') === (tx.txDate || '')) {
+          const txInvTokens = String(tx.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean);
+          if (txInvTokens.some((invNo) => brInvTokens.has(invNo)) || brInvTokens.size === 0) {
+            return true;
+          }
+        }
+        return false;
+      });
+    };
+
     (idx.brByParty.get(accountKey) || []).forEach((br) => {
+      // Skip BankReceipt row if a matching Income voucher already exists in transactions (prevents 2x credit & 2x TDS)
+      if (isCoveredByIncomeTx(br)) return;
       const cr = roundPaise(Number(br.creditAmount || 0));
       const tds = roundPaise(Number(br.tdsAmount || 0));
       if (cr > 0) {
@@ -718,6 +783,7 @@ export function computeTallyRoleLedger(params: {
     });
 
     (idx.txByParty.get(accountKey) || []).forEach((tx) => {
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return;
       const amt = roundPaise(Number(tx.amount || 0));
       const tds = roundPaise(Number(tx.tdsAmount || 0));
       if (amt <= 0 && tds <= 0) return;
@@ -778,15 +844,15 @@ export function computeTallyRoleLedger(params: {
     matchedHires.forEach((lh) => {
       const hireBase = roundPaise(
         Number(lh.hireAmount || 0) +
-          Number(lh.loadingCharge || 0) +
-          Number(lh.unloadingCharge || 0) +
-          Number(lh.parkingCharge || 0) +
-          Number(lh.kataCharge || 0) +
           Number(lh.detentionCharge || 0) +
           Number(lh.haltingCharge || 0)
       );
       const deductions = roundPaise(
-        Number(lh.shortageCharge || 0) +
+        Number(lh.loadingCharge || 0) +
+          Number(lh.unloadingCharge || 0) +
+          Number(lh.parkingCharge || 0) +
+          Number(lh.kataCharge || 0) +
+          Number(lh.shortageCharge || 0) +
           Number(lh.damageCharge || 0) +
           Number(lh.commissionAmount || 0)
       );
@@ -808,8 +874,8 @@ export function computeTallyRoleLedger(params: {
         rawItems.push({
           id: `lh_ded_${lh.id}`,
           date: lh.unloadingDate || lh.cnDate || todayISO(),
-          particulars: `Shortage / Damage Recovery (${lh.cnNo})`,
-          narration: `Being shortage/damage deduction of Rs.${formatINR(deductions)} recovered on CN ${lh.cnNo}.`,
+          particulars: `Trip / Shortage / Damage Deductions (${lh.cnNo})`,
+          narration: `Being trip & shortage/damage deductions of Rs.${formatINR(deductions)} recovered on CN ${lh.cnNo}.`,
           voucherType: 'Debit Note',
           voucherNo: `SHD-${lh.cnNo}`,
           debit: deductions,
@@ -866,6 +932,20 @@ export function computeTallyRoleLedger(params: {
           });
           totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + amt);
         });
+        const extraAdv = roundPaise(Number(lh.extraAdvanceAmt || 0));
+        if (extraAdv > 0) {
+          rawItems.push({
+            id: `lh_adv_extra_${lh.id}`,
+            date: lh.advExDate || lh.cnDate || todayISO(),
+            particulars: `Extra Lorry Advance Paid · ${lh.truckNo}`,
+            narration: `Being extra advance Rs.${formatINR(extraAdv)} paid against CN ${lh.cnNo}.`,
+            voucherType: 'Payment',
+            voucherNo: `EADV-${lh.cnNo}`,
+            debit: extraAdv,
+            credit: 0,
+          });
+          totalAdvanceOrPaid = roundPaise(totalAdvanceOrPaid + extraAdv);
+        }
       } else {
         const advTotal = roundPaise(
           Number(lh.advancePaid || 0) + Number(lh.extraAdvanceAmt || 0)
@@ -951,9 +1031,27 @@ export function computeTallyRoleLedger(params: {
       });
     }
 
+    const settledCnSet = new Set(
+      matchedHires
+        .filter(
+          (lh) =>
+            Boolean(lh.balancePaid) ||
+            roundPaise(Number(lh.balancePaidAmt || 0)) > 0 ||
+            (Array.isArray(lh.payInstallments) && lh.payInstallments.length > 0)
+        )
+        .map((lh) => String(lh.cnNo || '').trim().toUpperCase())
+        .filter(Boolean)
+    );
+
     (idx.txByParty.get(accountKey) || []).forEach((tx) => {
       const amt = roundPaise(Number(tx.amount || 0));
       if (amt <= 0) return;
+      const isAutoReleaseTx =
+        tx.txType === 'Expense' &&
+        tx.ledgerAccount === 'Lorry Hire Payable A/c' &&
+        (Boolean(tx.linkedCnNo) || /^LH-/i.test(tx.txCode || ''));
+      const txCnKey = String(tx.linkedCnNo || '').trim().toUpperCase();
+      if (isAutoReleaseTx && txCnKey && settledCnSet.has(txCnKey)) return;
       const isReceipt = tx.txType === 'Income';
       rawItems.push({
         id: `tx_rel_${tx.id}`,
@@ -1142,6 +1240,7 @@ export function computeTallyRoleLedger(params: {
     );
 
     (idx.txByParty.get(accountKey) || []).forEach((tx) => {
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return;
       const amt = roundPaise(Number(tx.amount || 0));
       if (amt <= 0) return;
       const isReceipt = tx.txType === 'Income';
@@ -1735,33 +1834,49 @@ export function computeStaffDualLedgers(params: {
     .filter((sc) => matchesEntityName(sc.staffName, staffName) && (sc.entryType === 'Commission' || sc.entryType === 'Paid'))
     .sort((a, b) => (a.entryDate || '').localeCompare(b.entryDate || ''));
 
-  let runningCommBal = 0;
-  const commissionRows = allStaffComm
-    .filter((sc) => (!dateFrom || (sc.entryDate || '') >= dateFrom) && (!dateTo || (sc.entryDate || '') <= dateTo))
-    .map((sc) => {
-      const earned =
-        sc.entryType === 'Commission'
-          ? roundPaise(Number(sc.amount || 0) + Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0))
+  const calcCommEarnedPaid = (sc: StaffCommissionEntry) => {
+    const earned =
+      sc.entryType === 'Commission'
+        ? roundPaise(Number(sc.amount || 0) + Number(sc.travellingAmt || 0) + Number(sc.miscAmt || 0))
+        : 0;
+    const paidSettled =
+      sc.entryType === 'Paid'
+        ? roundPaise(Number(sc.amount || 0) > 0 ? Number(sc.amount || 0) : Number(sc.monthlyPaidAmount || 0))
+        : sc.payCategory !== 'Salary'
+          ? roundPaise(Number(sc.monthlyPaidAmount || 0))
           : 0;
-      const paidSettled =
-        sc.entryType === 'Paid'
-          ? roundPaise(Number(sc.amount || 0) > 0 ? Number(sc.amount || 0) : Number(sc.monthlyPaidAmount || 0))
-          : sc.payCategory !== 'Salary'
-            ? roundPaise(Number(sc.monthlyPaidAmount || 0))
-            : 0;
+    return { earned, paidSettled };
+  };
+
+  let runningCommBal = 0;
+  const visibleStaffComm: StaffCommissionEntry[] = [];
+  for (const sc of allStaffComm) {
+    const d = sc.entryDate || '';
+    if (dateFrom && d && d < dateFrom) {
+      const { earned, paidSettled } = calcCommEarnedPaid(sc);
       runningCommBal = roundPaise(runningCommBal + earned - paidSettled);
-      return {
-        id: sc.id,
-        date: sc.entryDate || todayISO(),
-        challanNo: sc.challanNo || '-',
-        truckNo: sc.truckNo || '-',
-        wheelType: sc.wheelType || '-',
-        earned,
-        paidSettled,
-        balanceDue: runningCommBal,
-        remarks: sc.remarks || sc.payCategory || sc.entryType,
-      };
-    });
+    } else if (dateTo && d && d > dateTo) {
+      continue;
+    } else {
+      visibleStaffComm.push(sc);
+    }
+  }
+
+  const commissionRows = visibleStaffComm.map((sc) => {
+    const { earned, paidSettled } = calcCommEarnedPaid(sc);
+    runningCommBal = roundPaise(runningCommBal + earned - paidSettled);
+    return {
+      id: sc.id,
+      date: sc.entryDate || todayISO(),
+      challanNo: sc.challanNo || '-',
+      truckNo: sc.truckNo || '-',
+      wheelType: sc.wheelType || '-',
+      earned,
+      paidSettled,
+      balanceDue: runningCommBal,
+      remarks: sc.remarks || sc.payCategory || sc.entryType,
+    };
+  });
 
   const calcSpan = (months: number) => {
     const end = new Date(todayISO() + 'T00:00:00');
@@ -1883,36 +1998,39 @@ export function computeBrokerTripSheet(params: {
     const hireAmount = roundPaise(Number(lh.hireAmount || 0));
     const advancePaid = roundPaise(Number(lh.advancePaid || 0) + Number(lh.extraAdvanceAmt || 0));
     const detentionExtra = roundPaise(
-      Number(lh.detentionCharge || 0) +
-        Number(lh.haltingCharge || 0) +
-        Number(lh.loadingCharge || 0) +
+      Number(lh.detentionCharge || 0) + Number(lh.haltingCharge || 0)
+    );
+    const tdsAmount = roundPaise(Number(lh.tdsAmount || lh.payTdsAmt || 0));
+    const deductions = roundPaise(
+      Number(lh.loadingCharge || 0) +
         Number(lh.unloadingCharge || 0) +
         Number(lh.parkingCharge || 0) +
-        Number(lh.kataCharge || 0)
-    );
-    const tdsAmount = roundPaise(Number(lh.tdsAmount || 0));
-    const deductions = roundPaise(
-      Number(lh.shortageCharge || 0) +
+        Number(lh.kataCharge || 0) +
+        Number(lh.shortageCharge || 0) +
         Number(lh.damageCharge || 0) +
         Number(lh.commissionAmount || 0)
     );
     const computedBal = roundPaise(
       Math.max(0, hireAmount + detentionExtra - advancePaid - tdsAmount - deductions)
     );
-    const balancePayable = lh.balancePayable != null ? roundPaise(Number(lh.balancePayable)) : computedBal;
     const paidSettled = roundPaise(Number(lh.balancePaidAmt || 0));
+    const rowPendingFromRaw = Math.max(0, roundPaise(computedBal - paidSettled));
+    const storedBal = lh.balancePayable != null ? roundPaise(Math.max(0, Number(lh.balancePayable))) : null;
+    const balancePayable = storedBal != null && paidSettled > 0 && Math.abs(storedBal - rowPendingFromRaw) <= 1
+      ? storedBal
+      : rowPendingFromRaw;
     const isPaidLocked = Boolean(lh.balancePaid || (balancePayable <= 0 && hireAmount > 0));
 
     totalHire = roundPaise(totalHire + hireAmount);
     totalAdvance = roundPaise(totalAdvance + advancePaid);
     totalTds = roundPaise(totalTds + tdsAmount);
-    totalNetPayable = roundPaise(totalNetPayable + balancePayable);
+    totalNetPayable = roundPaise(totalNetPayable + computedBal);
     const rowPaidOut = isPaidLocked
       ? paidSettled > 0
         ? paidSettled
-        : balancePayable
+        : computedBal
       : paidSettled;
-    const rowPending = isPaidLocked ? 0 : Math.max(0, roundPaise(balancePayable - paidSettled));
+    const rowPending = isPaidLocked ? 0 : balancePayable;
     if (isPaidLocked) {
       paidLockedCount += 1;
       totalPaidOut = roundPaise(totalPaidOut + rowPaidOut);

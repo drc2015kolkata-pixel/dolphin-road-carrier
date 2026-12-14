@@ -397,6 +397,12 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
 
   const handleMarkBrokerTripPaid = async (hire: LorryHire) => {
     if (hire.balancePaid) return;
+    if (!hire.podReceived || !hire.podReceiveDate || hire.podReceiveDate.length < 8 || !hire.podFileName) {
+      setStatusMsg(
+        `POD Lock Active for CN ${hire.cnNo}: Signed POD upload and POD Receive Date are mandatory before marking Paid.`
+      );
+      return;
+    }
     setSaving(true);
     try {
       await upsertDocument(
@@ -404,12 +410,14 @@ export const RoleTallyLedgersModule: React.FC<RoleTallyLedgersModuleProps> = ({
         hire.id,
         {
           balancePaid: true,
-          balancePaidAmt: hire.balancePayable,
+          balancePaidAmt: roundPaise(Number(hire.balancePaidAmt || 0) + Number(hire.balancePayable || 0)),
           balancePaidDate: todayISO(),
+          balancePayable: 0,
+          paymentDueAmt: 0,
           paymentMode: hire.paymentMode || 'Bank Transfer',
           ownerUid,
         },
-        true
+        false
       );
       setStatusMsg(`Marked CN ${hire.cnNo} (${hire.truckNo}) as PAID & Auto-Locked!`);
     } catch (err) {

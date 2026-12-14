@@ -26,7 +26,13 @@ import {
   Invoice,
   LorryHire,
 } from '../types/erp';
-import { formatDateDDMMYYYY, makeSafeDocId, normalizeFyLabel, todayISO } from '../lib/formatters';
+import {
+  formatDateDDMMYYYY,
+  makeSafeDocId,
+  normalizeFyLabel,
+  resolveSaveFinancialYear,
+  todayISO,
+} from '../lib/formatters';
 import { validateSafeUploadFile } from '../lib/gstinValidator';
 import {
   autoRotateAndCompressImage,
@@ -619,22 +625,27 @@ export const UniversalPodScannerPage: React.FC<UniversalPodScannerPageProps> = (
         savedTargetMsg = `POD saved & linked to CN ${targetHire.cnNo}`;
       } else if (cnNo.trim() || truckNo.trim()) {
         const newHireId = makeSafeDocId('lh_pod');
+        const cnDateForFy = matchedCnObj?.cnDate || podDate;
+        const vehicleFallbackHire = (matchedCnObj?.multiVehicleRows || []).reduce(
+          (sum, row) => sum + Number(row.hireAmount || 0),
+          0
+        );
         await upsertDocument(
           'lorry_hires',
           newHireId,
           {
             cnNo: (cnNo.trim() || `POD-${todayISO()}`).slice(0, 40),
-            cnDate: matchedCnObj?.cnDate || podDate,
-            financialYear: normalizeFyLabel(activeFy),
+            cnDate: cnDateForFy,
+            financialYear: resolveSaveFinancialYear(activeFy, cnDateForFy),
             division: businessMode,
             truckNo: (truckNo.trim() || matchedCnObj?.truckNo || 'TRUCK').toUpperCase().slice(0, 24),
             ownerName: matchedCnObj?.ownerName || '',
             brokerName: matchedCnObj?.brokerName || '',
             fromCity: matchedCnObj?.fromCity || '',
             toCity: matchedCnObj?.toCity || '',
-            hireAmount: Number(matchedCnObj?.totalFreight || 0),
+            hireAmount: vehicleFallbackHire,
             advancePaid: 0,
-            balancePayable: Number(matchedCnObj?.totalFreight || 0),
+            balancePayable: vehicleFallbackHire,
             podReceived: true,
             podReceiveDate: podDate,
             podFileName: pdf.fileName,

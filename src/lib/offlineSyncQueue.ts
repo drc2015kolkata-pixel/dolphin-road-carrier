@@ -23,6 +23,18 @@ export interface OfflineSyncSnapshot {
 const QUEUE_STORAGE_KEY = 'drc_erp_offline_sync_queue_v1';
 const LAST_SYNC_STORAGE_KEY = 'drc_erp_last_sync_ts_v1';
 
+let offlineAuthHeadersProvider: ((extra?: Record<string, string>) => Record<string, string>) | null = null;
+
+export function registerOfflineQueueAuthHeadersProvider(
+  provider: (extra?: Record<string, string>) => Record<string, string>
+): void {
+  offlineAuthHeadersProvider = provider;
+}
+
+function buildOfflineHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return offlineAuthHeadersProvider ? offlineAuthHeadersProvider(extra) : { ...extra };
+}
+
 type SyncListener = (snapshot: OfflineSyncSnapshot) => void;
 const listeners = new Set<SyncListener>();
 
@@ -173,7 +185,8 @@ export async function flushOfflineSyncQueue(): Promise<{
       if (item.opType === 'upsert') {
         res = await fetch('/api/erp/upsert', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: buildOfflineHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             collection: item.collectionName,
             id: item.docId,
@@ -184,7 +197,8 @@ export async function flushOfflineSyncQueue(): Promise<{
       } else if (item.opType === 'bulk-upsert') {
         res = await fetch('/api/erp/bulk-upsert', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: buildOfflineHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             collection: item.collectionName,
             items: item.items || [],
@@ -193,7 +207,8 @@ export async function flushOfflineSyncQueue(): Promise<{
       } else if (item.opType === 'delete') {
         res = await fetch('/api/erp/delete', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: buildOfflineHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             collection: item.collectionName,
             id: item.docId,
@@ -202,7 +217,8 @@ export async function flushOfflineSyncQueue(): Promise<{
       } else {
         res = await fetch('/api/erp/settings', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          headers: buildOfflineHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             settingId: item.docId || 'company',
             payload: item.payload || {},
@@ -213,7 +229,7 @@ export async function flushOfflineSyncQueue(): Promise<{
       const contentType = res.headers.get('content-type') || '';
       const isStaticHostNonApi =
         (res.status === 404 || res.status === 405) && !contentType.includes('application/json');
-      if (!res.ok && res.status >= 500) {
+      if (!res.ok && (res.status === 401 || res.status >= 500)) {
         throw new Error(`Server unavailable (${res.status})`);
       }
       if (isStaticHostNonApi) {

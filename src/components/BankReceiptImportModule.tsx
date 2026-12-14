@@ -41,6 +41,11 @@ import {
   formatReferenceChain,
 } from '../lib/paymentNarration';
 import {
+  extractCreditReceiptsFromRows,
+  parseBankCreditAlertText,
+  type ParsedSmsCreditDraft,
+} from '../lib/bankReceiptParser';
+import {
   downloadPdfDirect,
   GeneratedPdfResult,
   generateFoxproStatementPDF,
@@ -87,349 +92,11 @@ interface BankReceiptImportModuleProps {
   onOpenPreview: (pdf: GeneratedPdfResult) => void;
 }
 
-function parseNumericAmount(raw: unknown): number {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
-  const cleaned = String(raw || '')
-    .replace(/,/g, '')
-    .replace(/[^\d.-]/g, '')
-    .trim();
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? Math.abs(num) : 0;
-}
-
-function normalizeStatementDate(raw: unknown): string {
-  const s = String(raw || '').trim();
-  if (!s) return new Date().toISOString().slice(0, 10);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  const ddmmyyyy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-  if (ddmmyyyy) {
-    const d = ddmmyyyy[1].padStart(2, '0');
-    const m = ddmmyyyy[2].padStart(2, '0');
-    const y = ddmmyyyy[3].length === 2 ? `20${ddmmyyyy[3]}` : ddmmyyyy[3];
-    return `${y}-${m}-${d}`;
-  }
-  const dt = new Date(s);
-  return Number.isFinite(dt.getTime()) ? dt.toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10);
-}
-
-export function extractCreditReceiptsFromRows(params: {
-  rows: Array<Record<string, unknown>>;
-  invoices: Invoice[];
-  activeFy: string;
-  bankAccountName: string;
-  sourceFileName: string;
-  branchCode: string;
-  staffCode: string;
-  ownerUid: string;
-}): BankReceiptRecord[] {
-  const results: BankReceiptRecord[] = [];
-  const fyInvoices = params.invoices.filter((inv) =>
-    matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, params.activeFy)
-  );
-
-  params.rows.forEach((row, idx) => {
-    const entries = Object.entries(row).map(([k, v]) => [k.toLowerCase().trim(), v] as const);
-    const findVal = (patterns: RegExp[]): unknown => {
-      for (const p of patterns) {
-        const hit = entries.find(([k]) => p.test(k));
-        if (hit && hit[1] !== undefined && hit[1] !== null && String(hit[1]).trim() !== '') {
-          return hit[1];
-        }
-      }
-      return undefined;
-    };
-
-    const debitAmt = parseNumericAmount(
-      findVal([/debit/, /withdrawal/, /dr\s*amt/, /\bdr\b/])
-    );
-    let creditAmt = parseNumericAmount(
-      findVal([/credit/, /deposit/, /cr\s*amt/, /\bcr\b/, /receipt/])
-    );
-
-    const drCrFlag = String(findVal([/type/, /dr\/cr/, /cr\/dr/]) || '').trim().toUpperCase();
-    const genericAmt = parseNumericAmount(findVal([/amount/, /amt/]));
-
-    if (creditAmt <= 0 && genericAmt > 0 && /^(CR|CREDIT|C)$/.test(drCrFlag)) {
-      creditAmt = genericAmt;
-    }
-
-    // STRICT BANK RECEIPT RULE: Skip all Debit / Expense / Withdrawal rows completely
-    if (creditAmt <= 0 || (debitAmt > 0 && creditAmt === 0) || /^(DR|DEBIT|D)$/.test(drCrFlag)) {
-      return;
-    }
-
-    const description = String(
-      findVal([/narration/, /particulars/, /description/, /remarks/, /details/]) || ''
-    ).trim();
-    const rawRefCol = String(
-      findVal([/chq/, /cheque/, /utr/, /upi/, /ref/, /instrument/]) || ''
-    ).trim();
-    const rawModeCol = String(findVal([/mode/, /channel/]) || '').trim();
-    const explicitUpi = String(findVal([/upi\s*ref/, /upi\s*id/]) || '').trim();
-    const explicitUtr = String(findVal([/\butr\b/]) || '').trim();
-    const explicitCheque = String(findVal([/chq/, /cheque/]) || '').trim();
-
-    const meta = extractPaymentMetadata({
-      description,
-      referenceNo: rawRefCol,
-      rawMode: rawModeCol,
-    });
-    const upiRefId = explicitUpi || meta.upiRefId;
-    const utrNo = explicitUtr || meta.utrNo;
-    const chequeNo = explicitCheque || meta.chequeNo;
-    const referenceNo = meta.primaryReferenceNo || rawRefCol || `UTR-${idx + 1}`;
-
-    const rawPartyHint = String(findVal([/party/, /payer/, /customer/]) || '').trim();
-    const receiptDate = normalizeStatementDate(
-      findVal([/date/, /txn\s*date/, /value\s*date/])
-    );
-
-    const combinedText = `${rawPartyHint} ${description} ${referenceNo}`.toLowerCase();
-
-    // Auto-match Invoice by Party Name / Invoice No / Reference / Unpaid Amount (prioritize unpaid/partial bills)
-    const prioritizedInvoices = [
-      ...fyInvoices.filter((inv) => inv.status !== 'Paid'),
-      ...fyInvoices.filter((inv) => inv.status === 'Paid'),
-    ];
-    let matchedInv: Invoice | undefined;
-    for (const inv of prioritizedInvoices) {
-      const invNoClean = (inv.invoiceNo || '').toLowerCase();
-      const partyTokens = (inv.partyName || '')
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((w) => w.length >= 4);
-      const pending = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
-
-      if (invNoClean && combinedText.includes(invNoClean)) {
-        matchedInv = inv;
-        break;
-      }
-      if (partyTokens.some((tok) => combinedText.includes(tok))) {
-        matchedInv = inv;
-        break;
-      }
-      if (pending > 0 && Math.abs(pending - creditAmt) <= pending * 0.025) {
-        matchedInv = inv;
-        break;
-      }
-    }
-
-    // Auto 194C TDS Detection: if matched bill unpaid ~ creditAmt + 1% or 2% TDS
-    let tdsRatePct = 0;
-    let tdsAmount = 0;
-    let billAmount = matchedInv ? Number(matchedInv.grandTotal || 0) : creditAmt;
-    if (matchedInv) {
-      const pending = Math.max(0, Number(matchedInv.grandTotal || 0) - Number(matchedInv.paidAmount || 0));
-      if (pending > creditAmt) {
-        const diff = Math.round(pending - creditAmt);
-        const pct = Math.round((diff / Math.max(1, pending)) * 1000) / 10;
-        if (pct >= 0.8 && pct <= 2.3) {
-          tdsRatePct = pct;
-          tdsAmount = diff;
-        }
-      }
-    }
-    const grossSettled = creditAmt + tdsAmount;
-    const balanceRemaining = matchedInv
-      ? Math.max(0, Number(matchedInv.grandTotal || 0) - Number(matchedInv.paidAmount || 0) - grossSettled)
-      : 0;
-
-    const resolvedPartyName =
-      matchedInv?.partyName ||
-      rawPartyHint ||
-      (description.split(/[\/\-]/)[0] || 'Unmatched Party').trim().slice(0, 50);
-
-    const narration = buildAutomaticNarration({
-      txType: 'Income',
-      partyName: resolvedPartyName,
-      amount: creditAmt,
-      paymentMode: meta.paymentMode,
-      upiRefId,
-      utrNo,
-      chequeNo,
-      referenceNo,
-      linkedInvoiceNo: matchedInv?.invoiceNo,
-      bankAccountName: params.bankAccountName,
-      tdsAmount,
-    });
-
-    results.push({
-      id: `brec_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-      financialYear: resolveSaveFinancialYear(params.activeFy, receiptDate),
-      receiptDate,
-      bankAccountName: params.bankAccountName,
-      partyName: resolvedPartyName,
-      paymentMode: meta.paymentMode,
-      referenceNo,
-      upiRefId,
-      utrNo,
-      chequeNo,
-      narration,
-      description,
-      creditAmount: creditAmt,
-      tdsRatePct,
-      tdsAmount,
-      grossSettled,
-      matchedInvoiceId: matchedInv?.id,
-      matchedInvoiceNo: matchedInv?.invoiceNo,
-      billAmount,
-      balanceRemaining,
-      appliedToInvoice: false,
-      sourceFileName: params.sourceFileName,
-      branchCode: params.branchCode,
-      createdByStaff: params.staffCode,
-      ownerUid: params.ownerUid,
-    });
-  });
-
-  return results;
-}
-
-const MONTH_ABBR: Record<string, string> = {
-  jan: '01',
-  feb: '02',
-  mar: '03',
-  apr: '04',
-  may: '05',
-  jun: '06',
-  jul: '07',
-  aug: '08',
-  sep: '09',
-  oct: '10',
-  nov: '11',
-  dec: '12',
+export {
+  extractCreditReceiptsFromRows,
+  parseBankCreditAlertText,
+  type ParsedSmsCreditDraft,
 };
-
-export interface ParsedSmsCreditDraft {
-  receiptDate: string;
-  creditAmount: number;
-  partyName: string;
-  paymentMode: string;
-  utrNo: string;
-  upiRefId: string;
-  chequeNo: string;
-  matchedInvoiceId: string;
-  matchedInvoiceIds: string[];
-  tdsAmount: number;
-  looksLikeDebit: boolean;
-}
-
-export function parseBankCreditAlertText(
-  rawText: string,
-  invoices: Invoice[],
-  activeFy: string
-): ParsedSmsCreditDraft {
-  const text = String(rawText || '').trim();
-  const looksLikeDebit =
-    /\b(debited|withdrawn|paid\s+to|dr\b|spent)\b/i.test(text) &&
-    !/\b(credited|received|deposited|cr\b)\b/i.test(text);
-
-  // Extract 2-decimal paise amount (e.g. INR 1,01,150.50 | Rs. 45000.00 | ₹25,400.75)
-  let creditAmount = 0;
-  const amtMatches = [
-    ...text.matchAll(
-      /(?:INR|Rs\.?|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)|(?:credited\s*(?:with|by|for)?\s*(?:INR|Rs\.?|₹)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?))/gi
-    ),
-  ];
-  for (const m of amtMatches) {
-    const rawNum = (m[1] || m[2] || '').replace(/,/g, '');
-    const n = Math.round(Number(rawNum) * 100) / 100;
-    if (Number.isFinite(n) && n > 0) {
-      creditAmount = n;
-      break;
-    }
-  }
-
-  // Extract Date
-  let receiptDate = todayISO();
-  const isoHit = text.match(/\b(20\d{2})[\/\-](\d{1,2})[\/\-](\d{1,2})\b/);
-  const dmyHit = text.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})\b/);
-  const dMonHit = text.match(/\b(\d{1,2})[\s\-]([A-Za-z]{3})[\s\-]?(\d{2,4})\b/);
-  if (isoHit) {
-    receiptDate = `${isoHit[1]}-${isoHit[2].padStart(2, '0')}-${isoHit[3].padStart(2, '0')}`;
-  } else if (dmyHit) {
-    const y = dmyHit[3].length === 2 ? `20${dmyHit[3]}` : dmyHit[3];
-    receiptDate = `${y}-${dmyHit[2].padStart(2, '0')}-${dmyHit[1].padStart(2, '0')}`;
-  } else if (dMonHit) {
-    const mon = MONTH_ABBR[dMonHit[2].toLowerCase()];
-    if (mon) {
-      const y = dMonHit[3].length === 2 ? `20${dMonHit[3]}` : dMonHit[3];
-      receiptDate = `${y}-${mon}-${dMonHit[1].padStart(2, '0')}`;
-    }
-  }
-
-  const meta = extractPaymentMetadata({ description: text, referenceNo: text });
-  const utrMatch = text.match(/(?:UTR(?:\s*No\.?)?|Ref(?:\s*No\.?)?|IMPS\s*Ref)[:\s#-]*([A-Z0-9]{6,26})/i);
-  const utrNo = meta.utrNo || (utrMatch ? utrMatch[1].toUpperCase() : '');
-
-  // Extract Party hint after "from" / "by"
-  let partyHint = '';
-  const fromMatch = text.match(
-    /(?:received\s+from|credited\s+by|from|by\s+party)\s+([A-Za-z0-9 &.,()\/-]{3,50}?)(?=\s+(?:via|on|ref|utr|upi|imps|neft|rtgs|info|a\/c|bal|avail|$))/i
-  );
-  if (fromMatch && fromMatch[1]) {
-    partyHint = fromMatch[1].replace(/[.,\s]+$/, '').trim();
-  }
-
-  const fyInvoices = invoices.filter((inv) =>
-    matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy)
-  );
-  const searchPool = [
-    ...fyInvoices.filter((inv) => inv.status !== 'Paid'),
-    ...fyInvoices.filter((inv) => inv.status === 'Paid'),
-  ];
-  const lowered = `${partyHint} ${text}`.toLowerCase();
-  let matchedInv: Invoice | undefined;
-  for (const inv of searchPool) {
-    const invNoClean = (inv.invoiceNo || '').toLowerCase();
-    const tokens = (inv.partyName || '')
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length >= 4);
-    const pending = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0));
-    if (invNoClean && lowered.includes(invNoClean)) {
-      matchedInv = inv;
-      break;
-    }
-    if (tokens.some((tok) => lowered.includes(tok))) {
-      matchedInv = inv;
-      break;
-    }
-    if (creditAmount > 0 && pending > 0 && Math.abs(pending - creditAmount) <= pending * 0.025) {
-      matchedInv = inv;
-      break;
-    }
-  }
-
-  let tdsAmount = 0;
-  if (matchedInv && creditAmount > 0) {
-    const pending = Math.max(
-      0,
-      Number(matchedInv.grandTotal || 0) - Number(matchedInv.paidAmount || 0)
-    );
-    if (pending > creditAmount) {
-      const diff = Math.round((pending - creditAmount) * 100) / 100;
-      const pct = (diff / Math.max(1, pending)) * 100;
-      if (pct >= 0.8 && pct <= 2.3) {
-        tdsAmount = diff;
-      }
-    }
-  }
-
-  return {
-    receiptDate,
-    creditAmount,
-    partyName: matchedInv?.partyName || partyHint || '',
-    paymentMode: meta.paymentMode || 'NEFT',
-    utrNo,
-    upiRefId: meta.upiRefId || '',
-    chequeNo: meta.chequeNo || '',
-    matchedInvoiceId: matchedInv?.id || '',
-    matchedInvoiceIds: matchedInv ? [matchedInv.id] : [],
-    tdsAmount,
-    looksLikeDebit,
-  };
-}
 
 export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = ({
   bankReceipts,
@@ -487,21 +154,32 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
     [bankReceipts, activeFy]
   );
 
-  const fyInvoices = useMemo(
+  const allFyFinalizedInvoices = useMemo(
     () =>
-      invoices.filter((i) =>
-        matchesSelectedFinancialYear(i.financialYear, i.invoiceDate, activeFy)
+      invoices.filter(
+        (i) =>
+          i.finalized !== false &&
+          matchesSelectedFinancialYear(i.financialYear, i.invoiceDate, activeFy)
       ),
     [invoices, activeFy]
   );
 
+  const fyInvoices = useMemo(
+    () => allFyFinalizedInvoices.filter((i) => i.docKind !== 'Credit Note'),
+    [allFyFinalizedInvoices]
+  );
+
   const bankKpis = useMemo(() => {
-    const totalBilled = fyInvoices.reduce((s, inv) => s + Number(inv.grandTotal || 0), 0);
+    const totalBilled = allFyFinalizedInvoices.reduce(
+      (s, inv) =>
+        s + (inv.docKind === 'Credit Note' ? -Number(inv.grandTotal || 0) : Number(inv.grandTotal || 0)),
+      0
+    );
     const totalReceived = fyReceipts.reduce((s, r) => s + Number(r.creditAmount || 0), 0);
     const totalTds = fyReceipts.reduce((s, r) => s + Number(r.tdsAmount || 0), 0);
     const netBalance = Math.max(0, totalBilled - totalReceived - totalTds);
     return { totalBilled, totalReceived, totalTds, netBalance };
-  }, [fyInvoices, fyReceipts]);
+  }, [allFyFinalizedInvoices, fyReceipts]);
 
   const handleFileUpload = async (file: File) => {
     if (readOnly) return;
@@ -628,35 +306,50 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
       let nextStatus: Invoice['status'] | undefined;
       let balanceRemaining = 0;
 
+      const fySave = resolveSaveFinancialYear(activeFy, smsDraft.receiptDate || todayISO());
+
       if (matchedList.length > 0) {
-        let remainingGross = grossSettled;
+        let remainingCash = netAmt;
+        let remainingTds = tdsAmt;
         let lastTotalRemaining = 0;
         for (const inv of matchedList) {
-          if (remainingGross <= 0) break;
           const total = Number(inv.grandTotal || 0);
-          const already = Number(inv.paidAmount || 0);
-          const invTds = Number(inv.tdsAmount || 0);
-          const due = Math.max(0, Math.round((total - already - invTds) * 100) / 100);
-          const applyHere = Math.min(due > 0 ? due : remainingGross, remainingGross);
-          const nextPaid = Math.min(total, Math.round((already + applyHere) * 100) / 100);
-          nextStatus = nextPaid + invTds >= total - 1 ? 'Paid' : 'Partial';
-          lastTotalRemaining += Math.max(0, Math.round((total - nextPaid - invTds) * 100) / 100);
+          const alreadyCash = Number(inv.paidAmount || 0);
+          const alreadyTds = Number(inv.tdsAmount || 0);
+          const due = Math.max(0, Math.round((total - alreadyCash - alreadyTds) * 100) / 100);
+          const allocTds =
+            remainingTds > 0 ? Math.min(due > 0 ? due : remainingTds, remainingTds) : 0;
+          const dueAfterTds = Math.max(0, Math.round((due - allocTds) * 100) / 100);
+          const allocCash =
+            remainingCash > 0 ? Math.min(dueAfterTds > 0 ? dueAfterTds : remainingCash, remainingCash) : 0;
+          if (allocCash <= 0 && allocTds <= 0) {
+            lastTotalRemaining += due;
+            continue;
+          }
+          const nextPaid = Math.min(total, Math.round((alreadyCash + allocCash) * 100) / 100);
+          const nextTds = Math.min(total, Math.round((alreadyTds + allocTds) * 100) / 100);
+          nextStatus = nextPaid + nextTds >= total - 1 ? 'Paid' : 'Partial';
+          lastTotalRemaining += Math.max(0, Math.round((total - nextPaid - nextTds) * 100) / 100);
           await upsertDocument(
             'invoices',
             inv.id,
             {
-              ...inv,
               paidAmount: nextPaid,
+              tdsAmount: nextTds,
               status: nextStatus,
             },
             false
           );
-          remainingGross = Math.max(0, Math.round((remainingGross - applyHere) * 100) / 100);
+          remainingCash = Math.max(0, Math.round((remainingCash - allocCash) * 100) / 100);
+          remainingTds = Math.max(0, Math.round((remainingTds - allocTds) * 100) / 100);
         }
         balanceRemaining = Math.round(lastTotalRemaining * 100) / 100;
       }
 
-      const linkedNosLabel = matchedList.map((i) => i.invoiceNo).join(', ');
+      const linkedNos = matchedList.map((i) => i.invoiceNo);
+      const linkedNosLabel = linkedNos.join(', ');
+      const linkedInvoiceNoSafe =
+        linkedNosLabel.length <= 40 ? linkedNosLabel : linkedNos[0]?.slice(0, 40) || '';
       const autoNarration = buildAutomaticNarration({
         txType: 'Income',
         partyName,
@@ -677,23 +370,24 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
         txId,
         {
           id: txId,
-          txCode: `SMS-${refPrimary}`,
-          txDate: smsDraft.receiptDate || todayISO(),
-          financialYear: activeFy,
+          txCode: `SMS-${refPrimary}`.slice(0, 32),
+          txDate: (smsDraft.receiptDate || todayISO()).slice(0, 20),
+          financialYear: fySave,
           txType: 'Income',
-          ledgerAccount: selectedBank,
-          partyName,
+          ledgerAccount: selectedBank.slice(0, 100),
+          partyName: partyName.slice(0, 180),
           amount: netAmt,
-          narration: autoNarration,
-          paymentMode: smsDraft.paymentMode || 'NEFT',
-          referenceNo: refPrimary,
-          upiRefId: smsDraft.upiRefId || '',
-          utrNo: smsDraft.utrNo || '',
-          chequeNo: smsDraft.chequeNo || '',
+          narration: autoNarration.slice(0, 300),
+          paymentMode: (smsDraft.paymentMode || 'NEFT').slice(0, 60),
+          referenceNo: refPrimary.slice(0, 80),
+          upiRefId: (smsDraft.upiRefId || '').slice(0, 80),
+          utrNo: (smsDraft.utrNo || '').slice(0, 80),
+          chequeNo: (smsDraft.chequeNo || '').slice(0, 40),
           tdsAmount: tdsAmt,
-          ...(linkedNosLabel ? { linkedInvoiceNo: linkedNosLabel, linkedInvoiceNos: matchedList.map((i) => i.invoiceNo) } : {}),
-          branchCode: currentBranchCode,
-          createdByStaff: currentStaffCode,
+          ...(linkedInvoiceNoSafe ? { linkedInvoiceNo: linkedInvoiceNoSafe } : {}),
+          ...(linkedNos.length > 0 ? { extra_data: { linkedInvoiceNos: linkedNos } } : {}),
+          branchCode: currentBranchCode.slice(0, 32),
+          createdByStaff: currentStaffCode.slice(0, 64),
           ownerUid,
         },
         true
@@ -705,28 +399,33 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
         recId,
         {
           id: recId,
-          financialYear: activeFy,
-          receiptDate: smsDraft.receiptDate || todayISO(),
-          bankAccountName: selectedBank,
-          partyName,
-          paymentMode: smsDraft.paymentMode || 'NEFT',
-          referenceNo: refPrimary,
-          upiRefId: smsDraft.upiRefId || '',
-          utrNo: smsDraft.utrNo || '',
-          chequeNo: smsDraft.chequeNo || '',
-          narration: autoNarration,
+          financialYear: fySave,
+          receiptDate: (smsDraft.receiptDate || todayISO()).slice(0, 20),
+          bankAccountName: selectedBank.slice(0, 120),
+          partyName: partyName.slice(0, 180),
+          paymentMode: (smsDraft.paymentMode || 'NEFT').slice(0, 60),
+          referenceNo: refPrimary.slice(0, 80),
+          upiRefId: (smsDraft.upiRefId || '').slice(0, 80),
+          utrNo: (smsDraft.utrNo || '').slice(0, 80),
+          chequeNo: (smsDraft.chequeNo || '').slice(0, 40),
+          narration: autoNarration.slice(0, 300),
           description: smsAlertText.trim().slice(0, 240),
           creditAmount: netAmt,
           tdsRatePct: matchedInv && netAmt + tdsAmt > 0 ? Math.round((tdsAmt / (netAmt + tdsAmt)) * 1000) / 10 : 0,
           tdsAmount: tdsAmt,
           grossSettled,
-          ...(matchedInv ? { matchedInvoiceId: matchedInv.id, matchedInvoiceNo: linkedNosLabel, matchedInvoiceIds: selectedInvIds, matchedInvoiceNos: matchedList.map((i) => i.invoiceNo) } : {}),
+          ...(matchedInv
+            ? {
+                matchedInvoiceId: matchedInv.id.slice(0, 128),
+                matchedInvoiceNo: (linkedNosLabel.length <= 60 ? linkedNosLabel : matchedInv.invoiceNo).slice(0, 60),
+              }
+            : {}),
           billAmount: matchedList.length > 0 ? matchedList.reduce((s, i) => s + Number(i.grandTotal || 0), 0) : netAmt,
           balanceRemaining,
           appliedToInvoice: matchedList.length > 0,
           sourceFileName: 'Smart_SMS_Email_Reader',
-          branchCode: currentBranchCode,
-          createdByStaff: currentStaffCode,
+          branchCode: currentBranchCode.slice(0, 32),
+          createdByStaff: currentStaffCode.slice(0, 64),
           ownerUid,
         },
         true
@@ -774,6 +473,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
           0,
           Number(matchedInv.grandTotal || 0) -
             Number(matchedInv.paidAmount || 0) -
+            Number(matchedInv.tdsAmount || 0) -
             next.grossSettled
         )
       : 0;
@@ -803,20 +503,23 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
     const inv = invoices.find((i) => i.id === rec.matchedInvoiceId);
     if (!inv) return;
 
-    const totalApplied = Number(rec.creditAmount || 0) + Number(rec.tdsAmount || 0);
+    const total = Number(inv.grandTotal || 0);
+    const cashAdd = Math.max(0, Number(rec.creditAmount || 0));
+    const tdsAdd = Math.max(0, Number(rec.tdsAmount || 0));
+    const nextTds = Math.min(total, Math.round((Number(inv.tdsAmount || 0) + tdsAdd) * 100) / 100);
     const nextPaid = Math.min(
-      Number(inv.grandTotal || 0),
-      Math.round((Number(inv.paidAmount || 0) + totalApplied) * 100) / 100
+      Math.max(0, Math.round((total - nextTds) * 100) / 100),
+      Math.round((Number(inv.paidAmount || 0) + cashAdd) * 100) / 100
     );
     const nextStatus: Invoice['status'] =
-      nextPaid >= Number(inv.grandTotal || 0) - 1 ? 'Paid' : 'Partial';
+      nextPaid + nextTds >= total - 1 ? 'Paid' : nextPaid + nextTds > 0.5 ? 'Partial' : 'Unpaid';
 
     await upsertDocument(
       'invoices',
       inv.id,
       {
-        ...inv,
         paidAmount: nextPaid,
+        tdsAmount: nextTds,
         status: nextStatus,
       },
       false
@@ -840,29 +543,30 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
         tdsAmount: rec.tdsAmount,
       });
 
-    const txId = `tx_bank_${Date.now()}`;
+    const txId = makeSafeDocId('tx_bank');
+    const fySave = resolveSaveFinancialYear(activeFy, rec.receiptDate);
     await upsertDocument(
       'transactions',
       txId,
       {
         id: txId,
-        txCode: `BNK-${refPrimary || rec.id.slice(-4)}`,
-        txDate: rec.receiptDate,
-        financialYear: activeFy,
+        txCode: `BNK-${refPrimary || rec.id.slice(-4)}`.slice(0, 32),
+        txDate: (rec.receiptDate || todayISO()).slice(0, 20),
+        financialYear: fySave,
         txType: 'Income',
-        ledgerAccount: rec.bankAccountName,
-        partyName: inv.partyName,
-        amount: rec.creditAmount,
-        narration: autoNarration,
-        paymentMode: txMode,
-        referenceNo: refPrimary,
-        upiRefId: rec.upiRefId || '',
-        utrNo: rec.utrNo || '',
-        chequeNo: rec.chequeNo || '',
-        tdsAmount: rec.tdsAmount || 0,
-        linkedInvoiceNo: inv.invoiceNo,
-        branchCode: currentBranchCode,
-        createdByStaff: currentStaffCode,
+        ledgerAccount: (rec.bankAccountName || 'Bank A/c').slice(0, 100),
+        partyName: inv.partyName.slice(0, 180),
+        amount: cashAdd,
+        narration: autoNarration.slice(0, 300),
+        paymentMode: txMode.slice(0, 60),
+        referenceNo: refPrimary.slice(0, 80),
+        upiRefId: (rec.upiRefId || '').slice(0, 80),
+        utrNo: (rec.utrNo || '').slice(0, 80),
+        chequeNo: (rec.chequeNo || '').slice(0, 40),
+        tdsAmount: tdsAdd,
+        linkedInvoiceNo: inv.invoiceNo.slice(0, 40),
+        branchCode: currentBranchCode.slice(0, 32),
+        createdByStaff: currentStaffCode.slice(0, 64),
         ownerUid,
       },
       true
@@ -872,10 +576,9 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
       'bank_receipts',
       rec.id,
       {
-        ...rec,
-        narration: autoNarration,
+        narration: autoNarration.slice(0, 300),
         appliedToInvoice: true,
-        balanceRemaining: Math.max(0, Number(inv.grandTotal || 0) - nextPaid),
+        balanceRemaining: Math.max(0, Math.round((total - nextPaid - nextTds) * 100) / 100),
       },
       false
     );
@@ -1256,7 +959,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
                 </div>
 
                 {/* Multi-Bill Settlement Checkboxes for SMS/Manual Receipt Voucher */}
-                {fyInvoices.filter((inv) => Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) > 0.5).length > 0 && (
+                {fyInvoices.filter((inv) => Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)) > 0.5).length > 0 && (
                   <div className="p-2 rounded bg-blue-50/70 border border-blue-200 space-y-1">
                     <div className="text-[11px] font-extrabold text-blue-950">
                       Multi-Bill Voucher Checkboxes ({(smsDraft.matchedInvoiceIds || []).length} Checked):
@@ -1264,7 +967,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
                     <div className="max-h-24 overflow-y-auto grid grid-cols-1 sm:grid-cols-3 gap-1">
                       {fyInvoices
                         .filter((inv) => {
-                          const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0));
+                          const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
                           if (due <= 0.5) return false;
                           if (!smsDraft.partyName.trim()) return true;
                           return inv.partyName.trim().toLowerCase() === smsDraft.partyName.trim().toLowerCase();
@@ -1272,7 +975,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
                         .slice(0, 18)
                         .map((inv) => {
                           const checked = (smsDraft.matchedInvoiceIds || []).includes(inv.id);
-                          const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0));
+                          const due = Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
                           return (
                             <label
                               key={inv.id}
@@ -1289,7 +992,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
                                     const nextIds = checked ? prev.filter((id) => id !== inv.id) : [...prev, inv.id];
                                     const nextInvs = fyInvoices.filter((i) => nextIds.includes(i.id));
                                     const sumDue = nextInvs.reduce(
-                                      (s, i) => s + Math.max(0, Number(i.grandTotal || 0) - Number(i.paidAmount || 0)),
+                                      (s, i) => s + Math.max(0, Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)),
                                       0
                                     );
                                     setSmsDraft({
@@ -1333,7 +1036,7 @@ export const BankReceiptImportModule: React.FC<BankReceiptImportModuleProps> = (
                         ...fyInvoices.map((inv) => ({
                           value: inv.id,
                           label: `${inv.invoiceNo} | ${inv.partyName} (Due ₹${formatINR(
-                            Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0))
+                            Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0))
                           )})`,
                         })),
                       ]}

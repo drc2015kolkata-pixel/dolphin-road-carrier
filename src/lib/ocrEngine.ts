@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import { getErpAuthHeaders } from './firestoreStore';
 
 export interface ScannedLRResult {
   cnNo?: string;
@@ -502,7 +503,8 @@ export async function scanPhysicalLR(
       onStatus?.('Analyzing handwritten & printed LR fields with AI High-Thinking Vision...');
       const resp = await fetch('/api/gemini/ocr-lr', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
@@ -659,7 +661,8 @@ export async function scanPODDocument(
       onStatus?.('Verifying receiver signature, challan date & shortage/breakage notes...');
       const resp = await fetch('/api/gemini/ocr-pod', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,
@@ -835,7 +838,8 @@ export async function extractKycFieldsFromDocument(params: {
       params.onStatus?.(`Extracting ${params.entityRole} KYC fields via AI...`);
       const resp = await fetch('/api/gemini/ocr-kyc', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           imageBase64: base64,
           mimeType,

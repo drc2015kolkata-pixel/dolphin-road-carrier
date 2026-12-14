@@ -976,6 +976,7 @@ export interface DropdownMasterConfig {
   plantCodes?: string[];
   accountGroups?: string[];
   invoiceDescriptions?: string[];
+  deletedDefaults?: Record<string, string[]>;
 }
 
 export interface CompanySettings {
@@ -1063,6 +1064,7 @@ export type SheetTabId =
   | 'reports'
   | 'mis'
   | 'backup'
+  | 'foxproMigration'
   | 'staffAccess'
   | 'settings'
   | 'guide'

@@ -38,6 +38,7 @@ import {
   formatDateHyphenDDMMYYYY,
   formatINR,
   normalizeFyLabel,
+  resolveSaveFinancialYear,
 } from '../lib/formatters';
 import { downloadNicPartBJson, getEwayBillExpiryState } from '../lib/ewayBillUtils';
 import {
@@ -551,7 +552,7 @@ export const LogisticsDocketManifestPanel: React.FC<LogisticsDocketManifestPanel
       const payload: Record<string, unknown> = {
         docketNo: docketNo.trim().toUpperCase(),
         docketDate,
-        financialYear: normalizeFyLabel(activeFy),
+        financialYear: resolveSaveFinancialYear(activeFy, docketDate),
         billedAtBranch: billedAtBranch.trim() || originBranch,
         originBranch,
         originPinCode: originPinCode.trim(),
@@ -651,6 +652,7 @@ export const LogisticsDocketManifestPanel: React.FC<LogisticsDocketManifestPanel
     setHamaliCharge(String(d.hamaliCharge || 0));
     setDoorCharge(String(d.doorCharge || 0));
     setReverseCharge(Boolean(d.reverseCharge));
+    setInterstateGst(Number(d.igstAmt || 0) > 0);
     setGstRate(String(d.gstRate || 5));
     setEwayBillNo(d.ewayBillNo || '');
     setEwayBillValidUpto(d.ewayBillValidUpto || '');
@@ -709,7 +711,7 @@ export const LogisticsDocketManifestPanel: React.FC<LogisticsDocketManifestPanel
         {
           manifestNo: manifestNo.trim().toUpperCase(),
           manifestDate,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, manifestDate),
           fromBranch: mnfFromBranch,
           toBranch: mnfToBranch,
           truckNo: mnfTruckNo.trim().toUpperCase(),
@@ -1546,10 +1548,28 @@ export const LogisticsDocketManifestPanel: React.FC<LogisticsDocketManifestPanel
                               onClick={() =>
                                 onShowConfirm({
                                   title: `Delete Docket ${d.docketNo}?`,
-                                  description: 'This removes the parcel docket from Logistics Division records.',
+                                  description: d.billed
+                                    ? `WARNING: Docket ${d.docketNo} is linked to Logistics Invoice ${d.invoiceId || 'Yes'}. Remove or unbill that invoice first if needed. Delete permanently?`
+                                    : 'This removes the parcel docket from Logistics Division records.',
                                   confirmLabel: 'Delete Docket',
                                   variant: 'danger',
-                                  onConfirm: () => removeDocument('logistics_dockets', d.id),
+                                  onConfirm: async () => {
+                                    if (d.manifestId) {
+                                      const linkedMnf = manifests.find((m) => m.id === d.manifestId);
+                                      if (linkedMnf) {
+                                        await upsertDocument(
+                                          'logistics_manifests',
+                                          linkedMnf.id,
+                                          {
+                                            docketIds: (linkedMnf.docketIds || []).filter((id) => id !== d.id),
+                                            docketNos: (linkedMnf.docketNos || []).filter((no) => no !== d.docketNo),
+                                          },
+                                          false
+                                        );
+                                      }
+                                    }
+                                    await removeDocument('logistics_dockets', d.id);
+                                  },
                                 })
                               }
                               className="p-1.5 rounded bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
@@ -1977,10 +1997,32 @@ export const LogisticsDocketManifestPanel: React.FC<LogisticsDocketManifestPanel
                             onClick={() =>
                               onShowConfirm({
                                 title: `Delete Manifest ${m.manifestNo}?`,
-                                description: 'Removes manifest record from Dispatch register.',
+                                description: 'Removes manifest record and returns undelivered bundled dockets to Origin Godown.',
                                 confirmLabel: 'Delete',
                                 variant: 'danger',
-                                onConfirm: () => removeDocument('logistics_manifests', m.id),
+                                onConfirm: async () => {
+                                  const linkedDockets = dockets.filter(
+                                    (d) => d.manifestId === m.id || (m.docketIds || []).includes(d.id)
+                                  );
+                                  for (const d of linkedDockets) {
+                                    await upsertDocument(
+                                      'logistics_dockets',
+                                      d.id,
+                                      {
+                                        manifestId: '',
+                                        manifestNo: '',
+                                        ...(d.stockStage !== 'Delivered'
+                                          ? {
+                                              stockStage: 'Origin Godown',
+                                              godownBranch: d.originBranch || m.fromBranch || originBranch,
+                                            }
+                                          : {}),
+                                      },
+                                      false
+                                    );
+                                  }
+                                  await removeDocument('logistics_manifests', m.id);
+                                },
                               })
                             }
                             className="p-1.5 rounded bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"

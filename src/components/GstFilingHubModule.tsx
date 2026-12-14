@@ -34,7 +34,7 @@ import {
   LogisticsInvoice,
   TransactionRecord,
 } from '../types/erp';
-import { formatDateDDMMYYYY, formatINR, todayISO } from '../lib/formatters';
+import { computeInvoiceExtrasTotal, formatDateDDMMYYYY, formatINR, todayISO } from '../lib/formatters';
 import {
   AccountantGstHsnRow,
   AccountantGstRcmRow,
@@ -103,6 +103,7 @@ interface NormalizedGstBill {
   igstAmt: number;
   totalTax: number;
   grandTotal: number;
+  pendingBalance: number;
   status: string;
   linkedDocNo?: string;
 }
@@ -198,6 +199,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     const out: NormalizedGstBill[] = [];
 
     invoices.forEach((inv) => {
+      if (inv.finalized === false) return;
       const rawDiv = String(inv.division || 'FTL').toUpperCase();
       const businessMode: BusinessMode =
         rawDiv === 'LOGISTICS' || rawDiv === 'PTL' || rawDiv === 'COURIER'
@@ -209,10 +211,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       const totalTax = roundPaise(inv.totalTax ?? cgst + sgst + igst);
       const grandTotal = roundPaise(inv.grandTotal);
       const chargesSum = roundPaise(
-        Number(inv.freightCharges || 0) +
-          Number(inv.detentionCharges || 0) +
-          Number(inv.unloadingCharges || 0) +
-          Number(inv.stCharges || 0)
+        Number(inv.freightCharges || 0) + computeInvoiceExtrasTotal(inv)
       );
       const taxableValue = roundPaise(
         chargesSum > 0 ? chargesSum : Math.max(0, grandTotal - totalTax)
@@ -223,6 +222,10 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
           : inv.docKind === 'Debit Note'
           ? 'Debit Note'
           : 'Tax Invoice';
+      const pendingBalance =
+        kind === 'Credit Note' || inv.status === 'Paid'
+          ? 0
+          : Math.max(0, roundPaise(grandTotal - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)));
 
       out.push({
         id: inv.id,
@@ -243,6 +246,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         igstAmt: igst,
         totalTax,
         grandTotal,
+        pendingBalance,
         status: inv.status,
         linkedDocNo: inv.againstInvoiceNo,
       });
@@ -258,11 +262,16 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       const taxableValue = roundPaise(
         Number(li.taxableAmount || 0) || Math.max(0, grandTotal - totalTax)
       );
+      const kind = li.docType || 'Tax Invoice';
+      const pendingBalance =
+        kind === 'Credit Note' || li.status === 'Paid'
+          ? 0
+          : Math.max(0, roundPaise(grandTotal - Number(li.paidAmount || 0)));
 
       out.push({
         id: li.id,
         businessMode: div,
-        docKind: li.docType || 'Tax Invoice',
+        docKind: kind,
         docNo: li.docNo,
         docDate: li.docDate,
         partyName: li.partyName,
@@ -278,6 +287,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         igstAmt: igst,
         totalTax,
         grandTotal,
+        pendingBalance,
         status: li.status,
         linkedDocNo: li.linkedDocNo,
       });
@@ -312,10 +322,11 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     });
   }, [allNormalizedBills, selectedMonth, selectedBusiness]);
 
-  // Purchase & Expense ITC Register (strictly excluding Lorry Hire register payouts)
+  // Purchase & Expense ITC Register (strictly excluding Lorry Hire register payouts & Contra transfers)
   const purchaseVouchers = useMemo(() => {
     return transactions.filter((tx) => {
       if (tx.txType !== 'Expense') return false;
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return false;
       if (selectedMonth !== 'ALL' && !(tx.txDate || '').startsWith(selectedMonth)) return false;
       if (isLorryHireLedger(tx)) return false;
       if (onlyTaggedItcPurchases && !isExplicitItcPurchase(tx)) return false;
@@ -326,6 +337,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
   const allOperatingExpensesForItr = useMemo(() => {
     return transactions.filter((tx) => {
       if (tx.txType !== 'Expense') return false;
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return false;
       if (selectedMonth !== 'ALL' && !(tx.txDate || '').startsWith(selectedMonth)) return false;
       return true;
     });
@@ -341,6 +353,9 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     let rcmNotionalTax5 = 0;
     let exportExemptTotal = 0;
     let creditNoteTotal = 0;
+    let debitNoteTotal = 0;
+    let pendingBillsTotal = 0;
+    let pendingBillsCount = 0;
     let grandTotal = 0;
 
     const byDivision: Record<BusinessMode, { count: number; taxable: number; tax: number; total: number }> = {
@@ -352,19 +367,26 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
 
     filteredBills.forEach((b) => {
       const sign = b.docKind === 'Credit Note' ? -1 : 1;
-      const isExport = /^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry || 'India');
+      const isExport = Boolean(b.billingCountry) && b.billingCountry.trim().toLowerCase() !== 'india';
       const isRcm =
         b.reverseCharge ||
         (b.totalTax === 0 && !isExport && (b.gstPaidBy === 'Consignee' || b.gstPaidBy === 'Consignor'));
 
       if (b.docKind === 'Credit Note') {
         creditNoteTotal = roundPaise(creditNoteTotal + b.grandTotal);
+      } else if (b.docKind === 'Debit Note') {
+        debitNoteTotal = roundPaise(debitNoteTotal + b.grandTotal);
+      }
+      if (b.docKind !== 'Credit Note' && b.status !== 'Paid' && b.pendingBalance > 0) {
+        pendingBillsCount += 1;
+        pendingBillsTotal = roundPaise(pendingBillsTotal + b.pendingBalance);
       }
 
       grandTotal = roundPaise(grandTotal + sign * b.grandTotal);
       byDivision[b.businessMode].count += 1;
       byDivision[b.businessMode].taxable = roundPaise(byDivision[b.businessMode].taxable + sign * b.taxableValue);
-      byDivision[b.businessMode].tax = roundPaise(byDivision[b.businessMode].tax + sign * b.totalTax);
+      const collectedTax = isExport || isRcm ? 0 : b.totalTax;
+      byDivision[b.businessMode].tax = roundPaise(byDivision[b.businessMode].tax + sign * collectedTax);
       byDivision[b.businessMode].total = roundPaise(byDivision[b.businessMode].total + sign * b.grandTotal);
 
       if (isExport) {
@@ -422,6 +444,9 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       rcmNotionalTax5,
       exportExemptTotal,
       creditNoteTotal,
+      debitNoteTotal,
+      pendingBillsTotal,
+      pendingBillsCount,
       grandTotal,
       purchaseGrossTotal,
       purchaseTaxableBase,
@@ -448,7 +473,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       (b) =>
         b.docKind === 'Tax Invoice' &&
         Boolean(b.partyGstin) &&
-        !/^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry)
+        (!b.billingCountry || b.billingCountry.trim().toLowerCase() === 'india')
     );
     const b2bRows: string[][] = b2bBills.map((b) => [
       b.partyGstin,
@@ -500,11 +525,17 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         sgst: 0,
         billCount: 0,
       };
+      const isExport = Boolean(b.billingCountry) && b.billingCountry.trim().toLowerCase() !== 'india';
+      const isRcm =
+        b.reverseCharge ||
+        (b.totalTax === 0 && !isExport && (b.gstPaidBy === 'Consignee' || b.gstPaidBy === 'Consignor'));
       cur.totalValue = roundPaise(cur.totalValue + sign * b.grandTotal);
       cur.taxableValue = roundPaise(cur.taxableValue + sign * b.taxableValue);
-      cur.igst = roundPaise(cur.igst + sign * b.igstAmt);
-      cur.cgst = roundPaise(cur.cgst + sign * b.cgstAmt);
-      cur.sgst = roundPaise(cur.sgst + sign * b.sgstAmt);
+      if (!isExport && !isRcm) {
+        cur.igst = roundPaise(cur.igst + sign * b.igstAmt);
+        cur.cgst = roundPaise(cur.cgst + sign * b.cgstAmt);
+        cur.sgst = roundPaise(cur.sgst + sign * b.sgstAmt);
+      }
       cur.billCount += 1;
       hsnMap.set(sac, cur);
     });
@@ -513,7 +544,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     const rcmMap = new Map<string, AccountantGstRcmRow>();
     filteredBills.forEach((b) => {
       const sign = b.docKind === 'Credit Note' ? -1 : 1;
-      const isExport = /^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry || 'India');
+      const isExport = Boolean(b.billingCountry) && b.billingCountry.trim().toLowerCase() !== 'india';
       const isRcm =
         b.reverseCharge ||
         (b.totalTax === 0 && !isExport && (b.gstPaidBy === 'Consignee' || b.gstPaidBy === 'Consignor'));
@@ -521,7 +552,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
         ? 'Export / Zero-Rated (0%)'
         : isRcm
           ? 'GTA RCM 5% (u/s 9(3))'
-          : `Forward Charge FCM (${b.gstRate || 12}%)`;
+          : `Forward Charge FCM (${b.gstRate || 5}%)`;
       const paidBy = b.gstPaidBy || (isRcm ? 'Consignee' : 'Transporter');
       const key = `${liabilityType}::${paidBy}`;
       const cur = rcmMap.get(key) || {
@@ -584,7 +615,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       b2b: filteredBills
         .filter(
           (b) =>
-            b.docKind !== 'Credit Note' &&
+            b.docKind === 'Tax Invoice' &&
             Boolean(b.partyGstin) &&
             !/^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry)
         )
@@ -612,7 +643,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
       b2cs: filteredBills
         .filter(
           (b) =>
-            b.docKind !== 'Credit Note' &&
+            b.docKind === 'Tax Invoice' &&
             !b.partyGstin &&
             !/^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry)
         )
@@ -632,13 +663,18 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
           ntty: b.docKind === 'Credit Note' ? 'C' : 'D',
           nt_num: b.docNo,
           nt_dt: formatDateDDMMYYYY(b.docDate),
+          inum: b.linkedDocNo || b.docNo,
           ctin: b.partyGstin || 'URP',
           val: b.grandTotal,
           txval: b.taxableValue,
+          rt: b.gstRate,
+          iamt: b.igstAmt,
+          camt: b.cgstAmt,
+          samt: b.sgstAmt,
           division: b.businessMode,
         })),
       exp: filteredBills
-        .filter((b) => /^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry))
+        .filter((b) => b.docKind === 'Tax Invoice' && /^(Nepal|Bangladesh|Bhutan)$/i.test(b.billingCountry))
         .map((b) => ({
           inum: b.docNo,
           idt: formatDateDDMMYYYY(b.docDate),
@@ -878,7 +914,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
     accountantGstSections.rcmRows.forEach((r) => {
       lines.push(['GTA_RCM_SUMMARY', r.liabilityType, r.gstPaidBy, `${r.docCount} Docs`, '-', r.taxableValue, r.igst, r.cgst, r.sgst, r.totalTax, r.gstPaidBy].map(esc).join(','));
     });
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1808,7 +1844,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
               <div className="text-[10px] font-bold uppercase text-slate-500">Credit / Debit Notes</div>
               <div className="text-sm font-extrabold font-mono-num text-purple-800">
-                {filteredBills.filter((b) => b.docKind !== 'Tax Invoice').length} Docs · ₹{formatINR(summary.creditNoteTotal)}
+                {filteredBills.filter((b) => b.docKind !== 'Tax Invoice').length} Docs · CN ₹{formatINR(summary.creditNoteTotal)} / DN ₹{formatINR(summary.debitNoteTotal)}
               </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
@@ -1827,7 +1863,7 @@ export const GstFilingHubModule: React.FC<GstFilingHubModuleProps> = ({
             <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200">
               <div className="text-[10px] font-bold uppercase text-slate-500">Pending Payment Bills</div>
               <div className="text-sm font-extrabold font-mono-num text-rose-800">
-                {filteredBills.filter((i) => i.status !== 'Paid').length} · ₹{formatINR(summary.grandTotal)}
+                {summary.pendingBillsCount} · ₹{formatINR(summary.pendingBillsTotal)}
               </div>
             </div>
           </div>

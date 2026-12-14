@@ -98,6 +98,7 @@ import {
   clearErpSession,
   CustomAuthSession,
   forceTwoWaySyncAndMerge,
+  getCollectionSnapshot,
   getMasterSystemEnabled,
   getStaffSheetAccess,
   loadSavedErpSession,
@@ -271,6 +272,9 @@ const ReportsMisModule = lazy(() =>
 const BackupSettingsModule = lazy(() =>
   import('./components/BackupSettingsModule').then((m) => ({ default: m.BackupSettingsModule }))
 );
+const FoxProAutoMigrationPanel = lazy(() =>
+  import('./components/FoxProAutoMigrationPanel').then((m) => ({ default: m.FoxProAutoMigrationPanel }))
+);
 const StaffAccessMatrixModule = lazy(() =>
   import('./components/StaffAccessMatrixModule').then((m) => ({ default: m.StaffAccessMatrixModule }))
 );
@@ -355,6 +359,7 @@ const TAB_LABELS: Record<SheetTabId, string> = {
   mis: 'MIS Reports',
   staffAccess: 'Staff Sheet Access Control',
   backup: 'Backup / Restore',
+  foxproMigration: 'FoxPro Auto Migration',
   settings: 'Company Parameters & Settings',
   guide: 'BILINGUAL OPERATING BOOK (অপারেটিং বুক)',
   about: 'About DRC',
@@ -1493,6 +1498,7 @@ export default function App() {
       logisticsManifests,
       logisticsInvoices,
       logisticsLedgers,
+      counters: getCollectionSnapshot('counters'),
     }),
     [
       companySettings,
@@ -1639,7 +1645,7 @@ export default function App() {
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Auto-backup seal failed';
-        const isExpiredDriveToken = /401|expired|invalid credentials|unauthenticated|auth/i.test(msg);
+        const isExpiredDriveToken = /\b401\b|expired|invalid credentials|unauthenticated|unauthorized/i.test(msg);
         if (isExpiredDriveToken && driveAccessToken) {
           setDriveAccessToken(null);
           setDriveBannerError('Drive session expired — click Backup / Drive Connect to refresh token cleanly.');
@@ -1665,6 +1671,26 @@ export default function App() {
 
   const runSealedAutoBackupRef = useRef(runSealedAutoBackup);
   runSealedAutoBackupRef.current = runSealedAutoBackup;
+
+  // Auto-sync once whenever an authorized Google Drive token becomes active
+  const lastAutoSyncedDriveTokenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !erpSession ||
+      !isMasterSystemEnabled ||
+      !isOnline ||
+      !driveAccessToken ||
+      !isAuthorizedBackupDriveEmail(connectedEmail)
+    ) {
+      return;
+    }
+    if (lastAutoSyncedDriveTokenRef.current === driveAccessToken) return;
+    lastAutoSyncedDriveTokenRef.current = driveAccessToken;
+    const t = window.setTimeout(() => {
+      void runSealedAutoBackupRef.current(false);
+    }, 1800);
+    return () => window.clearTimeout(t);
+  }, [erpSession, isMasterSystemEnabled, isOnline, driveAccessToken, connectedEmail]);
 
   // Silent 3-Second Auto-Backup after every ERP save ('drc:data-saved')
   useEffect(() => {
@@ -1765,6 +1791,13 @@ export default function App() {
         matchesSelectedFinancialYear(te.financialYear, te.cnDate, activeFy)
       ),
     [tripExpenses, filterByBranch, activeFy]
+  );
+  const visibleBankReceipts = useMemo(
+    () =>
+      filterByBranch(bankReceipts).filter((br) =>
+        matchesSelectedFinancialYear(br.financialYear, br.receiptDate, activeFy)
+      ),
+    [bankReceipts, filterByBranch, activeFy]
   );
 
   // Scoped Express Parcel / PTL / Courier Logistics datasets (Branch + Active FY + Division)
@@ -2092,7 +2125,7 @@ export default function App() {
       if (perm === 'staffAccess') return isEffectiveMasterAdmin;
       if (!isEffectiveMasterAdmin && (perm === 'settings' || perm === 'mis')) return false;
       if (isEffectiveMasterAdmin || activeStaffSession?.role === 'Admin') return true;
-      if (perm === 'backup') {
+      if (perm === 'backup' || perm === 'foxproMigration') {
         return isEffectiveMasterAdmin;
       }
       if (perm === 'allInOne') {
@@ -2100,13 +2133,16 @@ export default function App() {
       }
       const sheetMap: Partial<Record<SheetTabId, SheetPermissionKey>> = {
         master: 'master',
+        partyDirectory: 'master',
         lr: 'lr',
         billing: 'billing',
         billReceivedLedger: 'billing',
         lorryHire: 'lorryHire',
+        podScanner: 'lorryHire',
         commission: 'commission',
         bankImport: 'bankImport',
         accounts: 'accounts',
+        roleLedgers: 'accounts',
         reports: 'reports',
         settings: 'settings',
       };
@@ -2835,6 +2871,13 @@ export default function App() {
         action: () => requestProtectedTab('backup'),
       },
       {
+        id: 'pg-foxpro-migration',
+        title: 'FoxPro Auto Migration Console (Read-Only Staging)',
+        keywords: 'foxpro dbf fpt auto migration scan field mapping dry run error status',
+        allowed: isEffectiveMasterAdmin,
+        action: () => openOrSwitchTab('foxproMigration'),
+      },
+      {
         id: 'pg-set',
         title: 'Settings, Multi-Bank & UPI QR',
         keywords: 'settings bank upi branch company',
@@ -3329,6 +3372,7 @@ export default function App() {
     { id: 'reports', label: 'D. GST, Statutory Vault & ITR', group: '5. Reports & Admin Vault', icon: FileBarChart2, perm: 'reports' },
     { id: 'mis', label: 'MIS & Profit/Loss', group: '5. Reports & Admin Vault', icon: PieChart, perm: 'mis' },
     { id: 'backup', label: 'Raw DBF Archive & Sync', group: '5. Reports & Admin Vault', icon: DatabaseBackup, perm: 'backup' },
+    { id: 'foxproMigration', label: 'FoxPro Auto Migration', group: '5. Reports & Admin Vault', icon: DatabaseBackup, perm: 'foxproMigration' },
     { id: 'settings', label: 'Company Parameters & Stamp', group: '5. Reports & Admin Vault', icon: Settings, perm: 'settings' },
     {
       id: 'staffAccess',
@@ -3360,6 +3404,13 @@ export default function App() {
     businessMode === 'FTL'
       ? TAB_LABELS[activeTab] || activeTab
       : `${activeBusinessMeta.shortLabel} · ${logiActiveTab.toUpperCase()}`;
+  const stickyFormCanSave =
+    businessMode === 'FTL'
+      ? (activeTab === 'allInOne' &&
+          !(getSheetAccess('lr') === 'view' && getSheetAccess('billing') === 'view')) ||
+        (activeTab === 'lr' && getSheetAccess('lr') !== 'view') ||
+        (activeTab === 'billing' && getSheetAccess('billing') !== 'view')
+      : logiActiveTab === 'allInOne';
 
   handleProcessVoiceTranscriptRef.current = (transcript: string) => {
     if (!voiceEnabled || !isMasterSystemEnabled) return;
@@ -3835,15 +3886,17 @@ export default function App() {
                 <Maximize2 className="w-3 h-3 text-amber-200" />
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent('drc:form-save'))}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
-              title="Save active form entry"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-slate-950 shrink-0" />
-              <span>Save</span>
-            </button>
+            {stickyFormCanSave && (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('drc:form-save'))}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer whitespace-nowrap shadow-sm"
+                title="Save active form entry"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-slate-950 shrink-0" />
+                <span>Save</span>
+              </button>
+            )}
           </div>
         </header>
       ) : (
@@ -4849,7 +4902,9 @@ export default function App() {
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
                     if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
                       if (t.id === 'backup' && !isBackupVaultUnlocked()) {
                         requestProtectedTab('backup');
                         return;
@@ -5032,7 +5087,7 @@ export default function App() {
                 consignments={visibleConsignments}
                 lorryHires={visibleLorryHires}
                 transactions={visibleTransactions}
-                bankReceipts={bankReceipts}
+                bankReceipts={visibleBankReceipts}
                 staffCommissions={staffCommissions}
                 company={companySettings}
                 initialTab={masterInitialTab}
@@ -5213,7 +5268,7 @@ export default function App() {
                 invoices={visibleInvoices}
                 lorryHires={visibleLorryHires}
                 transactions={visibleTransactions}
-                bankReceipts={bankReceipts}
+                bankReceipts={visibleBankReceipts}
                 staffAccounts={staffAccounts}
                 staffCommissions={staffCommissions}
                 tripExpenses={visibleTripExpenses}
@@ -5289,7 +5344,7 @@ export default function App() {
                 lorryHires={visibleLorryHires}
                 consignments={visibleConsignments}
                 transactions={visibleTransactions}
-                bankReceipts={bankReceipts}
+                bankReceipts={visibleBankReceipts}
                 parties={parties}
                 drivers={drivers}
                 vehicles={vehicles}
@@ -5333,6 +5388,7 @@ export default function App() {
                   lorryHires,
                   transactions,
                   declarations,
+                  tripExpenses,
                   bankReceipts,
                   staffCommissions,
                 }}
@@ -5393,6 +5449,25 @@ export default function App() {
                 }}
                 onOpenAutoVoucher={() => openOrSwitchTab('bankImport')}
                 onShowConfirm={handleShowConfirm}
+              />
+            )}
+
+            {activeTab === 'foxproMigration' && (
+              <FoxProAutoMigrationPanel
+                ownerUid={workspaceUid}
+                isMasterAdmin={isEffectiveMasterAdmin}
+                adminUserId={erpSession.isMasterAdmin ? erpSession.userId : 'admin'}
+                activeFy={activeFy}
+                company={companySettings}
+                allData={{
+                  parties,
+                  vehicles,
+                  drivers,
+                  consignments,
+                  invoices,
+                  lorryHires,
+                  transactions,
+                }}
               />
             )}
             </Suspense>
@@ -6203,7 +6278,8 @@ export default function App() {
                   setActiveStaffSession(null);
                   setHardwareLockState((prev) => ({
                     ...prev,
-                    blocked: false,
+                    locked: false,
+                    challenge: null,
                     pin: '',
                     otp: '',
                     error: null,

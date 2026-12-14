@@ -38,7 +38,9 @@ import { computeTallyRoleLedger } from './tallyLedgerEngine';
 
 export type PdfOrientation = 'p' | 'l';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
 
 export type BankDuplicateStatus =
   | 'UNIQUE'
@@ -1102,7 +1104,10 @@ function getNextReceiptVoucherNumberFactory(
     const cleanFy = resolveSaveFinancialYear(fyLabel);
     const nextSeq = (maxByFy.get(cleanFy) || 0) + 1;
     maxByFy.set(cleanFy, nextSeq);
-    const shortFy = cleanFy.replace(/^20(\d{2})-20?(\d{2})$/, '$1-$2').slice(0, 8);
+    const fyMatch = cleanFy.match(/(\d{4})-(\d{2,4})/);
+    const shortFy = fyMatch
+      ? `${fyMatch[1].slice(-2)}-${fyMatch[2].slice(-2)}`
+      : cleanFy.replace(/^FY\s*/i, '').slice(0, 8);
     // Keep <= 32 chars cleanly for firestore.rules txCode limit
     return `RV-${shortFy}/${String(nextSeq).padStart(4, '0')}`;
   };
@@ -1145,7 +1150,7 @@ export function autoDetect194cTdsForRows(params: {
         if (pct >= 0.85 && pct <= 2.25) {
           return {
             ...row,
-            tdsAmount: Math.round(diff),
+            tdsAmount: round2(diff),
             autoTdsDetected: true,
           };
         }
@@ -1760,13 +1765,23 @@ export function buildBankStyleWhatsAppSummary(params: {
   // Party Ledger summary
   const pName = params.partyName && params.partyName !== 'ALL' ? params.partyName : 'Selected Party';
   const partyInvs = (params.ledgerInvoices || []).filter(
-    (inv) => inv.finalized !== false && inv.docKind !== 'Credit Note' && samePartyMatch(inv.partyName, pName)
+    (inv) => inv.finalized !== false && samePartyMatch(inv.partyName, pName)
   );
   const partyTxs = (params.ledgerTransactions || []).filter(
     (tx) => tx.txType === 'Income' && samePartyMatch(tx.partyName, pName)
   );
-  const totalBilled = partyInvs.reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-  const totalPaid = partyInvs.reduce((s, i) => s + Number(i.paidAmount || 0) + Number(i.tdsAmount || 0), 0);
+  const totalBilled = round2(
+    partyInvs.reduce(
+      (s, i) => s + (i.docKind === 'Credit Note' ? -Number(i.grandTotal || 0) : Number(i.grandTotal || 0)),
+      0
+    )
+  );
+  const totalPaid = round2(
+    partyInvs.reduce(
+      (s, i) => s + (i.docKind === 'Credit Note' ? 0 : Number(i.paidAmount || 0) + Number(i.tdsAmount || 0)),
+      0
+    )
+  );
   const totalPending = Math.max(0, round2(totalBilled - totalPaid));
   const recentRecs = partyTxs.slice(0, 8).map(
     (t) =>

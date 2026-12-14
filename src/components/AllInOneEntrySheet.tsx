@@ -75,6 +75,7 @@ import {
   isLumpSumRateMode,
   makeSafeDocId,
   normalizeFyLabel,
+  resolveSaveFinancialYear,
   todayISO,
 } from '../lib/formatters';
 import { logBranchActivity, upsertDocument } from '../lib/firestoreStore';
@@ -1601,7 +1602,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setSaving(true);
       setStatusToast(null);
       try {
-        const fyNorm = normalizeFyLabel(activeFy);
+        const fyNorm = resolveSaveFinancialYear(activeFy, docDate);
         const cnTruckValue = hasVehicleNo ? truckNo.trim() || 'UNASSIGNED' : 'UNASSIGNED';
 
         let savedCnObj: ConsignmentNote | null = null;
@@ -1688,6 +1689,17 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
         // 2. Save Band 1 + Band 3 (Lorry Hire, Multi-Advance, Pay 1-12 Installments)
         if (includeHireSection && (effectiveHireGross > 0 || totalMultiAdvancePaid > 0 || totalPay1To12Paid > 0)) {
           const lhId = editingHireId || makeSafeDocId('lh');
+          const existingLh = editingHireId ? lorryHires.find((x) => x.id === editingHireId) : undefined;
+          const resolvedPodFile = (existingLh?.podFileName || '').trim();
+          const resolvedPodDate = podReceived
+            ? (podReceiveDate || existingLh?.podReceiveDate || todayISO())
+            : '';
+          const hasVerifiedPodForLock =
+            podReceived && resolvedPodDate.length >= 8 && resolvedPodFile.length >= 1;
+          const canMarkBalancePaid =
+            Boolean(existingLh?.balancePaid) ||
+            (netPaymentDueAfterPay12 <= 0 && effectiveHireGross > 0 && hasVerifiedPodForLock);
+
           const cappedAdvs = activeHireAdvances
             .filter((a) => Number(a.amount || 0) > 0 || a.accountName.trim())
             .slice(0, 50)
@@ -1797,60 +1809,22 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
             balancePayable: netPaymentDueAfterPay12,
             balancePaidAmt: totalPay1To12Paid,
             podReceived,
-            podReceiveDate: podReceived ? podReceiveDate || todayISO() : '',
+            podReceiveDate: resolvedPodDate,
+            podImageDataUrl: existingLh?.podImageDataUrl || '',
+            podFileName: resolvedPodFile,
             podRemarks: podRemarks.trim(),
-            balancePaid: netPaymentDueAfterPay12 <= 0 && effectiveHireGross > 0,
+            balancePaid: canMarkBalancePaid,
+            ...(canMarkBalancePaid
+              ? { balancePaidDate: existingLh?.balancePaidDate || resolvedPodDate || todayISO() }
+              : {}),
+            ...(existingLh?.paymentMode ? { paymentMode: existingLh.paymentMode } : {}),
+            ...(existingLh?.paymentRef ? { paymentRef: existingLh.paymentRef } : {}),
             remarks: hireRemarks.trim(),
             branchCode: activeBranchCode,
             createdByStaff: activeStaffCode,
             ownerUid,
           };
           await upsertDocument('lorry_hires', lhId, lhPayload, !editingHireId);
-        }
-
-        // Auto-generate numbered Receipt Vouchers crediting Billing Party Account Ledger for active payment installments
-        const paidInstallments = payInstallments.filter((p) => Number(p.amount || 0) > 0);
-        const receiptPartyName = (billingPartyName.trim() || consignorName.trim() || 'Account Party').trim();
-        for (let idx = 0; idx < paidInstallments.length; idx += 1) {
-          const p = paidInstallments[idx];
-          const amt = Number(p.amount || 0);
-          const slotNo = p.slot || idx + 1;
-          const cleanCn = docNo.trim().replace(/[^A-Za-z0-9]/g, '').slice(-8) || 'LR';
-          const txDocId = makeSafeDocId(`rcpt_${cleanCn}_p${slotNo}`);
-          const txCode = `RCPT-${cleanCn}-${slotNo}`;
-          const modeLabel = p.bankMode || 'PUNJAB NATIONAL BANK';
-          const autoNarration = buildAutomaticNarration({
-            txType: 'Income',
-            partyName: receiptPartyName,
-            amount: amt,
-            txDate: p.date || docDate,
-            paymentMode: modeLabel,
-            referenceNo: p.refNo || undefined,
-            linkedCnNo: docNo.trim(),
-            bankAccountName: modeLabel,
-          });
-          await upsertDocument(
-            'transactions',
-            txDocId,
-            {
-              id: txDocId,
-              txCode,
-              txDate: p.date || docDate,
-              financialYear: fyNorm,
-              txType: 'Income',
-              ledgerAccount: modeLabel,
-              partyName: receiptPartyName,
-              amount: amt,
-              narration: autoNarration,
-              paymentMode: modeLabel,
-              referenceNo: p.refNo || '',
-              linkedCnNo: docNo.trim(),
-              branchCode: activeBranchCode,
-              createdByStaff: activeStaffCode,
-              ownerUid,
-            },
-            true
-          );
         }
 
         // 3. Save Band 2 (Staff Details)
@@ -2091,6 +2065,8 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
     ]
   );
 
+  const inlinePrintPreviewRef = useRef<() => void>(() => {});
+
   // Connect FoxPro global keyboard shortcuts (Save F8/Ctrl+S, Print F9/Ctrl+Home, New F7/Ctrl+N, F2 Search, Esc)
   useEffect(() => {
     const onSave = () => {
@@ -2101,11 +2077,7 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       setStatusToast('Cleared sheet for a fresh CN/Bilty entry.');
     };
     const onPrint = () => {
-      if (isFtl) {
-        void generateLR3CopyPDF(buildCurrentCnSnapshot(), company, lrOrientation).then((pdf) =>
-          onPreviewPdf(pdf, 'LR Copy')
-        );
-      }
+      inlinePrintPreviewRef.current();
     };
     const onF2 = () => setF2SearchOpen((prev) => !prev);
     const onEsc = () => {
@@ -2409,6 +2381,9 @@ const AllInOneEntrySheetInner: React.FC<AllInOneEntrySheetProps> = ({
       if (action === 'print') printPdfDirect(pdf);
       else onPreviewPdf(pdf, 'Docket_LR');
     }
+  };
+  inlinePrintPreviewRef.current = () => {
+    void handleInlineLrPdf('preview');
   };
 
   const handleScanPhysicalLr = async (e: React.ChangeEvent<HTMLInputElement>) => {

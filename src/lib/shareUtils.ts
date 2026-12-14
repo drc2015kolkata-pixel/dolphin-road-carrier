@@ -264,7 +264,15 @@ export function buildOverdueBillMessage(params: {
   pendingDays: number;
   bankDetails?: string;
 }): string {
-  const balance = Math.max(0, Number(params.invoice.grandTotal || 0) - Number(params.invoice.paidAmount || 0));
+  const balance = Math.max(
+    0,
+    Math.round(
+      (Number(params.invoice.grandTotal || 0) -
+        Number(params.invoice.paidAmount || 0) -
+        Number(params.invoice.tdsAmount || 0)) *
+        100
+    ) / 100
+  );
   return [
     `Dear ${params.invoice.partyName},`,
     `Payment Reminder (${params.pendingDays} Days Pending) from ${params.companyName}:`,

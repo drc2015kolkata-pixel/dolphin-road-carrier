@@ -432,8 +432,10 @@ export function computeFyClosingBalances(params: {
   const normSourceFy = normalizeFyLabel(sourceFy);
   const storedFyOpenings = company.fyOpeningBalances?.[normSourceFy] || {};
 
-  const fyInvoices = invoices.filter((i) =>
-    matchesSelectedFinancialYear(i.financialYear, i.invoiceDate, normSourceFy)
+  const fyInvoices = invoices.filter(
+    (i) =>
+      i.finalized !== false &&
+      matchesSelectedFinancialYear(i.financialYear, i.invoiceDate, normSourceFy)
   );
   const fyHires = lorryHires.filter((h) =>
     matchesSelectedFinancialYear(h.financialYear, h.cnDate, normSourceFy)
@@ -442,7 +444,9 @@ export function computeFyClosingBalances(params: {
     matchesSelectedFinancialYear(t.financialYear, t.txDate, normSourceFy)
   );
 
-  const invoiceNoSet = new Set(fyInvoices.map((i) => i.invoiceNo));
+  const invoiceNoSet = new Set(
+    fyInvoices.map((i) => String(i.invoiceNo || '').trim().toUpperCase()).filter(Boolean)
+  );
   const carryForwardMap: Record<string, FyOpeningBalanceEntry> = {};
 
   const rows: ClosingBalanceRow[] = parties.map((p) => {
@@ -453,21 +457,38 @@ export function computeFyClosingBalances(params: {
 
     const pKey = p.name.trim().toLowerCase();
 
-    // Bills raised increase Party Receivable (Debit); settled paidAmount (Credit+TDS) reduces Receivable
+    // Bills raised increase Party Receivable (Debit); Credit Notes & paidAmount+TDS reduce Receivable (Credit)
     const partyBills = fyInvoices.filter((i) => i.partyName.trim().toLowerCase() === pKey);
-    const billDr = partyBills.reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-    const billCr = partyBills.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
+    const billDr = partyBills.reduce(
+      (s, i) => s + (i.docKind === 'Credit Note' ? 0 : Number(i.grandTotal || 0)),
+      0
+    );
+    const billCr = partyBills.reduce(
+      (s, i) =>
+        s +
+        (i.docKind === 'Credit Note'
+          ? Number(i.grandTotal || 0)
+          : Number(i.paidAmount || 0) + Number(i.tdsAmount || 0)),
+      0
+    );
 
     // Unlinked Cash/Bank Receipts decrease Receivable (Credit); direct Expenses paid increase Debit
-    // (Skip auto-generated linkedInvoiceNo BNK receipts & LH- lorry hire settlement txs to avoid double-counting)
+    // (Skip auto-generated linkedInvoiceNo receipts & LH- lorry hire settlement txs to avoid double-counting)
     const txCr = fyTx
-      .filter(
-        (t) =>
-          t.partyName.trim().toLowerCase() === pKey &&
-          t.txType === 'Income' &&
-          !(t.linkedInvoiceNo && invoiceNoSet.has(t.linkedInvoiceNo))
-      )
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
+      .filter((t) => {
+        if (t.partyName.trim().toLowerCase() !== pKey || t.txType !== 'Income') return false;
+        const linkedTokens = [
+          ...String(t.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...(Array.isArray(t.extra_data?.linkedInvoiceNos)
+            ? (t.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+            : []),
+        ];
+        return !linkedTokens.some((tok) => invoiceNoSet.has(tok));
+      })
+      .reduce((s, t) => s + Number(t.amount || 0) + Number(t.tdsAmount || 0), 0);
     const txDr = fyTx
       .filter(
         (t) =>
@@ -480,19 +501,41 @@ export function computeFyClosingBalances(params: {
       )
       .reduce((s, t) => s + Number(t.amount || 0), 0);
 
-    // Truck Owner Hire payable (Credit) & Advance/Balance paid (Debit)
-    const hireCr = fyHires
-      .filter((h) => (h.ownerName || '').trim().toLowerCase() === pKey)
-      .reduce((s, h) => s + Number(h.hireAmount || 0), 0);
-    const hireDr = fyHires
-      .filter((h) => (h.ownerName || '').trim().toLowerCase() === pKey)
-      .reduce(
-        (s, h) => s + Number(h.advancePaid || 0) + (h.balancePaid ? Number(h.balancePayable || 0) : 0),
-        0
-      );
+    // Truck Owner Hire payable (Credit incl. detention/halting) & Advance/Deductions/Settlement paid (Debit)
+    const ownerHires = fyHires.filter((h) => (h.ownerName || '').trim().toLowerCase() === pKey);
+    const hireCr = ownerHires.reduce(
+      (s, h) =>
+        s +
+        Number(h.hireAmount || 0) +
+        Number(h.detentionCharge || 0) +
+        Number(h.haltingCharge || 0),
+      0
+    );
+    const hireDr = ownerHires.reduce((s, h) => {
+      const gross =
+        Number(h.hireAmount || 0) +
+        Number(h.detentionCharge || 0) +
+        Number(h.haltingCharge || 0);
+      const dedAndAdv =
+        Number(h.advancePaid || 0) +
+        Number(h.extraAdvanceAmt || 0) +
+        Number(h.commissionAmount || 0) +
+        Number(h.loadingCharge || 0) +
+        Number(h.unloadingCharge || 0) +
+        Number(h.parkingCharge || 0) +
+        Number(h.kataCharge || 0) +
+        Number(h.shortageCharge || 0) +
+        Number(h.damageCharge || 0) +
+        Number(h.tdsAmount || 0);
+      const baseRem = Math.max(0, Math.round((gross - dedAndAdv) * 100) / 100);
+      const settledPaid = h.balancePaid
+        ? Number(h.balancePaidAmt || baseRem)
+        : Math.min(baseRem, Number(h.balancePaidAmt || 0));
+      return s + dedAndAdv + settledPaid;
+    }, 0);
 
-    const fyDebits = billDr + txDr + hireDr;
-    const fyCredits = billCr + txCr + hireCr;
+    const fyDebits = Math.round((billDr + txDr + hireDr) * 100) / 100;
+    const fyCredits = Math.round((billCr + txCr + hireCr) * 100) / 100;
     const netSigned = signedOpening + fyDebits - fyCredits;
     const closingType: 'Dr' | 'Cr' = netSigned >= 0 ? 'Dr' : 'Cr';
     const closingBalance = Math.abs(Math.round(netSigned * 100) / 100);
@@ -514,11 +557,18 @@ export function computeFyClosingBalances(params: {
   });
 
   // Cash & Bank Closing Totals for Source FY
-  let cashClosing = Number(storedFyOpenings['__CASH__']?.amount || 0);
-  let bankClosing = Number(storedFyOpenings['__BANK__']?.amount || 0);
+  const cashObEntry = storedFyOpenings['__CASH__'];
+  const bankObEntry = storedFyOpenings['__BANK__'];
+  let cashClosing = cashObEntry
+    ? (cashObEntry.balanceType === 'Cr' ? -1 : 1) * Number(cashObEntry.amount || 0)
+    : 0;
+  let bankClosing = bankObEntry
+    ? (bankObEntry.balanceType === 'Cr' ? -1 : 1) * Number(bankObEntry.amount || 0)
+    : 0;
 
   fyTx.forEach((t) => {
-    const isCash = t.paymentMode === 'Cash';
+    const modeStr = String(t.paymentMode || '').toLowerCase();
+    const isCash = modeStr.includes('cash');
     const delta = t.txType === 'Income' ? Number(t.amount || 0) : -Number(t.amount || 0);
     if (isCash) cashClosing += delta;
     else bankClosing += delta;

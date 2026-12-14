@@ -55,11 +55,14 @@ import {
   getFyShortCode,
   isAllFinancialYears,
   makeSafeDocId,
+  matchesSelectedFinancialYear,
   normalizeFyLabel,
-  resolveFinancialYearFromDate,
   resolveSaveFinancialYear,
+  roundPaise,
   todayISO,
+  tryResolveFinancialYearFromDate,
 } from '../lib/formatters';
+import { computeLorryNetPayable } from './LorryHirePodModule';
 import {
   DbfLatestSerialSummary,
   extractHighestBillAndCnFromRawDbf,
@@ -104,6 +107,7 @@ import { useDebouncedValue } from '../hooks/useDebounce';
 import { PaginatedDataTable, TableColumn } from './PaginatedDataTable';
 import { EditableSearchSelect, YesNoSelect } from './EditableSearchSelect';
 import { SearchableSelect } from './SearchableSelect';
+import { FoxProBiltyFormBody } from './FoxProBiltyFormBody';
 import {
   downloadNicPartBJson,
   getEwayBillExpiryState,
@@ -247,6 +251,8 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingBilled, setEditingBilled] = useState(false);
+  const [editingInvoiceId, setEditingInvoiceId] = useState<string>('');
+  const [editingBilledTaxInvNo, setEditingBilledTaxInvNo] = useState<string>('');
   const [lrOrientation, setLrOrientation] = useState<PrintOrientation>('l');
   const [division, setDivision] = useState<'FTL' | 'LOGISTICS'>('FTL');
   const [billedAtBranch, setBilledAtBranch] = useState<string>(() => {
@@ -286,8 +292,7 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     const startNo = Number(company.serialConfig?.ftlCnStart || 147);
     let maxNum = 0;
     consignments.forEach((c) => {
-      const cFy = normalizeFyLabel(c.financialYear || resolveFinancialYearFromDate(c.cnDate));
-      if (cFy !== activeFyNorm) return;
+      if (!matchesSelectedFinancialYear(c.financialYear, c.cnDate, activeFyNorm)) return;
       const n = extractTrailingSerialNumber(c.cnNo);
       if (n > maxNum && n < 1000000) {
         maxNum = n;
@@ -487,6 +492,84 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
   const [remarks, setRemarks] = useState('');
   const [scannedLrDataUrl, setScannedLrDataUrl] = useState('');
 
+  // FoxPro Exact Dual-Photo Bilty Fields + Multi-Select Selections
+  const [refCnNo, setRefCnNo] = useState('');
+  const [transportMode, setTransportMode] = useState<'Road' | 'Rail' | 'Air' | string>('Road');
+  const [bookingBasis, setBookingBasis] = useState<'Party' | 'Franchise' | 'Cash' | string>('Party');
+  const [originGstNo, setOriginGstNo] = useState('');
+  const [primaryHsn, setPrimaryHsn] = useState('');
+  const [billingGstNo, setBillingGstNo] = useState('');
+  const [deliverAt, setDeliverAt] = useState('');
+  const [consignorHsn, setConsignorHsn] = useState('');
+  const [consigneeHsn, setConsigneeHsn] = useState('');
+  const [pkgDetails, setPkgDetails] = useState('');
+  const [isChallanAttached, setIsChallanAttached] = useState(true);
+  const [insuranceCo, setInsuranceCo] = useState('');
+  const [billAdjustmentDetails, setBillAdjustmentDetails] = useState('');
+  const [addlDetailsEnabled, setAddlDetailsEnabled] = useState(false);
+  const [bSaveCnYn, setBSaveCnYn] = useState<'Y' | 'N'>('Y');
+  const [printPdfYn, setPrintPdfYn] = useState<'Y' | 'N'>('N');
+  const [bMultiSelections, setBMultiSelections] = useState<Record<string, string[]>>({});
+  const setBMulti = useCallback((key: string, vals: string[]) => {
+    setBMultiSelections((prev) => ({ ...prev, [key]: vals }));
+  }, []);
+
+  // Lorry Hire Details (Photo 2 Middle Band)
+  const [lhChallanDate, setLhChallanDate] = useState('');
+  const [lhChallanNo, setLhChallanNo] = useState('');
+  const [lhDetnFrom, setLhDetnFrom] = useState('');
+  const [lhDetnTo, setLhDetnTo] = useState('');
+  const [lhDetnDays, setLhDetnDays] = useState('0');
+  const [lhDetnPerDay, setLhDetnPerDay] = useState('0');
+  const [lhDetnTotal, setLhDetnTotal] = useState('0');
+  const [lhWeight, setLhWeight] = useState('0.000');
+  const [lhRate, setLhRate] = useState('0');
+  const [lhLoading, setLhLoading] = useState('0');
+  const [lhUnloadingDate, setLhUnloadingDate] = useState('');
+  const [lhUnloadingAmt, setLhUnloadingAmt] = useState('0');
+  const [lhKantaParking, setLhKantaParking] = useState('0');
+  const [lhShortage, setLhShortage] = useState('0');
+  const [lhDetention, setLhDetention] = useState('0');
+  const [lhRctChlnDt, setLhRctChlnDt] = useState('');
+  const [lhTds, setLhTds] = useState('0');
+  const [lhBalancePaid, setLhBalancePaid] = useState('0');
+  const [lhExtraAdvance, setLhExtraAdvance] = useState('0');
+  const [lhExtraAdvanceDate, setLhExtraAdvanceDate] = useState('');
+  const [lhRateMode, setLhRateMode] = useState('WEIGHT');
+  const [lhDescr, setLhDescr] = useState('');
+  const [lhTotExtra, setLhTotExtra] = useState('0');
+  const [lhRemarks, setLhRemarks] = useState('');
+
+  // Staff Details (Photo 2 Staff Band)
+  const [staffRupees, setStaffRupees] = useState('0');
+  const [staffChallanAmt, setStaffChallanAmt] = useState('0');
+  const [staffTravelling, setStaffTravelling] = useState('');
+  const [staffMisc, setStaffMisc] = useState('');
+  const [staffWheels, setStaffWheels] = useState('');
+  const [staffNameField, setStaffNameField] = useState('');
+  const [staffAdvAmt, setStaffAdvAmt] = useState('0');
+  const [staffAdvDate, setStaffAdvDate] = useState('');
+  const [staffPaidAmt, setStaffPaidAmt] = useState('0');
+  const [staffPaidDate, setStaffPaidDate] = useState('');
+  const [staffBalAmt, setStaffBalAmt] = useState('0');
+  const [staffBalDate, setStaffBalDate] = useState('');
+
+  // Bill Details (Party) + Pay 1..12 Cheque Strip (Photo 2 Bottom Band)
+  const [bpInsrChrgs, setBpInsrChrgs] = useState('0');
+  const [bpCollChrgs, setBpCollChrgs] = useState('0');
+  const [bpSurcharge, setBpSurcharge] = useState('0');
+  const [bpDetention, setBpDetention] = useState('0');
+  const [bpFumigation, setBpFumigation] = useState('0');
+  const [bpAdvanceAmt, setBpAdvanceAmt] = useState('0');
+  const [bpChequeDate, setBpChequeDate] = useState('');
+  const [bpChequeNo, setBpChequeNo] = useState('');
+  const [bpAdvExAmt, setBpAdvExAmt] = useState('0.00');
+  const [bpAdvExDate, setBpAdvExDate] = useState('');
+  const [bpTdsAmt, setBpTdsAmt] = useState('0.00');
+  const [bpPaySlots, setBpPaySlots] = useState<Array<{ amount: string; date: string; chequeNo: string }>>(() =>
+    Array.from({ length: 12 }, () => ({ amount: '0.00', date: '', chequeNo: '' }))
+  );
+
   const [ocrStatus, setOcrStatus] = useState<string | null>(null);
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrMissingFields, setOcrMissingFields] = useState<string[]>([]);
@@ -550,6 +633,68 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     () => filterStrictDrivers(drivers, parties),
     [drivers, parties]
   );
+
+  const lastSavedCnNo = useMemo(() => {
+    if (consignments.length > 0) {
+      const sorted = dedupeAndSortConsignments(consignments, 'desc');
+      return sorted[0]?.cnNo || '';
+    }
+    return dbfSerialStats?.maxCnNum ? String(dbfSerialStats.maxCnNum) : '';
+  }, [consignments, dbfSerialStats]);
+
+  const historicalOptions = useMemo(() => {
+    const uniq = (arr: Array<string | undefined | null>) =>
+      Array.from(new Set(arr.map((x) => String(x || '').trim()).filter(Boolean)));
+    return {
+      refCns: uniq(consignments.map((c) => c.refCnNo)),
+      cities: uniq([
+        ...deliveryPlaceOptions,
+        ...consignments.flatMap((c) => [c.fromCity, c.toCity, c.deliverAt, c.deliveryOffice]),
+      ]),
+      gsts: uniq([
+        ...parties.map((p) => p.gstin),
+        ...consignments.flatMap((c) => [c.consignorGstin, c.consigneeGstin]),
+      ]),
+      hsns: uniq([
+        '996511',
+        '996519',
+        '996791',
+        ...consignments.flatMap((c) => [c.consignorHsn, c.consigneeHsn]),
+      ]),
+      ewbs: uniq(consignments.map((c) => c.ewayBillNo)),
+      invoices: uniq(consignments.map((c) => c.taxInvNo)),
+      pkgDetails: uniq(['AS PER CHALLAN', 'LOOSE', 'BOXES', 'BAGS', 'DRUMS', 'BUNDLES', 'PALLETS']),
+      insCos: uniq([
+        'NEW INDIA ASSURANCE',
+        'ORIENTAL INSURANCE',
+        'UNITED INDIA INSURANCE',
+        'NATIONAL INSURANCE',
+        'ICICI LOMBARD',
+        'HDFC ERGO',
+        'TATA AIG',
+        ...consignments.map((c) => c.insuranceCo),
+      ]),
+      billAdj: uniq(consignments.map((c) => c.billAdjustmentDetails)),
+      challans: uniq([
+        ...lorryHires.map((l) => l.cnNo),
+        ...consignments.map((c) => {
+          const ed = (c.extra_data || {}) as Record<string, unknown>;
+          const lh = (ed.lorryHireDetails || {}) as Record<string, unknown>;
+          return String(lh.challanNo || '');
+        }),
+      ]),
+      staffNames: uniq([
+        activeStaffName,
+        'SUNIL',
+        ...consignments.map((c) => {
+          const ed = (c.extra_data || {}) as Record<string, unknown>;
+          const st = (ed.staffDetails || {}) as Record<string, unknown>;
+          return String(st.staffName || '');
+        }),
+      ]),
+      wheels: uniq(['6', '10', '12', '14', '16', '18', '22']),
+    };
+  }, [consignments, parties, lorryHires, deliveryPlaceOptions, activeStaffName]);
 
   const resolvedCreditDays = useMemo(() => {
     if (!creditDaysOption) return 0;
@@ -750,8 +895,8 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
         }
         if (result.cnDate) {
           setCnDate(result.cnDate);
-          const detectedFy = resolveFinancialYearFromDate(result.cnDate);
-          if (!isAllFinancialYears(activeFy) && normalizeFyLabel(detectedFy) !== normalizeFyLabel(activeFy)) {
+          const detectedFy = tryResolveFinancialYearFromDate(result.cnDate);
+          if (detectedFy && !isAllFinancialYears(activeFy) && normalizeFyLabel(detectedFy) !== normalizeFyLabel(activeFy)) {
             setOcrFyMismatch({ detectedFy, detectedDate: result.cnDate });
           }
         }
@@ -1237,6 +1382,8 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     cnNoDirtyRef.current = false;
     setEditingId(null);
     setEditingBilled(false);
+    setEditingInvoiceId('');
+    setEditingBilledTaxInvNo('');
     setDivision('FTL');
     setAutoAtomicCn(true);
     setCnNo(nextSequentialCnNo);
@@ -1359,6 +1506,71 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     setInsuranceStatus('The Customer has not insured the consignment');
     setRemarks('');
     setScannedLrDataUrl('');
+    setRefCnNo('');
+    setTransportMode('Road');
+    setBookingBasis('Party');
+    setOriginGstNo('');
+    setPrimaryHsn('');
+    setBillingGstNo('');
+    setDeliverAt('');
+    setConsignorHsn('');
+    setConsigneeHsn('');
+    setPkgDetails('');
+    setIsChallanAttached(true);
+    setInsuranceCo('');
+    setBillAdjustmentDetails('');
+    setAddlDetailsEnabled(false);
+    setBSaveCnYn('Y');
+    setPrintPdfYn('N');
+    setBMultiSelections({});
+    setLhChallanDate('');
+    setLhChallanNo('');
+    setLhDetnFrom('');
+    setLhDetnTo('');
+    setLhDetnDays('0');
+    setLhDetnPerDay('0');
+    setLhDetnTotal('0');
+    setLhWeight('0.000');
+    setLhRate('0');
+    setLhLoading('0');
+    setLhUnloadingDate('');
+    setLhUnloadingAmt('0');
+    setLhKantaParking('0');
+    setLhShortage('0');
+    setLhDetention('0');
+    setLhRctChlnDt('');
+    setLhTds('0');
+    setLhBalancePaid('0');
+    setLhExtraAdvance('0');
+    setLhExtraAdvanceDate('');
+    setLhRateMode('WEIGHT');
+    setLhDescr('');
+    setLhTotExtra('0');
+    setLhRemarks('');
+    setStaffRupees('0');
+    setStaffChallanAmt('0');
+    setStaffTravelling('');
+    setStaffMisc('');
+    setStaffWheels('');
+    setStaffNameField('');
+    setStaffAdvAmt('0');
+    setStaffAdvDate('');
+    setStaffPaidAmt('0');
+    setStaffPaidDate('');
+    setStaffBalAmt('0');
+    setStaffBalDate('');
+    setBpInsrChrgs('0');
+    setBpCollChrgs('0');
+    setBpSurcharge('0');
+    setBpDetention('0');
+    setBpFumigation('0');
+    setBpAdvanceAmt('0');
+    setBpChequeDate('');
+    setBpChequeNo('');
+    setBpAdvExAmt('0.00');
+    setBpAdvExDate('');
+    setBpTdsAmt('0.00');
+    setBpPaySlots(Array.from({ length: 12 }, () => ({ amount: '0.00', date: '', chequeNo: '' })));
     setOcrMissingFields([]);
     setOcrFyMismatch(null);
     void deleteIdbObject('drc_draft_lr_ftl_v1');
@@ -1368,6 +1580,8 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     if (!isMasterAdmin && cn.billed) return;
     setEditingId(cn.id);
     setEditingBilled(Boolean(cn.billed));
+    setEditingInvoiceId(cn.invoiceId || '');
+    setEditingBilledTaxInvNo(cn.billed ? cn.taxInvNo || '' : '');
     setDivision(cn.division === 'LOGISTICS' ? 'LOGISTICS' : 'FTL');
     if (cn.billedAtBranch) setBilledAtBranch(cn.billedAtBranch);
     setAutoAtomicCn(false);
@@ -1562,6 +1776,89 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     setInsuranceStatus(cn.insuranceStatus || 'The Customer has not insured the consignment');
     setRemarks(cn.remarks || '');
     setScannedLrDataUrl(cn.scannedLrDataUrl || '');
+    const ed = (cn.extra_data && typeof cn.extra_data === 'object' ? cn.extra_data : {}) as Record<string, unknown>;
+    setRefCnNo(cn.refCnNo || String(ed.refCnNo || ''));
+    setTransportMode(cn.transportMode || String(ed.transportMode || 'Road'));
+    setBookingBasis(cn.bookingBasis || String(ed.bookingBasis || 'Party'));
+    setOriginGstNo(String(ed.originGstNo || ''));
+    setPrimaryHsn(String(ed.primaryHsn || ''));
+    setBillingGstNo(String(ed.billingGstNo || ''));
+    setDeliverAt(cn.deliverAt || cn.deliveryOffice || String(ed.deliverAt || ''));
+    setConsignorHsn(cn.consignorHsn || String(ed.consignorHsn || ''));
+    setConsigneeHsn(cn.consigneeHsn || String(ed.consigneeHsn || ''));
+    setPkgDetails(String(ed.pkgDetails || ''));
+    setIsChallanAttached(cn.isChallanAttached !== false);
+    setInsuranceCo(cn.insuranceCo || String(ed.insuranceCo || ''));
+    setBillAdjustmentDetails(cn.billAdjustmentDetails || String(ed.billAdjustmentDetails || ''));
+    setAddlDetailsEnabled(Boolean(cn.addlDetailsEnabled));
+    setBSaveCnYn(ed.bSaveCnYn === 'N' ? 'N' : 'Y');
+    setPrintPdfYn(ed.printPdfYn === 'Y' ? 'Y' : 'N');
+    setBMultiSelections(
+      ed.bMultiSelections && typeof ed.bMultiSelections === 'object'
+        ? (ed.bMultiSelections as Record<string, string[]>)
+        : {}
+    );
+    const lh = (ed.lorryHireDetails && typeof ed.lorryHireDetails === 'object' ? ed.lorryHireDetails : {}) as Record<string, unknown>;
+    setLhChallanDate(String(lh.challanDate || ''));
+    setLhChallanNo(String(lh.challanNo || ''));
+    setLhDetnFrom(String(lh.detnFrom || ''));
+    setLhDetnTo(String(lh.detnTo || ''));
+    setLhDetnDays(String(lh.detnDays ?? '0'));
+    setLhDetnPerDay(String(lh.detnPerDay ?? '0'));
+    setLhDetnTotal(String(lh.detnTotal ?? '0'));
+    setLhWeight(String(lh.weight ?? cn.nettWeight ?? '0.000'));
+    setLhRate(String(lh.rate ?? '0'));
+    setLhLoading(String(lh.loading ?? '0'));
+    setLhUnloadingDate(String(lh.unloadingDate || ''));
+    setLhUnloadingAmt(String(lh.unloadingAmt ?? '0'));
+    setLhKantaParking(String(lh.kantaParking ?? '0'));
+    setLhShortage(String(lh.shortage ?? '0'));
+    setLhDetention(String(lh.detention ?? '0'));
+    setLhRctChlnDt(String(lh.rctChlnDt || ''));
+    setLhTds(String(lh.tds ?? '0'));
+    setLhBalancePaid(String(lh.balancePaid ?? '0'));
+    setLhExtraAdvance(String(lh.extraAdvance ?? '0'));
+    setLhExtraAdvanceDate(String(lh.extraAdvanceDate || ''));
+    setLhRateMode(String(lh.rateMode || 'WEIGHT'));
+    setLhDescr(String(lh.descr || ''));
+    setLhTotExtra(String(lh.totExtra ?? '0'));
+    setLhRemarks(String(lh.remarks || ''));
+    const st = (ed.staffDetails && typeof ed.staffDetails === 'object' ? ed.staffDetails : {}) as Record<string, unknown>;
+    setStaffRupees(String(st.rupees ?? '0'));
+    setStaffChallanAmt(String(st.challanAmt ?? '0'));
+    setStaffTravelling(String(st.travelling || ''));
+    setStaffMisc(String(st.misc || ''));
+    setStaffWheels(String(st.wheels || ''));
+    setStaffNameField(String(st.staffName || ''));
+    setStaffAdvAmt(String(st.advAmt ?? '0'));
+    setStaffAdvDate(String(st.advDate || ''));
+    setStaffPaidAmt(String(st.paidAmt ?? '0'));
+    setStaffPaidDate(String(st.paidDate || ''));
+    setStaffBalAmt(String(st.balAmt ?? '0'));
+    setStaffBalDate(String(st.balDate || ''));
+    const bp = (ed.billDetailsParty && typeof ed.billDetailsParty === 'object' ? ed.billDetailsParty : {}) as Record<string, unknown>;
+    setBpInsrChrgs(String(bp.insrChrgs ?? '0'));
+    setBpCollChrgs(String(bp.collChrgs ?? '0'));
+    setBpSurcharge(String(bp.surcharge ?? '0'));
+    setBpDetention(String(bp.detention ?? '0'));
+    setBpFumigation(String(bp.fumigation ?? '0'));
+    setBpAdvanceAmt(String(bp.advanceAmt ?? '0'));
+    setBpChequeDate(String(bp.chequeDate || ''));
+    setBpChequeNo(String(bp.chequeNo || ''));
+    setBpAdvExAmt(String(bp.advExAmt ?? '0.00'));
+    setBpAdvExDate(String(bp.advExDate || ''));
+    setBpTdsAmt(String(bp.tdsAmt ?? '0.00'));
+    const savedSlots = Array.isArray(bp.paySlots) ? bp.paySlots : [];
+    setBpPaySlots(
+      Array.from({ length: 12 }, (_, idx) => {
+        const s = (savedSlots[idx] || {}) as Record<string, unknown>;
+        return {
+          amount: String(s.amount ?? '0.00'),
+          date: String(s.date || ''),
+          chequeNo: String(s.chequeNo || ''),
+        };
+      })
+    );
     cnNoDirtyRef.current = false;
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1888,10 +2185,93 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
     insuranceStatus: insurancePolicyNo.trim()
       ? `Insured (Policy: ${insurancePolicyNo.trim()})`
       : insuranceStatus.slice(0, 80),
+    insuranceCo: insuranceCo.trim().slice(0, 120),
+    refCnNo: refCnNo.trim().slice(0, 60),
+    transportMode,
+    bookingBasis,
+    payBasis: freightMode === 'Paid' ? 'Paid' : freightMode === 'To Be Billed' ? 'TBB' : 'To-Pay',
+    consignorHsn: consignorHsn.trim().slice(0, 24),
+    consigneeHsn: consigneeHsn.trim().slice(0, 24),
+    deliverAt: (deliverAt || deliveryOffice).trim().slice(0, 160),
+    isChallanAttached,
+    billAdjustmentDetails: billAdjustmentDetails.trim().slice(0, 240),
+    addlDetailsEnabled,
     remarks: remarks.trim().slice(0, 1200),
     scannedLrDataUrl: scannedLrDataUrl || '',
+    extra_data: {
+      refCnNo: refCnNo.trim(),
+      transportMode,
+      bookingBasis,
+      originGstNo: originGstNo.trim(),
+      primaryHsn: primaryHsn.trim(),
+      billingGstNo: billingGstNo.trim(),
+      deliverAt: (deliverAt || deliveryOffice).trim(),
+      consignorHsn: consignorHsn.trim(),
+      consigneeHsn: consigneeHsn.trim(),
+      pkgDetails: pkgDetails.trim(),
+      insuranceCo: insuranceCo.trim(),
+      billAdjustmentDetails: billAdjustmentDetails.trim(),
+      bSaveCnYn,
+      printPdfYn,
+      bMultiSelections,
+      lorryHireDetails: {
+        challanDate: lhChallanDate,
+        challanNo: lhChallanNo.trim(),
+        detnFrom: lhDetnFrom,
+        detnTo: lhDetnTo,
+        detnDays: Number(lhDetnDays) || 0,
+        detnPerDay: Number(lhDetnPerDay) || 0,
+        detnTotal: Number(lhDetnTotal) || 0,
+        weight: Number(lhWeight) || 0,
+        rate: Number(lhRate) || 0,
+        loading: Number(lhLoading) || 0,
+        unloadingDate: lhUnloadingDate,
+        unloadingAmt: Number(lhUnloadingAmt) || 0,
+        kantaParking: Number(lhKantaParking) || 0,
+        shortage: Number(lhShortage) || 0,
+        detention: Number(lhDetention) || 0,
+        rctChlnDt: lhRctChlnDt,
+        tds: Number(lhTds) || 0,
+        balancePaid: Number(lhBalancePaid) || 0,
+        extraAdvance: Number(lhExtraAdvance) || 0,
+        extraAdvanceDate: lhExtraAdvanceDate,
+        rateMode: lhRateMode,
+        descr: lhDescr,
+        totExtra: Number(lhTotExtra) || 0,
+        remarks: lhRemarks.trim(),
+      },
+      staffDetails: {
+        rupees: Number(staffRupees) || 0,
+        challanAmt: Number(staffChallanAmt) || 0,
+        travelling: staffTravelling.trim(),
+        misc: staffMisc.trim(),
+        wheels: staffWheels.trim(),
+        staffName: staffNameField.trim(),
+        advAmt: Number(staffAdvAmt) || 0,
+        advDate: staffAdvDate,
+        paidAmt: Number(staffPaidAmt) || 0,
+        paidDate: staffPaidDate,
+        balAmt: Number(staffBalAmt) || 0,
+        balDate: staffBalDate,
+      },
+      billDetailsParty: {
+        insrChrgs: Number(bpInsrChrgs) || 0,
+        collChrgs: Number(bpCollChrgs) || 0,
+        surcharge: Number(bpSurcharge) || 0,
+        detention: Number(bpDetention) || 0,
+        fumigation: Number(bpFumigation) || 0,
+        advanceAmt: Number(bpAdvanceAmt) || 0,
+        chequeDate: bpChequeDate,
+        chequeNo: bpChequeNo.trim(),
+        advExAmt: Number(bpAdvExAmt) || 0,
+        advExDate: bpAdvExDate,
+        tdsAmt: Number(bpTdsAmt) || 0,
+        paySlots: bpPaySlots,
+      },
+    },
+    ...(editingBilled && editingBilledTaxInvNo && !hasTaxInvoice ? { taxInvNo: editingBilledTaxInvNo } : {}),
     billed: editingBilled,
-    invoiceId: '',
+    invoiceId: editingBilled ? editingInvoiceId : '',
     branchCode: activeBranchCode,
     createdByStaff: activeStaffCode,
     ownerUid,
@@ -1955,12 +2335,39 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
           mode: a.mode || 'NEFT',
           amount: Number(a.amount || 0),
         }));
-      const totalAdvPaid = cappedAdvs.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-      if (baseHireNum > 0 || totalAdvPaid > 0 || editingHireId) {
+      const totalAdvPaid = roundPaise(
+        cappedAdvs.reduce((s, a) => s + (Number(a.amount) || 0), 0)
+      );
+      const extraAdvNum = Math.max(0, roundPaise(Number(lhExtraAdvance) || 0));
+      const lhLoadNum = Math.max(0, roundPaise(Number(lhLoading) || 0));
+      const lhUnloadNum = Math.max(0, roundPaise(Number(lhUnloadingAmt) || 0));
+      const lhParkNum = Math.max(0, roundPaise(Number(lhKantaParking) || 0));
+      const lhShortNum = Math.max(0, roundPaise(Number(lhShortage) || 0));
+      const lhDetNum = Math.max(0, roundPaise(Number(lhDetention) || Number(lhDetnTotal) || 0));
+      const lhTdsNum = Math.max(0, roundPaise(Number(lhTds) || 0));
+      if (baseHireNum > 0 || totalAdvPaid > 0 || extraAdvNum > 0 || lhDetNum > 0 || editingHireId) {
         const lhId = editingHireId || makeSafeDocId('lh');
         const existingLh = editingHireId ? lorryHires.find((lh) => lh.id === editingHireId) : undefined;
         const effectiveHire = baseHireNum > 0 ? baseHireNum : Number(existingLh?.hireAmount || 0);
-        const balPayable = Math.max(0, Math.round((effectiveHire - totalAdvPaid) * 100) / 100);
+        const calcLh = computeLorryNetPayable({
+          hireAmount: effectiveHire,
+          advancePaid: totalAdvPaid,
+          extraAdvanceAmt: extraAdvNum,
+          commissionAmount: Number(existingLh?.commissionAmount || 0),
+          loadingCharge: lhLoadNum,
+          unloadingCharge: lhUnloadNum,
+          parkingCharge: lhParkNum,
+          kataCharge: Number(existingLh?.kataCharge || 0),
+          detentionCharge: lhDetNum,
+          haltingCharge: Number(existingLh?.haltingCharge || 0),
+          shortageCharge: lhShortNum,
+          damageCharge: Number(existingLh?.damageCharge || 0),
+          tdsAmount: lhTdsNum,
+        });
+        const alreadyBalPaid = Number(existingLh?.balancePaidAmt || 0);
+        const balPayable = existingLh?.balancePaid
+          ? 0
+          : Math.max(0, roundPaise(calcLh.balancePayable - alreadyBalPaid));
         const lhPayload: Record<string, unknown> = {
           cnNo: finalCnNo,
           cnDate: payload.cnDate,
@@ -2011,7 +2418,22 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
           advances: cappedAdvs,
           hireAmount: effectiveHire,
           advancePaid: totalAdvPaid,
+          extraAdvanceAmt: extraAdvNum,
+          ...(lhExtraAdvanceDate ? { advExDate: lhExtraAdvanceDate } : {}),
+          loadingCharge: lhLoadNum,
+          unloadingCharge: lhUnloadNum,
+          parkingCharge: lhParkNum,
+          shortageCharge: lhShortNum,
+          detentionDays: Math.max(0, Number(lhDetnDays) || 0),
+          detentionCharge: lhDetNum,
+          tdsAmount: lhTdsNum,
+          payTdsAmt: lhTdsNum,
+          ...(lhChallanNo.trim() ? { receiptChallanNo: lhChallanNo.trim() } : {}),
+          ...(lhChallanDate ? { receiptChallanDate: lhChallanDate } : {}),
+          ...(lhUnloadingDate ? { unloadingDate: lhUnloadingDate } : {}),
+          ...(lhRemarks.trim() ? { remarks: lhRemarks.trim() } : {}),
           balancePayable: balPayable,
+          paymentDueAmt: balPayable,
           podReceived: existingLh?.podReceived ?? false,
           balancePaid: existingLh?.balancePaid ?? false,
           ...(existingLh?.podReceiveDate ? { podReceiveDate: existingLh.podReceiveDate } : {}),
@@ -2055,6 +2477,10 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
         setActiveDraftTabId(null);
       }
       resetForm();
+      if (printPdfYn === 'Y') {
+        const pdf = await generateLR3CopyPDF({ id, ...payload }, company, lrOrientation, undefined, false);
+        onPreviewPdf(pdf, 'LR Copy');
+      }
       if (andSendToBilling) {
         onSendCnToInvoice({ id, ...payload });
       }
@@ -2606,7 +3032,9 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
                     onClick={() => {
                       onShowConfirm({
                         title: `Delete Consignment ${cn.cnNo}?`,
-                        description: `Delete LR ${cn.cnNo} (${cn.consignorName}) permanently?`,
+                        description: cn.billed
+                          ? `WARNING: LR ${cn.cnNo} (${cn.consignorName}) is linked to Invoice ${cn.taxInvNo || cn.invoiceId || 'Yes'}. Delete or unbill the invoice first before deleting, or confirm permanent removal?`
+                          : `Delete LR ${cn.cnNo} (${cn.consignorName}) permanently?`,
                         confirmLabel: 'Delete LR',
                         variant: 'danger',
                         onConfirm: () => removeDocument('consignments', cn.id),
@@ -2923,1968 +3351,408 @@ const ConsignmentModuleInner: React.FC<ConsignmentModuleProps> = ({
           </div>
         )}
 
-        <div className="mx-4 mt-3 p-3 rounded-lg bg-amber-50/70 border border-amber-200 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="md:col-span-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <label className="font-bold text-slate-900">
-                Mandatory Billing Party * <span className="text-[10px] text-amber-800">(Required before Save / Billing)</span>
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {consignorName.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBillingPartyName(consignorName.trim());
-                      setSelectedBillingPartyId(selectedConsignorId);
-                      setValidationError(null);
-                      applyRouteSmartAutoFill(consignorName.trim(), toCity);
-                    }}
-                    className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-[10px] font-bold text-amber-900 cursor-pointer"
-                  >
-                    Use Consignor
-                  </button>
-                )}
-                {consigneeName.trim() && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBillingPartyName(consigneeName.trim());
-                      setSelectedBillingPartyId(selectedConsigneeId);
-                      setValidationError(null);
-                      applyRouteSmartAutoFill(consigneeName.trim(), toCity);
-                    }}
-                    className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-[10px] font-bold text-amber-900 cursor-pointer"
-                  >
-                    Use Consignee
-                  </button>
-                )}
-                {billingPartyName.trim() &&
-                  !parties.some(
-                    (p) => p.name.trim().toLowerCase() === billingPartyName.trim().toLowerCase()
-                  ) && (
-                    <button
-                      type="button"
-                      onClick={() => handleAddBillingPartyOption(billingPartyName)}
-                      className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-[10px] font-bold text-white cursor-pointer"
-                    >
-                      + Save to Customer Master
-                    </button>
-                  )}
-              </div>
-            </div>
-            <RichEntityPicker<Party>
-              ariaLabel="Mandatory Billing Party"
-              value={billingPartyName}
-              selectedId={selectedBillingPartyId}
-              onChangeText={(val) => {
-                setBillingPartyName(val);
-                const matches = billingCustomerParties.filter(
-                  (p) => p.name.trim().toLowerCase() === val.trim().toLowerCase()
-                );
-                setSelectedBillingPartyId(matches.length === 1 ? matches[0].id : '');
-                if (val.trim()) setValidationError(null);
-                applyRouteSmartAutoFill(val, toCity);
-              }}
-              onSelectEntity={(p) => {
-                setBillingPartyName(p.name);
-                setSelectedBillingPartyId(p.id);
-                setValidationError(null);
-                applyRouteSmartAutoFill(p.name, toCity);
-              }}
-              items={billingCustomerParties}
-              getId={(p) => p.id}
-              getValue={(p) => p.name}
-              getSearchText={(p) =>
-                `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''}`
-              }
-              renderTitle={(p) => p.name}
-              renderBadge={(p) => p.partyType}
-              renderDetails={(p) => formatPartyDetailsLine(p)}
-              placeholder="Search Customer by Name, GSTIN, City, Address or Phone..."
-              inputClassName={!billingPartyName.trim() ? 'border-amber-400' : 'border-emerald-400'}
-              quickPreview={(() => {
-                const clean = billingPartyName.trim().toLowerCase();
-                if (!clean) return null;
-                const matches = billingCustomerParties.filter(
-                  (p) => p.name.trim().toLowerCase() === clean
-                );
-                const resolved =
-                  (selectedBillingPartyId
-                    ? billingCustomerParties.find((p) => p.id === selectedBillingPartyId)
-                    : undefined) ||
-                  (matches.length === 1 ? matches[0] : matches[0]);
-                return (
-                  <EntityQuickPreviewCard
-                    kind="party"
-                    party={resolved}
-                    duplicateCount={matches.length}
-                    ambiguousSelected={matches.length > 1 && !selectedBillingPartyId}
-                  />
-                );
-              })()}
-            />
-          </div>
-
-          <div>
-            <label className="block font-bold text-slate-900 mb-1">
-              Mandatory Payment Credit Days *
-            </label>
-            <div className="flex items-center gap-1.5">
-              <SearchableSelect
-                ariaLabel="Mandatory Payment Credit Days"
-                value={creditDaysOption}
-                onChange={(val) => {
-                  setCreditDaysOption(val);
-                  if (val) setValidationError(null);
-                }}
-                options={[
-                  { value: '', label: '-- Select Credit Days --' },
-                  ...creditDayPresets.map((days) => ({
-                    value: String(days),
-                    label: `${days} Days Credit`,
-                  })),
-                  { value: 'custom', label: 'Custom Days...' },
-                ]}
-                className="flex-1 min-w-0"
-                buttonClassName={`font-bold ${
-                  !resolvedCreditDays ? 'border-amber-400 text-amber-900' : 'border-emerald-400 text-emerald-900'
-                }`}
-              />
-              {creditDaysOption === 'custom' && (
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={customCreditDays}
-                  onChange={(e) => {
-                    setCustomCreditDays(e.target.value);
-                    if (Number(e.target.value) > 0) setValidationError(null);
-                  }}
-                  placeholder="Days"
-                  className="w-20 px-2 py-1.5 rounded border border-blue-400 font-mono-num text-xs"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-
-        <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3.5 text-xs">
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Billed At (Branch Link) *
-            </label>
-            <EditableSearchSelect
-              ariaLabel="Billed At Branch"
-              value={billedAtBranch}
-              onChange={setBilledAtBranch}
-              options={branchDropdownOptions}
-              placeholder="Kolkata / Varanasi / Jharkhand..."
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              C/N Number * <span className="text-[10px] font-normal text-blue-700">(Auto Last+1 · Enter Recalls)</span>
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                required
-                value={cnNo}
-                onChange={(e) => {
-                  cnNoDirtyRef.current = true;
-                  setAutoAtomicCn(false);
-                  setCnNo(e.target.value.toUpperCase());
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    void handleFoxProCnRecall(cnNo, 'enter');
-                  }
-                }}
-                onBlur={() => {
-                  void handleFoxProCnRecall(cnNo, 'blur');
-                }}
-                title="Type C/N Number (e.g. 147 or KOL-147/26-27) and press Enter to recall saved Consignment Note"
-                className="w-full pl-2.5 pr-7 py-1.5 rounded border border-slate-300 font-mono-num font-bold text-blue-900 bg-blue-50/40"
-              />
-              <button
-                type="button"
-                onClick={() => void handleFoxProCnRecall(cnNo, 'click')}
-                title="Recall C/N by Number (Enter)"
-                aria-label="Recall C/N by Number"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-500 hover:text-[#0D47A1] cursor-pointer"
-              >
-                <Search className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">C/N Date *</label>
-            <input
-              type="date"
-              required
-              value={cnDate}
-              onChange={(e) => setCnDate(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-            />
-          </div>
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <label className="font-semibold text-slate-700">Delivery Office</label>
-              <div className="inline-flex items-center gap-1">
-                <span className="text-[10px] font-bold text-slate-600">Stock Transfer:</span>
-                <YesNoSelect
-                  ariaLabel="Stock Transfer (Yes/No)"
-                  value={stockTransfer}
-                  onChange={(next) => setStockTransfer(next)}
-                />
-              </div>
-            </div>
-            <EditableSearchSelect
-              ariaLabel="Delivery Office"
-              value={deliveryOffice}
-              onChange={setDeliveryOffice}
-              options={deliveryPlaceOptions}
-              placeholder="Search Delivery Office / Border Hub..."
-              onAddOption={(val) => addDropdownItem(ownerUid, company, 'deliveryPlaces', val)}
-              onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'deliveryPlaces', oldV, newV)}
-              onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'deliveryPlaces', val)}
-            />
-          </div>
-        </div>
-        <div className="px-4 pb-4 grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Consignor Name *</label>
-            <RichEntityPicker<Party>
-              ariaLabel="Consignor Name"
-              value={consignorName}
-              selectedId={selectedConsignorId}
-              onChangeText={(val) => handleSelectConsignor(val)}
-              onSelectEntity={(p) => handleSelectConsignorEntity(p)}
-              items={consignorParties}
-              getId={(p) => p.id}
-              getValue={(p) => p.name}
-              getSearchText={(p) =>
-                `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''}`
-              }
-              renderTitle={(p) => p.name}
-              renderBadge={(p) => p.partyType}
-              renderDetails={(p) => formatPartyDetailsLine(p)}
-              placeholder="Search Consignor Customer by Name, GSTIN, City or Phone..."
-              required
-              quickPreview={(() => {
-                const clean = consignorName.trim().toLowerCase();
-                if (!clean) return null;
-                const matches = consignorParties.filter(
-                  (p) => p.name.trim().toLowerCase() === clean
-                );
-                const resolved =
-                  (selectedConsignorId
-                    ? consignorParties.find((p) => p.id === selectedConsignorId)
-                    : undefined) ||
-                  (matches.length === 1 ? matches[0] : matches[0]);
-                return (
-                  <EntityQuickPreviewCard
-                    kind="party"
-                    party={resolved}
-                    duplicateCount={matches.length}
-                    ambiguousSelected={matches.length > 1 && !selectedConsignorId}
-                    compact
-                  />
-                );
-              })()}
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Consignor Address (Auto-fills PIN &amp; Country)</label>
-            <input
-              type="text"
-              value={consignorAddress}
-              onChange={(e) => setConsignorAddress(e.target.value)}
-              placeholder="City / Address (India, BD, Nepal, Bhutan)"
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-            />
-            <PinCountryInputs
-              labelPrefix="Consignor"
-              pinCode={consignorPinCode}
-              country={consignorCountry}
-              onPinChange={setConsignorPinCode}
-              onCountryChange={setConsignorCountry}
-              compact
-            />
-          </div>
-          <div>
-            <GstinInputField
-              label="Consignor GSTIN"
-              value={consignorGstin}
-              onChange={setConsignorGstin}
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Consignee Name *</label>
-            <RichEntityPicker<Party>
-              ariaLabel="Consignee Name"
-              value={consigneeName}
-              selectedId={selectedConsigneeId}
-              onChangeText={(val) => handleSelectConsignee(val)}
-              onSelectEntity={(p) => handleSelectConsigneeEntity(p)}
-              items={consigneeParties}
-              getId={(p) => p.id}
-              getValue={(p) => p.name}
-              getSearchText={(p) =>
-                `${p.name} ${p.gstin || ''} ${p.pan || ''} ${p.address || ''} ${p.phone || ''}`
-              }
-              renderTitle={(p) => p.name}
-              renderBadge={(p) => p.partyType}
-              renderDetails={(p) => formatPartyDetailsLine(p)}
-              placeholder="Search Consignee Customer by Name, GSTIN, City or Phone..."
-              required
-              quickPreview={(() => {
-                const clean = consigneeName.trim().toLowerCase();
-                if (!clean) return null;
-                const matches = consigneeParties.filter(
-                  (p) => p.name.trim().toLowerCase() === clean
-                );
-                const resolved =
-                  (selectedConsigneeId
-                    ? consigneeParties.find((p) => p.id === selectedConsigneeId)
-                    : undefined) ||
-                  (matches.length === 1 ? matches[0] : matches[0]);
-                return (
-                  <EntityQuickPreviewCard
-                    kind="party"
-                    party={resolved}
-                    duplicateCount={matches.length}
-                    ambiguousSelected={matches.length > 1 && !selectedConsigneeId}
-                    compact
-                  />
-                );
-              })()}
-            />
-          </div>
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Consignee Address (Auto-fills PIN &amp; Country)</label>
-            <input
-              type="text"
-              value={consigneeAddress}
-              onChange={(e) => setConsigneeAddress(e.target.value)}
-              placeholder="City / Address (India, BD, Nepal, Bhutan)"
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-            />
-            <PinCountryInputs
-              labelPrefix="Consignee"
-              pinCode={consigneePinCode}
-              country={consigneeCountry}
-              onPinChange={setConsigneePinCode}
-              onCountryChange={setConsigneeCountry}
-              compact
-            />
-          </div>
-          <div>
-            <GstinInputField
-              label="Consignee GSTIN"
-              value={consigneeGstin}
-              onChange={setConsigneeGstin}
-            />
-          </div>
-
-          {/* All-India + Cross-Border Route Cascade (Origin & Destination States / Districts) */}
-          <div className="md:col-span-3 p-3 rounded-lg bg-blue-50/50 border border-blue-200 grid grid-cols-1 md:grid-cols-6 gap-2.5">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">From State / Country</label>
-              <EditableSearchSelect
-                ariaLabel="From State or Country"
-                value={fromState}
-                onChange={(val) => {
-                  setFromState(val);
-                  setFromDistrict('');
-                  const inf = inferGstStateCodeAndName({ state: val });
-                  if (inf.code) setOriginGstStateCode(inf.code);
-                }}
-                options={stateOptions}
-                placeholder="19 - West Bengal"
-                onAddOption={(val) => addDropdownItem(ownerUid, company, 'states', val)}
-                onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'states', oldV, newV)}
-                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'states', val)}
-              />
-              <div className="mt-1">
-                <SearchableSelect
-                  ariaLabel="Origin GST State Code"
-                  value={originGstStateCode}
-                  onChange={setOriginGstStateCode}
-                  options={GST_STATE_CODE_OPTIONS.map((s) => ({ value: s.code, label: `GST ${s.label}` }))}
-                  buttonClassName="text-[10px] py-1 font-mono-num"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">From District</label>
-              <EditableSearchSelect
-                ariaLabel="From District"
-                value={fromDistrict}
-                onChange={(val) => {
-                  setFromDistrict(val);
-                  if (val && (!fromCity || fromCity === 'KOLKATA')) {
-                    setFromCity(val.split('(')[0].trim().toUpperCase());
-                  }
-                }}
-                options={fromDistrictOptions}
-                placeholder="Select Origin District..."
-                onAddOption={(val) => upsertDistrictItem(ownerUid, company, fromState, { type: 'add', value: val })}
-                onEditOption={(oldV, newV) => upsertDistrictItem(ownerUid, company, fromState, { type: 'edit', oldValue: oldV, newValue: newV })}
-                onDeleteOption={(val) => upsertDistrictItem(ownerUid, company, fromState, { type: 'delete', value: val })}
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">From City / Town *</label>
-              <input
-                type="text"
-                required
-                value={fromCity}
-                onChange={(e) => setFromCity(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
-              />
-              <PinCountryInputs
-                labelPrefix="From"
-                pinCode={fromPinCode}
-                country={fromCountry}
-                onPinChange={setFromPinCode}
-                onCountryChange={setFromCountry}
-                compact
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">To State / Country</label>
-              <EditableSearchSelect
-                ariaLabel="To State or Country"
-                value={toState}
-                onChange={(val) => {
-                  setToState(val);
-                  setToDistrict('');
-                  const inf = inferGstStateCodeAndName({ state: val });
-                  if (inf.code) setDestGstStateCode(inf.code);
-                }}
-                options={stateOptions}
-                placeholder="Select State / Nepal / BD / Bhutan"
-                onAddOption={(val) => addDropdownItem(ownerUid, company, 'states', val)}
-                onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'states', oldV, newV)}
-                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'states', val)}
-              />
-              <div className="mt-1">
-                <SearchableSelect
-                  ariaLabel="Destination GST State Code"
-                  value={destGstStateCode}
-                  onChange={setDestGstStateCode}
-                  options={GST_STATE_CODE_OPTIONS.map((s) => ({ value: s.code, label: `GST ${s.label}` }))}
-                  buttonClassName="text-[10px] py-1 font-mono-num"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">To District / ICP</label>
-              <EditableSearchSelect
-                ariaLabel="To District"
-                value={toDistrict}
-                onChange={(val) => {
-                  setToDistrict(val);
-                  if (val) {
-                    const nextCity = val.split('(')[0].trim().toUpperCase();
-                    setToCity(nextCity);
-                    applyRouteSmartAutoFill(billingPartyName || consignorName, nextCity);
-                  }
-                }}
-                options={toDistrictOptions}
-                placeholder="Select Destination District..."
-                onAddOption={(val) => upsertDistrictItem(ownerUid, company, toState, { type: 'add', value: val })}
-                onEditOption={(oldV, newV) => upsertDistrictItem(ownerUid, company, toState, { type: 'edit', oldValue: oldV, newValue: newV })}
-                onDeleteOption={(val) => upsertDistrictItem(ownerUid, company, toState, { type: 'delete', value: val })}
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">To City / Destination *</label>
-              <input
-                type="text"
-                required
-                value={toCity}
-                onChange={(e) => {
-                  const nextCity = e.target.value;
-                  setToCity(nextCity);
-                  applyRouteSmartAutoFill(billingPartyName || consignorName, nextCity);
-                }}
-                placeholder="SILIGURI / BIRGUNJ / DHAKA"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white"
-              />
-              <PinCountryInputs
-                labelPrefix="To"
-                pinCode={toPinCode}
-                country={toCountry}
-                onPinChange={setToPinCode}
-                onCountryChange={setToCountry}
-                compact
-              />
-            </div>
-          </div>
-
-          {/* Vehicles Toggle + Single/Multi-Lorry & Driver Auto-Fill */}
-          <div className="md:col-span-3 p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="inline-flex items-center gap-1.5">
-                  <span className="font-bold text-slate-800">Input Vehicle No.?</span>
-                  <YesNoSelect
-                    ariaLabel="Input Vehicle No Yes or No"
-                    value={hasVehicleNo}
-                    onChange={(next) => setHasVehicleNo(next)}
-                  />
-                </div>
-                <div className="inline-flex items-center gap-1.5">
-                  <span className="font-bold text-slate-700">Bill-To Party Flag [P]:</span>
-                  <YesNoSelect
-                    ariaLabel="Bill To Party Flag P"
-                    value={billToPartyFlag}
-                    onChange={setBillToPartyFlag}
-                  />
-                </div>
-              </div>
-              {!hasVehicleNo && (
-                <span className="text-[11px] font-bold text-emerald-700">
-                  Vehicle fields hidden — ready for instant save without Truck No.
-                </span>
-              )}
-            </div>
-
-            {hasVehicleNo && (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Primary Truck No *</label>
-                    <RichEntityPicker<Vehicle>
-                      ariaLabel="Primary Truck No"
-                      value={truckNo}
-                      selectedId={selectedVehicleId}
-                      onChangeText={(val) => handleSelectVehicle(val)}
-                      onSelectEntity={(v) => handleSelectVehicleEntity(v)}
-                      items={vehicles}
-                      getId={(v) => v.id}
-                      getValue={(v) => v.truckNo}
-                      getSearchText={(v) =>
-                        `${v.truckNo} ${v.ownerName || ''} ${v.vehicleMake || ''} ${v.bodyType || ''} ${v.vehicleType || ''} ${v.ownerPhone || ''}`
-                      }
-                      renderTitle={(v) => v.truckNo}
-                      renderBadge={(v) => v.vehicleMake || v.bodyType || v.vehicleType || 'Truck'}
-                      renderDetails={(v) => formatVehicleDetailsLine(v)}
-                      placeholder="WB51B0800 — Search Truck, Owner, Make or Body..."
-                      required={hasVehicleNo}
-                      uppercase
-                      inputClassName="font-mono-num"
-                      quickPreview={(() => {
-                        const clean = truckNo.trim().toUpperCase();
-                        if (!clean) return null;
-                        const resolved =
-                          (selectedVehicleId
-                            ? vehicles.find((v) => v.id === selectedVehicleId)
-                            : undefined) ||
-                          vehicles.find((v) => v.truckNo.trim().toUpperCase() === clean);
-                        return <EntityQuickPreviewCard kind="vehicle" vehicle={resolved} />;
-                      })()}
-                    />
-                    <MultiNoYesToggle
-                      label="Multi-Vehicle"
-                      value={hasMultiVehicle}
-                      onChange={(next) => {
-                        setHasMultiVehicle(next);
-                        if (next && multiVehicleRows.length === 0) {
-                          setMultiVehicleRows([{ truckNo: '', transshipmentPoint: '', hireAmount: 0 }]);
-                        }
-                      }}
-                      summaryText={
-                        hasMultiVehicle && multiVehicleRows.length > 0
-                          ? `${multiVehicleRows.length} extra`
-                          : undefined
-                      }
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Owner Name <span className="text-[10px] text-slate-500">(Vehicle Owner)</span>
-                    </label>
-                    <RichEntityPicker<Party>
-                      ariaLabel="Owner Name"
-                      value={ownerName}
-                      selectedId={selectedOwnerId}
-                      onChangeText={(val) => {
-                        setOwnerName(val);
-                        const clean = val.trim().toLowerCase();
-                        const matches = ownerAndBrokerParties.filter(
-                          (p) => p.name.trim().toLowerCase() === clean
-                        );
-                        setSelectedOwnerId(matches.length === 1 ? matches[0].id : '');
-                      }}
-                      onSelectEntity={(p) => {
-                        setOwnerName(p.name);
-                        setSelectedOwnerId(p.id);
-                      }}
-                      items={ownerAndBrokerParties}
-                      getId={(p) => p.id}
-                      getValue={(p) => p.name}
-                      getSearchText={(p) =>
-                        `${p.name} ${p.pan || ''} ${p.phone || ''} ${p.address || ''} ${p.partyType}`
-                      }
-                      renderTitle={(p) => p.name}
-                      renderBadge={(p) => p.partyType}
-                      renderDetails={(p) => formatPartyDetailsLine(p)}
-                      placeholder="Search Lorry Owner..."
-                      quickPreview={(() => {
-                        const clean = ownerName.trim().toLowerCase();
-                        if (!clean) return null;
-                        const matches = ownerAndBrokerParties.filter(
-                          (p) => p.name.trim().toLowerCase() === clean
-                        );
-                        const resolved =
-                          (selectedOwnerId
-                            ? ownerAndBrokerParties.find((p) => p.id === selectedOwnerId)
-                            : undefined) ||
-                          (matches.length === 1 ? matches[0] : matches[0]);
-                        return (
-                          <EntityQuickPreviewCard
-                            kind="owner"
-                            party={resolved}
-                            duplicateCount={matches.length}
-                            ambiguousSelected={matches.length > 1 && !selectedOwnerId}
-                            compact
-                          />
-                        );
-                      })()}
-                    />
-                    <div className="mt-1.5">
-                      <MultiRoleEntitySelector
-                        roleLabel="Owner"
-                        compact
-                        mode={ownerMode}
-                        onModeChange={setOwnerMode}
-                        rows={additionalOwners}
-                        onChangeRows={setAdditionalOwners}
-                        primarySummary={{ name: ownerName, tdsRatePct: ownerTdsPct }}
-                        disabled={readOnly}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">
-                      Driver Name <span className="text-[10px] text-emerald-700">(Auto-Fills DL &amp; Mobile)</span>
-                    </label>
-                    <RichEntityPicker<Driver>
-                      ariaLabel="Driver Name"
-                      value={driverName}
-                      selectedId={selectedDriverId}
-                      onChangeText={(val) => handleSelectDriver(val)}
-                      onSelectEntity={(d) => handleSelectDriverEntity(d)}
-                      items={strictDrivers}
-                      getId={(d) => d.id}
-                      getValue={(d) => d.name}
-                      getSearchText={(d) => `${d.name} ${d.dlNo || ''} ${d.phone || ''}`}
-                      renderTitle={(d) => d.name}
-                      renderDetails={(d) => formatDriverDetailsLine(d)}
-                      placeholder="Search Driver by Name, D/L No or Mobile..."
-                      quickPreview={(() => {
-                        const clean = driverName.trim().toLowerCase();
-                        if (!clean) return null;
-                        const matches = strictDrivers.filter((d) => d.name.trim().toLowerCase() === clean);
-                        const resolved =
-                          (selectedDriverId
-                            ? strictDrivers.find((d) => d.id === selectedDriverId)
-                            : undefined) ||
-                          (matches.length === 1 ? matches[0] : matches[0]);
-                        return (
-                          <EntityQuickPreviewCard
-                            kind="driver"
-                            driver={resolved}
-                            duplicateCount={matches.length}
-                            compact
-                          />
-                        );
-                      })()}
-                    />
-                  </div>
-                </div>
-
-                {hasMultiVehicle && (
-                  <MultiVehicleRepeater
-                    rows={multiVehicleRows}
-                    onChange={(next) => {
-                      setMultiVehicleRows(next);
-                      setExtraVehicles(next.map((r) => r.truckNo.trim().toUpperCase()).filter(Boolean));
-                    }}
-                    vehicles={vehicles}
-                  />
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Driver D/L No</label>
-                    <input
-                      type="text"
-                      value={driverDlNo}
-                      onChange={(e) => setDriverDlNo(e.target.value.toUpperCase())}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num uppercase"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Driver D/L Validity</label>
-                    <input
-                      type="date"
-                      value={driverDlExpiry}
-                      onChange={(e) => setDriverDlExpiry(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Driver Mobile</label>
-                    <input
-                      type="text"
-                      value={driverMobile}
-                      onChange={(e) => setDriverMobile(e.target.value)}
-                      placeholder="10-digit Mobile"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Driver Aadhaar No.</label>
-                    <input
-                      type="text"
-                      value={driverAadhaarNo}
-                      onChange={(e) => setDriverAadhaarNo(e.target.value.replace(/\D/g, '').slice(0, 12))}
-                      placeholder="12-digit Aadhaar"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <MultiRoleEntitySelector
-                    roleLabel="Driver"
-                    compact
-                    mode={hasMultiDriver || driverMode === 'M' ? 'M' : 'S'}
-                    onModeChange={(nextMode) => {
-                      setDriverMode(nextMode);
-                      const isMulti = nextMode === 'M';
-                      setHasMultiDriver(isMulti);
-                      if (isMulti && extraDrivers.length === 0) {
-                        setExtraDrivers([{ name: '', mobile: '', dlNo: '', dlExpiry: '', aadhaarNo: '' }]);
-                      }
-                    }}
-                    rows={extraDrivers}
-                    onChangeRows={(nextRows) => {
-                      setExtraDrivers(
-                        nextRows.map((r) => ({
-                          name: r.name || '',
-                          mobile: r.mobile || '',
-                          dlNo: r.dlNo || '',
-                          dlExpiry: r.dlExpiry || '',
-                          aadhaarNo: r.aadhaarNo || '',
-                          pan: r.pan || '',
-                          bankName: r.bankName || '',
-                          bankAccountNo: r.bankAccountNo || '',
-                          bankIfsc: r.bankIfsc || '',
-                          tdsRatePct: Number(r.tdsRatePct) || 0,
-                        }))
-                      );
-                    }}
-                    primarySummary={{
-                      name: driverName,
-                      dlNo: driverDlNo,
-                      dlExpiry: driverDlExpiry,
-                      mobile: driverMobile,
-                      tdsRatePct: driverTdsPct,
-                    }}
-                    disabled={readOnly}
-                  />
-                  {hasMultiDriver && (
-                    <MultiDriverRepeater
-                      rows={extraDrivers}
-                      onChange={setExtraDrivers}
-                      drivers={drivers}
-                    />
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Searchable Broker Master + Short-Code Selectors [P/G/D], [R/E/T], [O/C/I] */}
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Broker (A-Z Broker Master)</label>
-            <RichEntityPicker<Party>
-              ariaLabel="Broker Name"
-              value={brokerName}
-              selectedId={selectedBrokerId}
-              onChangeText={(val) => {
-                setBrokerName(val);
-                const matches = brokerMasterParties.filter(
-                  (p) => p.name.trim().toLowerCase() === val.trim().toLowerCase()
-                );
-                setSelectedBrokerId(matches.length === 1 ? matches[0].id : '');
-              }}
-              onSelectEntity={(b) => {
-                setBrokerName(b.name);
-                setSelectedBrokerId(b.id);
-              }}
-              items={brokerMasterParties}
-              getId={(b) => b.id}
-              getValue={(b) => b.name}
-              getSearchText={(b) => `${b.name} ${b.pan || ''} ${b.phone || ''} ${b.address || ''}`}
-              renderTitle={(b) => b.name}
-              renderBadge={(b) => b.pan || 'Broker'}
-              renderDetails={(b) => formatPartyDetailsLine(b)}
-              placeholder="Search Broker by Name, PAN or Mobile..."
-            />
-            <div className="mt-1.5">
-              <MultiRoleEntitySelector
-                roleLabel="Broker"
-                compact
-                mode={brokerMode}
-                onModeChange={setBrokerMode}
-                rows={additionalBrokers}
-                onChangeRows={setAdditionalBrokers}
-                primarySummary={{ name: brokerName, tdsRatePct: brokerTdsPct }}
-                disabled={readOnly}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Delivery Type &amp; Risk [O / C / I]
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <SearchableSelect
-                ariaLabel="Delivery Type"
-                value={deliveryType}
-                onChange={(val) => {
-                  const next = (val || 'Party Delivery') as
-                    | 'Door Delivery'
-                    | 'Port Delivery'
-                    | 'Party Delivery'
-                    | 'Godown Delivery';
-                  setDeliveryType(next);
-                  setDeliveryModeCode(
-                    next === 'Door Delivery' ? 'D' : next === 'Godown Delivery' ? 'G' : 'P'
-                  );
-                }}
-                options={[
-                  { value: 'Door Delivery', label: 'Door Delivery (D)' },
-                  { value: 'Port Delivery', label: 'Port Delivery (P)' },
-                  { value: 'Party Delivery', label: 'Party Delivery (P)' },
-                  { value: 'Godown Delivery', label: 'Godown Delivery (G)' },
-                ]}
-              />
-              <SearchableSelect
-                ariaLabel="Risk Taken By O C I"
-                value={riskTakenBy}
-                onChange={(val) => setRiskTakenBy((val || 'O') as 'O' | 'C' | 'I')}
-                options={RISK_TYPE_CODES.map((c) => ({ value: c.code, label: c.label }))}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Freight Mode &amp; GST Paid By [R/E/T]</label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <SearchableSelect
-                ariaLabel="Freight Mode"
-                value={freightMode}
-                onChange={(val) => {
-                  const next = (val || 'To Pay') as 'To Pay' | 'Paid' | 'To Be Billed';
-                  setFreightMode(next);
-                  if (next === 'Paid') {
-                    setPaidAmount(totalFreight || '0');
-                    setToPayAmount('0');
-                    setBillToPartyFlag(false);
-                  } else if (next === 'To Pay') {
-                    setToPayAmount(totalFreight || '0');
-                    setPaidAmount('0');
-                    setBillToPartyFlag(false);
-                  } else {
-                    setBillToPartyFlag(true);
-                  }
-                }}
-                options={[
-                  { value: 'To Pay', label: 'To Pay' },
-                  { value: 'Paid', label: 'Paid' },
-                  { value: 'To Be Billed', label: 'To Be Billed' },
-                ]}
-              />
-              <SearchableSelect
-                ariaLabel="GST Paid By R E T"
-                value={gstPaidByCode}
-                onChange={(val) => {
-                  const code = (val || 'E') as 'R' | 'E' | 'T';
-                  setGstPaidByCode(code);
-                  setGstPaidBy(code === 'R' ? 'Consignor' : code === 'T' ? 'Transporter' : 'Consignee');
-                }}
-                options={GST_PAID_BY_CODES.map((c) => ({ value: c.code, label: c.label }))}
-              />
-            </div>
-          </div>
-
-          {/* Package Count & Mode (Supports MULTI) */}
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              No. of Packages &amp; Packing Mode
-            </label>
-            <div className="grid grid-cols-2 gap-1.5">
-              <input
-                type="text"
-                value={packages}
-                onChange={(e) => setPackages(e.target.value)}
-                placeholder="400"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300"
-              />
-              <EditableSearchSelect
-                ariaLabel="Package Mode"
-                value={packageMode}
-                onChange={(val) => {
-                  setPackageMode(val);
-                  if (val === 'MULTI' && multiGoodsItems.length === 0) {
-                    setMultiGoodsItems([{ description: particulars || '', packages: Number(packages) || 1, packageMode: 'BOXES', weightKg: 0 }]);
-                  }
-                }}
-                options={packageModeOptions}
-                placeholder="NOS / BOXES / MULTI..."
-                onAddOption={(val) => addDropdownItem(ownerUid, company, 'packageModes', val)}
-                onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'packageModes', oldV, newV)}
-                onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'packageModes', val)}
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Goods Description / Particulars (All-India or MULTI)
-            </label>
-            <EditableSearchSelect
-              ariaLabel="Non-Liquid Goods Description"
-              value={particulars}
-              onChange={(val) => {
-                setParticulars(val);
-                if (val === 'MULTI') {
-                  setPackageMode('MULTI');
-                  if (multiGoodsItems.length === 0) {
-                    setMultiGoodsItems([{ description: '', packages: 1, packageMode: 'BOXES', weightKg: 0 }]);
-                  }
-                }
-              }}
-              options={goodsOptions}
-              placeholder="Search Tea, Steel, Pipes, Machinery or MULTI..."
-              onAddOption={(val) => addDropdownItem(ownerUid, company, 'goodsTypes', val)}
-              onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'goodsTypes', oldV, newV)}
-              onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'goodsTypes', val)}
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Weights — Actual / Gross / Charged (MT or Kg)
-            </label>
-            <div className="grid grid-cols-3 gap-1">
-              <input
-                type="number"
-                step="0.001"
-                value={nettWeight}
-                onChange={(e) => {
-                  const nextWt = e.target.value;
-                  setNettWeight(nextWt);
-                  if (!chargedWeight || chargedWeight === '0') setChargedWeight(nextWt);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nextWt, chargedWeight || nextWt, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="Actual"
-                title="Actual / Nett Weight"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-              <input
-                type="number"
-                step="0.001"
-                value={grossWeight}
-                onChange={(e) => setGrossWeight(e.target.value)}
-                placeholder="Gross"
-                title="Gross Weight"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-              <input
-                type="number"
-                step="0.001"
-                value={chargedWeight}
-                onChange={(e) => {
-                  const cw = e.target.value;
-                  setChargedWeight(cw);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, cw, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="Charged"
-                title="Charged Weight"
-                className="w-full px-2 py-1.5 rounded border border-blue-300 bg-blue-50/40 font-mono-num font-semibold"
-              />
-            </div>
-          </div>
-
-          {/* Dynamic Multi-Goods Table (when Package Mode / Goods = MULTI) */}
-          {(packageMode === 'MULTI' || particulars === 'MULTI' || multiGoodsItems.length > 0) && (
-            <div className="md:col-span-3 p-3 rounded-lg bg-indigo-50/60 border border-indigo-200 space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-indigo-950">
-                  Multi-Goods / Mixed Consignment Schedule ({multiGoodsItems.length} rows — up to 50 items)
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setMultiGoodsItems((prev) =>
-                      prev.length < 50
-                        ? [...prev, { description: '', packages: 1, packageMode: 'BOXES', weightKg: 0 }]
-                        : prev
-                    )
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-700 hover:bg-indigo-800 text-white text-[11px] font-bold cursor-pointer"
-                >
-                  <Plus className="w-3 h-3" /> Add Item Row
-                </button>
-              </div>
-              <div className="space-y-1.5 max-h-60 overflow-y-auto">
-                {multiGoodsItems.map((item, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 bg-white p-1.5 rounded border border-indigo-100">
-                    <input
-                      type="number"
-                      value={item.packages}
-                      onChange={(e) =>
-                        setMultiGoodsItems((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, packages: Number(e.target.value) || 0 } : r))
-                        )
-                      }
-                      placeholder="Pkgs"
-                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 font-mono-num"
-                    />
-                    <input
-                      type="text"
-                      value={item.packageMode}
-                      onChange={(e) =>
-                        setMultiGoodsItems((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, packageMode: e.target.value.toUpperCase() } : r))
-                        )
-                      }
-                      placeholder="Mode (BOX/BAG)"
-                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 uppercase"
-                    />
-                    <input
-                      type="text"
-                      value={item.description}
-                      onChange={(e) =>
-                        setMultiGoodsItems((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, description: e.target.value } : r))
-                        )
-                      }
-                      placeholder={`Item #${idx + 1} Description`}
-                      className="sm:col-span-5 px-2 py-1 rounded border border-slate-300"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={item.weightKg}
-                      onChange={(e) =>
-                        setMultiGoodsItems((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, weightKg: Number(e.target.value) || 0 } : r))
-                        )
-                      }
-                      placeholder="Wt (Kg)"
-                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 font-mono-num"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setMultiGoodsItems((prev) => prev.filter((_, i) => i !== idx))}
-                      className="sm:col-span-1 text-red-600 font-bold cursor-pointer"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Dynamic Multi-Weight Split Form (Mixed 1kg - 5,000kg) */}
-          <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-            <div className="inline-flex items-center gap-2">
-              <span className="font-bold text-slate-800">Multi-Weight Schedule (Mixed 1 kg – 5,000 kg):</span>
-              <YesNoSelect
-                ariaLabel="Multi Weight Yes or No"
-                value={hasMultiWeight}
-                onChange={(next) => {
-                  setHasMultiWeight(next);
-                  if (next && multiWeights.length === 0) {
-                    setMultiWeights([{ label: 'Lot 1', actualWeightKg: 0, grossWeightKg: 0, chargedWeightKg: 0 }]);
-                  }
-                }}
-              />
-            </div>
-            {hasMultiWeight && (
-              <button
-                type="button"
-                onClick={() =>
-                  setMultiWeights((prev) => [
-                    ...prev,
-                    { label: `Lot ${prev.length + 1}`, actualWeightKg: 0, grossWeightKg: 0, chargedWeightKg: 0 },
-                  ])
-                }
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-slate-300 hover:bg-blue-50 text-blue-800 text-[11px] font-bold cursor-pointer"
-              >
-                <Plus className="w-3 h-3" /> Add Weight Split
-              </button>
-            )}
-          </div>
-          {hasMultiWeight && multiWeights.length > 0 && (
-            <div className="md:col-span-3 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-              {multiWeights.map((mw, idx) => (
-                <div key={idx} className="p-2 rounded border border-slate-300 bg-white space-y-1">
-                  <div className="flex items-center justify-between gap-1">
-                    <input
-                      type="text"
-                      value={mw.label}
-                      onChange={(e) =>
-                        setMultiWeights((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))
-                        )
-                      }
-                      placeholder="Lot / Size Label"
-                      className="flex-1 text-xs font-semibold border-b border-slate-200 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setMultiWeights((prev) => prev.filter((_, i) => i !== idx))}
-                      className="text-red-600 text-xs font-bold cursor-pointer"
-                    >
-                      ×
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1 text-[11px]">
-                    <input
-                      type="number"
-                      value={mw.actualWeightKg}
-                      onChange={(e) =>
-                        setMultiWeights((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, actualWeightKg: Number(e.target.value) || 0 } : x))
-                        )
-                      }
-                      placeholder="Act Kg"
-                      className="px-1.5 py-1 rounded border border-slate-200 font-mono-num"
-                    />
-                    <input
-                      type="number"
-                      value={mw.grossWeightKg}
-                      onChange={(e) =>
-                        setMultiWeights((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, grossWeightKg: Number(e.target.value) || 0 } : x))
-                        )
-                      }
-                      placeholder="Grs Kg"
-                      className="px-1.5 py-1 rounded border border-slate-200 font-mono-num"
-                    />
-                    <input
-                      type="number"
-                      value={mw.chargedWeightKg}
-                      onChange={(e) =>
-                        setMultiWeights((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, chargedWeightKg: Number(e.target.value) || 0 } : x))
-                        )
-                      }
-                      placeholder="Chg Kg"
-                      className="px-1.5 py-1 rounded border border-blue-200 font-mono-num font-bold"
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Rate Mode + Others Charge + Total Freight */}
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Rate Mode &amp; Rate (₹)</label>
-            <div className="grid grid-cols-3 gap-1.5">
-              <div className="col-span-2">
-                <EditableSearchSelect
-                  ariaLabel="Rate Mode"
-                  value={rateMode}
-                  onChange={(nextMode) => {
-                    setRateMode(nextMode);
-                    recomputeTotalFreight(nextMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                  }}
-                  options={rateModeOptions}
-                  placeholder="Fixed / Per MT / Per Kg"
-                  onAddOption={(val) => addDropdownItem(ownerUid, company, 'rateModes', val)}
-                  onEditOption={(oldV, newV) => editDropdownItem(ownerUid, company, 'rateModes', oldV, newV)}
-                  onDeleteOption={(val) => deleteDropdownItem(ownerUid, company, 'rateModes', val)}
-                />
-              </div>
-              <input
-                type="number"
-                step="0.01"
-                value={ratePerUnit}
-                onChange={(e) => {
-                  const r = e.target.value;
-                  setRatePerUnit(r);
-                  recomputeTotalFreight(rateMode, r, nettWeight, chargedWeight, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="Rate ₹"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-            </div>
-          </div>
-
-          <div className="md:col-span-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Hamali / Loading (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={loadingCharge}
-                onChange={(e) => {
-                  const lc = e.target.value;
-                  setLoadingCharge(lc);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, lc, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="0.00"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Unloading Chg (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={unloadingCharge}
-                onChange={(e) => {
-                  const ul = e.target.value;
-                  setUnloadingCharge(ul);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, loadingCharge, ul, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="0.00"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">St. / Extra Chg (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={sttCharge}
-                onChange={(e) => {
-                  const st = e.target.value;
-                  setSttCharge(st);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, otherCharge, loadingCharge, unloadingCharge, returnLorryCharge, st, paidAmount);
-                }}
-                placeholder="0.00"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-            </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Others Charge (₹)</label>
-              <input
-                type="number"
-                step="0.01"
-                value={otherCharge}
-                onChange={(e) => {
-                  const oth = e.target.value;
-                  setOtherCharge(oth);
-                  recomputeTotalFreight(rateMode, ratePerUnit, nettWeight, chargedWeight, oth, loadingCharge, unloadingCharge, returnLorryCharge, sttCharge, paidAmount);
-                }}
-                placeholder="0.00"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">
-              Total Freight Cost (₹) *
-              {highlightFreightWarning && (
-                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-red-600 text-white text-[10px] font-extrabold">
-                  Domestic Blank — Enter Freight!
-                </span>
-              )}
-            </label>
-            <input
-              ref={totalFreightInputRef}
-              type="number"
-              step="0.01"
-              required
-              value={totalFreight}
-              onChange={(e) => {
-                setTotalFreight(e.target.value);
-                setHighlightFreightWarning(false);
-                const f = Number(e.target.value) || 0;
-                const p = Number(paidAmount) || 0;
-                setToPayAmount(String(Math.max(0, f - p)));
-              }}
-              className={`w-full px-2.5 py-1.5 rounded font-mono-num font-bold transition-all ${
-                highlightFreightWarning
-                  ? 'border-2 border-red-600 bg-yellow-100 ring-2 ring-red-400 text-red-900'
-                  : 'border border-slate-300 text-blue-800'
-              }`}
-            />
-            <p className="mt-1 text-[10px] font-bold text-blue-900 bg-blue-50/80 border border-blue-200 rounded px-2 py-0.5">
-              Freight in Words: {amountToIndianWords(Number(totalFreight) || 0)}
-            </p>
-          </div>
-
-          {/* Attached Tax Invoice (Yes/No) + Multi-Invoice + Multi E-Way Bill */}
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-1">
-              <label className="font-semibold text-slate-700">Attached Tax Inv. / Challan</label>
-              <YesNoSelect
-                ariaLabel="Attached Tax Invoice / Challan (Yes/No)"
-                value={hasTaxInvoice}
-                onChange={(next) => {
-                  setHasTaxInvoice(next);
-                  if (!next) {
-                    setTaxInvNo('');
-                    setTaxInvDate('');
-                    setHasMultiTaxInv(false);
-                    setExtraTaxInvoices([]);
-                  }
-                }}
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              <input
-                type="text"
-                disabled={!hasTaxInvoice}
-                value={hasTaxInvoice ? taxInvNo : 'NO TAX INV'}
-                onChange={(e) => setTaxInvNo(e.target.value)}
-                placeholder="Tax Invoice No"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num disabled:bg-slate-100 disabled:text-slate-500"
-              />
-              <input
-                type="date"
-                disabled={!hasTaxInvoice}
-                value={taxInvDate}
-                onChange={(e) => setTaxInvDate(e.target.value)}
-                className="w-full px-2 py-1.5 rounded border border-slate-300 font-mono-num disabled:bg-slate-100"
-              />
-            </div>
-            {hasTaxInvoice && (
-              <>
-                <MultiNoYesToggle
-                  label="Multi-Invoice"
-                  value={hasMultiTaxInv}
-                  onChange={(next) => {
-                    setHasMultiTaxInv(next);
-                    if (next && extraTaxInvoices.length === 0) {
-                      setExtraTaxInvoices([{ no: '', date: taxInvDate || cnDate || todayISO(), value: 0 }]);
-                    }
-                  }}
-                  summaryText={
-                    hasMultiTaxInv && extraTaxInvoices.length > 0
-                      ? `${extraTaxInvoices.length} extra`
-                      : undefined
-                  }
-                />
-                {hasMultiTaxInv && (
-                  <MultiInvoiceRepeater
-                    rows={extraTaxInvoices}
-                    onChange={setExtraTaxInvoices}
-                    defaultDate={taxInvDate || cnDate}
-                    primaryValue={Number(valueOfGoods) || 0}
-                    onSyncTotalValue={(sum) => setValueOfGoods(String(sum))}
-                  />
-                )}
-              </>
-            )}
-          </div>
-
-          <div className="md:col-span-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="font-bold text-slate-800">E-Way Bill Master Link ({autoAtomicCn && !editingId ? 'Auto CN' : cnNo})</label>
-                {(() => {
-                  const effectiveValid = resolveEffectiveEwbValidUpto(ewayBillValidUpto, ewbExtensions);
-                  if (!effectiveValid) return null;
-                  const st = getEwayBillExpiryState(effectiveValid);
-                  return (
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
-                        st.status === 'expired'
-                          ? 'bg-red-600 text-white'
-                          : st.status === 'expiringSoon'
-                            ? 'bg-amber-400 text-slate-950'
-                            : 'bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {ewbExtensions.length > 0 ? `Ext #${ewbExtensions.length}: ${st.label}` : st.label}
-                    </span>
-                  );
-                })()}
-              </div>
-              <div className="inline-flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setEwbQrModalOpen(true)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
-                >
-                  <QrCode className="w-3 h-3" />
-                  Scan EWB QR
-                </button>
-                <button
-                  type="button"
-                  onClick={() => downloadNicPartBJson(buildPayload(), company)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-[10px] font-bold cursor-pointer"
-                >
-                  <FileCode2 className="w-3 h-3" />
-                  Part-B JSON
-                </button>
-                <a
-                  href="https://ewaybillgst.gov.in"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-300 bg-white hover:bg-blue-50 text-blue-800 text-[10px] font-bold"
-                >
-                  <span>NIC Portal</span>
-                  <ExternalLink className="w-2.5 h-2.5" />
-                </a>
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                value={ewayBillNo}
-                onChange={(e) => setEwayBillNo(e.target.value)}
-                placeholder="Primary 12-Digit EWB No"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-              />
-              <input
-                type="date"
-                aria-label="E-Way Bill Date"
-                value={ewayBillDate}
-                onChange={(e) => setEwayBillDate(e.target.value)}
-                title="E-Way Bill Date"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-              />
-              <input
-                type="datetime-local"
-                aria-label="E-Way Bill Valid Upto"
-                value={ewayBillValidUpto}
-                onChange={(e) => setEwayBillValidUpto(e.target.value)}
-                title="E-Way Bill Valid Upto Date & Time"
-                className="w-full px-2 py-1.5 rounded border border-slate-300 bg-white font-mono-num text-[11px]"
-              />
-            </div>
-            <MultiNoYesToggle
-              label="Multi-EWB / Extension"
-              accent="amber"
-              value={hasMultiEwayBill}
-              onChange={(next) => {
-                setHasMultiEwayBill(next);
-                if (next && extraEwayBills.length === 0 && ewbExtensions.length === 0) {
-                  setExtraEwayBills([{ no: '', date: ewayBillDate || cnDate || todayISO(), validUpto: ewayBillValidUpto || '' }]);
-                }
-              }}
-              summaryText={
-                extraEwayBills.length > 0 || ewbExtensions.length > 0
-                  ? `${extraEwayBills.length} extra · ${ewbExtensions.length} ext`
-                  : undefined
-              }
-            />
-            {(hasMultiEwayBill || ewbExtensions.length > 0) && (
-              <MultiEwbRepeater
-                extraEwbs={extraEwayBills}
-                onChangeExtraEwbs={setExtraEwayBills}
-                extensions={ewbExtensions}
-                onChangeExtensions={setEwbExtensions}
-                defaultDate={ewayBillDate || cnDate}
-              />
-            )}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={ewayPlace}
-                onChange={(e) => setEwayPlace(e.target.value)}
-                placeholder="EWB Dispatch / ICP Place (e.g. Petrapole / Jaigaon / Raxaul)"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs"
-              />
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={ewayPinCode}
-                onChange={(e) => setEwayPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="EWB PIN (Auto-Filled 6-digit)"
-                className="w-full px-2.5 py-1.5 rounded border border-emerald-400 bg-emerald-50/40 font-mono-num font-bold text-xs"
-              />
-            </div>
-            {ewbTrackerMsg && (
-              <p className="text-[11px] font-semibold text-emerald-800">{ewbTrackerMsg}</p>
-            )}
-          </div>
-
-          {/* Insurance Details (Single + Multi) & Value of Goods */}
-          <div>
-            <label className="block font-semibold text-slate-700 mb-1">Value of Goods (₹)</label>
-            <input
-              type="number"
-              step="0.01"
-              value={valueOfGoods}
-              onChange={(e) => setValueOfGoods(e.target.value)}
-              className="w-full px-2.5 py-1.5 rounded border border-slate-300 font-mono-num"
-            />
-          </div>
-
-          <div className="md:col-span-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-bold text-slate-800">Insurance Details (Policy No / Date / Amount)</span>
-              <div className="inline-flex items-center gap-2">
-                <span className="text-[10px] font-bold text-slate-600">Multi Insurance:</span>
-                <YesNoSelect
-                  ariaLabel="Multi Insurance Yes or No"
-                  value={hasMultiInsurance}
-                  onChange={(next) => {
-                    setHasMultiInsurance(next);
-                    if (next && extraInsurances.length === 0) {
-                      setExtraInsurances([{ policyNo: '', policyDate: todayISO(), amount: 0 }]);
-                    }
-                  }}
-                />
-                {hasMultiInsurance && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExtraInsurances((prev) => [
-                        ...prev,
-                        { policyNo: '', policyDate: todayISO(), amount: 0 },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-slate-300 text-blue-800 text-[10px] font-bold cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" /> Add Policy
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                type="text"
-                value={insurancePolicyNo}
-                onChange={(e) => setInsurancePolicyNo(e.target.value)}
-                placeholder="Policy No (if insured)"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-              />
-              <input
-                type="date"
-                value={insurancePolicyDate}
-                onChange={(e) => setInsurancePolicyDate(e.target.value)}
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-              />
-              <input
-                type="number"
-                step="0.01"
-                value={insuranceAmount}
-                onChange={(e) => setInsuranceAmount(e.target.value)}
-                placeholder="Insured Value ₹"
-                className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-              />
-            </div>
-            {hasMultiInsurance && extraInsurances.length > 0 && (
-              <div className="space-y-1">
-                {extraInsurances.map((ins, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-10 gap-1.5 bg-white p-1.5 rounded border border-slate-200">
-                    <input
-                      type="text"
-                      value={ins.policyNo}
-                      onChange={(e) =>
-                        setExtraInsurances((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, policyNo: e.target.value } : x))
-                        )
-                      }
-                      placeholder={`Policy #${idx + 2}`}
-                      className="sm:col-span-4 px-2 py-1 rounded border border-slate-200 font-mono-num"
-                    />
-                    <input
-                      type="date"
-                      value={ins.policyDate || ''}
-                      onChange={(e) =>
-                        setExtraInsurances((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, policyDate: e.target.value } : x))
-                        )
-                      }
-                      className="sm:col-span-3 px-2 py-1 rounded border border-slate-200 font-mono-num"
-                    />
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={ins.amount}
-                      onChange={(e) =>
-                        setExtraInsurances((prev) =>
-                          prev.map((x, i) => (i === idx ? { ...x, amount: Number(e.target.value) || 0 } : x))
-                        )
-                      }
-                      placeholder="Amount ₹"
-                      className="sm:col-span-2 px-2 py-1 rounded border border-slate-200 font-mono-num"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setExtraInsurances((prev) => prev.filter((_, i) => i !== idx))}
-                      className="sm:col-span-1 text-red-600 font-bold cursor-pointer"
-                    >
-                      ×
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Kanta / Weighbridge Slip (Loaded & Unloaded Weight + Auto-Shortage) & Multi-Kanta [NO / YES] */}
-          {(() => {
-            const kantaSummary = computeKantaTotals({
-              primaryLoaded: Number(kantaLoadedWt) || 0,
-              primaryUnloaded: Number(kantaUnloadedWt) || 0,
-              hasMultiKanta,
-              slips: kantaSlips,
-            });
-            const primaryShortage = Math.max(
-              0,
-              Math.round(((Number(kantaLoadedWt) || 0) - (Number(kantaUnloadedWt) || 0)) * 1000) / 1000
-            );
-            return (
-              <div className="md:col-span-3 p-3 rounded-lg bg-emerald-50/40 border border-emerald-200 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-emerald-950">
-                    Kanta / Weighbridge Slip (Loaded &amp; Unloaded MT · Auto Shortage)
-                  </span>
-                  <span className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-mono-num text-[11px] font-extrabold">
-                    Total Loaded: {kantaSummary.totalLoadedMt.toFixed(3)} MT · Unloaded: {kantaSummary.totalUnloadedMt.toFixed(3)} MT · Shortage: {kantaSummary.totalShortageMt.toFixed(3)} MT
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Primary Kanta Slip No</label>
-                    <input
-                      type="text"
-                      value={kantaSlipNo}
-                      onChange={(e) => setKantaSlipNo(e.target.value.toUpperCase())}
-                      placeholder="Slip / Weighment No"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num uppercase"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Loaded Wt (MT)</label>
-                    <input
-                      type="number"
-                      step="0.001"
-                      value={kantaLoadedWt}
-                      onChange={(e) => setKantaLoadedWt(e.target.value)}
-                      placeholder="0.000"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Unloaded Wt (MT)</label>
-                    <input
-                      type="number"
-                      step="0.001"
-                      value={kantaUnloadedWt}
-                      onChange={(e) => setKantaUnloadedWt(e.target.value)}
-                      placeholder="0.000"
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 bg-white font-mono-num"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-semibold text-slate-700 mb-1">Primary Shortage (MT)</label>
-                    <div
-                      className={`px-2.5 py-1.5 rounded border font-mono-num font-bold ${
-                        primaryShortage > 0
-                          ? 'bg-red-50 border-red-300 text-red-700'
-                          : 'bg-white border-emerald-300 text-emerald-800'
-                      }`}
-                    >
-                      {primaryShortage.toFixed(3)} MT
-                    </div>
-                  </div>
-                </div>
-                <MultiNoYesToggle
-                  label="Multi-Kanta"
-                  accent="emerald"
-                  value={hasMultiKanta}
-                  onChange={(next) => {
-                    setHasMultiKanta(next);
-                    if (next && kantaSlips.length === 0) {
-                      setKantaSlips([
-                        { slipNo: '', slipDate: cnDate || todayISO(), loadedWtMt: 0, unloadedWtMt: 0, shortageWtMt: 0 },
-                      ]);
-                    }
-                  }}
-                  summaryText={
-                    hasMultiKanta && kantaSlips.length > 0 ? `${kantaSlips.length} extra slip(s)` : undefined
-                  }
-                />
-                {hasMultiKanta && (
-                  <MultiKantaRepeater
-                    rows={kantaSlips}
-                    onChange={setKantaSlips}
-                    defaultDate={cnDate}
-                  />
-                )}
-              </div>
-            );
-          })()}
-
-          {/* Lorry Hire & Advance Payee Section (Driver / Lorry Owner / Broker + Bank Preview + UPI/UTR Ref) */}
-          {(() => {
-            const totalAdvPaid = hireAdvances.reduce((s, a) => s + (Number(a.amount) || 0), 0);
-            const grossHireNum = Number(cnHireGross || 0);
-            const advBalance = Math.max(0, Math.round((grossHireNum - totalAdvPaid) * 100) / 100);
-            const rowsToShow = hasMultiAdvance ? hireAdvances : hireAdvances.slice(0, 1);
-            return (
-              <div className="md:col-span-3 p-3 rounded-lg bg-amber-50/40 border border-amber-300 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-amber-950">
-                      Lorry Hire &amp; Advance Payment (Auto-Posts to Driver / Owner / Broker Ledger)
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-white border border-amber-300 text-amber-900 font-mono-num text-[11px] font-extrabold">
-                      Total Adv: ₹ {formatINR(totalAdvPaid)} · Balance: ₹ {formatINR(advBalance)}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px] font-bold text-slate-700">Lorry Hire Gross (₹):</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={cnHireGross}
-                      onChange={(e) => setCnHireGross(e.target.value)}
-                      placeholder="0.00"
-                      className="w-28 px-2 py-1 rounded border border-amber-300 bg-white font-mono-num font-bold"
-                    />
-                    {hasMultiAdvance && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          hireAdvances.length < 50 &&
-                          setHireAdvances((prev) => [...prev, DEFAULT_CN_ADV_ROW()])
-                        }
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" /> Add Advance
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="space-y-1.5">
-                  {rowsToShow.map((adv, idx) => {
-                    const pTypeLower = String(adv.payeeType || '').toLowerCase();
-                    const isDrv = pTypeLower.includes('driver');
-                    const isBrk = pTypeLower.includes('broker');
-                    const payeePool = isDrv
-                      ? drivers.map((d) => ({
-                          value: d.name,
-                          subLabel: [d.dlNo ? `DL: ${d.dlNo}` : '', d.phone || ''].filter(Boolean).join(' · '),
-                          bankName: 'bankName' in d ? String((d as { bankName?: string }).bankName || '') : '',
-                          bankAccountNo:
-                            'bankAccountNo' in d ? String((d as { bankAccountNo?: string }).bankAccountNo || '') : '',
-                          bankIfsc: 'bankIfsc' in d ? String((d as { bankIfsc?: string }).bankIfsc || '') : '',
-                        }))
-                      : (isBrk ? brokerMasterParties : ownerAndBrokerParties).map((p) => ({
-                          value: p.name,
-                          subLabel: [p.phone || '', p.pan ? `PAN: ${p.pan}` : ''].filter(Boolean).join(' · '),
-                          bankName: p.bankName || '',
-                          bankAccountNo: p.bankAccountNo || '',
-                          bankIfsc: p.bankIfsc || '',
-                        }));
-                    const selectedHolder = adv.holderName || '';
-                    const matchedMeta = payeePool.find(
-                      (m) => m.value.trim().toLowerCase() === selectedHolder.trim().toLowerCase()
-                    );
-                    const bName = adv.bankName || matchedMeta?.bankName || '';
-                    const bAcc = adv.bankAccountNo || matchedMeta?.bankAccountNo || '';
-                    const bIfsc = adv.bankIfsc || matchedMeta?.bankIfsc || '';
-                    return (
-                      <div key={idx} className="space-y-1 bg-white p-2 rounded border border-amber-200">
-                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
-                          <input
-                            type="date"
-                            value={adv.advanceDate || cnDate}
-                            onChange={(e) =>
-                              setHireAdvances((p) =>
-                                p.map((x, i) => (i === idx ? { ...x, advanceDate: e.target.value } : x))
-                              )
-                            }
-                            className="sm:col-span-2 px-1.5 py-1 rounded border border-slate-300 font-mono-num text-[11px]"
-                          />
-                          <div className="sm:col-span-2">
-                            <SearchableSelect
-                              ariaLabel={`Advance ${idx + 1} Paid To`}
-                              value={adv.payeeType || 'Driver'}
-                              onChange={(val) =>
-                                setHireAdvances((p) =>
-                                  p.map((x, i) =>
-                                    i === idx ? { ...x, payeeType: (val as LorryAdvanceRow['payeeType']) || 'Driver' } : x
-                                  )
-                                )
-                              }
-                              sortAlphabetically={false}
-                              options={[
-                                { value: 'Driver', label: 'Driver' },
-                                { value: 'Lorry Owner', label: 'Lorry Owner' },
-                                { value: 'Broker', label: 'Broker' },
-                              ]}
-                              buttonClassName="!py-1 !text-[11px]"
-                            />
-                          </div>
-                          <div className="sm:col-span-3">
-                            <SearchableSelect
-                              ariaLabel={`Advance ${idx + 1} Payee`}
-                              value={selectedHolder}
-                              onChange={(val) => {
-                                const hit = payeePool.find(
-                                  (m) => m.value.trim().toLowerCase() === val.trim().toLowerCase()
-                                );
-                                setHireAdvances((p) =>
-                                  p.map((x, i) =>
-                                    i === idx
-                                      ? {
-                                          ...x,
-                                          holderName: val,
-                                          accountName: val,
-                                          bankName: hit?.bankName || x.bankName || '',
-                                          bankAccountNo: hit?.bankAccountNo || x.bankAccountNo || '',
-                                          bankIfsc: hit?.bankIfsc || x.bankIfsc || '',
-                                        }
-                                      : x
-                                  )
-                                );
-                              }}
-                              options={[
-                                ...(selectedHolder && !payeePool.some((m) => m.value === selectedHolder)
-                                  ? [{ value: selectedHolder, label: selectedHolder }]
-                                  : []),
-                                ...payeePool.map((m) => ({
-                                  value: m.value,
-                                  label: m.value,
-                                  subLabel: m.subLabel,
-                                })),
-                              ]}
-                              placeholder={`Select ${adv.payeeType || 'Payee'}...`}
-                              buttonClassName="!py-1 !text-[11px]"
-                            />
-                          </div>
-                          <div className="sm:col-span-2">
-                            <SearchableSelect
-                              ariaLabel={`Advance ${idx + 1} Mode`}
-                              value={adv.mode || 'NEFT'}
-                              onChange={(val) =>
-                                setHireAdvances((p) =>
-                                  p.map((x, i) => (i === idx ? { ...x, mode: val || 'NEFT' } : x))
-                                )
-                              }
-                              options={paymentModeOptions.map((m) => ({ value: m, label: m }))}
-                              buttonClassName="!py-1 !text-[11px]"
-                            />
-                          </div>
-                          <input
-                            type="text"
-                            value={adv.refNo || ''}
-                            onChange={(e) =>
-                              setHireAdvances((p) =>
-                                p.map((x, i) => (i === idx ? { ...x, refNo: e.target.value } : x))
-                              )
-                            }
-                            placeholder="UPI / UTR Ref No."
-                            className="sm:col-span-2 px-2 py-1 rounded border border-slate-300 font-mono-num text-[11px]"
-                          />
-                          <div className="sm:col-span-1 flex items-center gap-1">
-                            <input
-                              type="number"
-                              step="0.01"
-                              min={0}
-                              value={adv.amount || 0}
-                              onChange={(e) =>
-                                setHireAdvances((p) =>
-                                  p.map((x, i) =>
-                                    i === idx ? { ...x, amount: Number(e.target.value || 0) } : x
-                                  )
-                                )
-                              }
-                              placeholder="₹"
-                              className="w-full px-1.5 py-1 rounded border border-slate-300 font-mono-num text-right text-[11px]"
-                            />
-                            {hasMultiAdvance && hireAdvances.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={() => setHireAdvances((p) => p.filter((_, i) => i !== idx))}
-                                className="text-red-600 cursor-pointer shrink-0"
-                                title="Remove advance row"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {(bName || bAcc || bIfsc) && (
-                          <div className="text-[10px] font-bold text-slate-700 bg-slate-50 rounded px-2 py-0.5">
-                            Bank: {[bName, bAcc ? `A/c ${bAcc}` : '', bIfsc ? `IFSC ${bIfsc}` : ''].filter(Boolean).join(' · ')}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                <MultiNoYesToggle
-                  label="Multi-Advance"
-                  accent="amber"
-                  value={hasMultiAdvance}
-                  onChange={(next) => {
-                    setHasMultiAdvance(next);
-                    if (next && hireAdvances.length < 2) {
-                      setHireAdvances((p) => [...p, DEFAULT_CN_ADV_ROW()]);
-                    }
-                  }}
-                  summaryText={
-                    hasMultiAdvance && hireAdvances.length > 1
-                      ? `${hireAdvances.length} rows · ₹ ${formatINR(totalAdvPaid)}`
-                      : undefined
-                  }
-                />
-              </div>
-            );
-          })()}
-
-          {/* Extra-Large Wide Remarks Box + A-to-Z Preset Picker */}
-          <div className="md:col-span-3 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="font-bold text-slate-800">
-                Remarks / Material &amp; Size Details &amp; Delivery Instructions (Prints Inside Wide LR Box)
-              </label>
-              <div className="w-64 max-w-full">
-                <SearchableSelect
-                  ariaLabel="Quick Remarks Preset"
-                  value=""
-                  onChange={(preset) => {
-                    if (!preset) return;
-                    setRemarks((prev) => (prev.trim() ? `${prev.trim()} | ${preset}` : preset));
-                  }}
-                  placeholder="+ Insert Remark Preset (A-Z)..."
-                  searchPlaceholder="Search remarks A-Z..."
-                  options={COMMON_REMARK_PRESETS}
-                />
-              </div>
-            </div>
-            <textarea
-              rows={3}
-              value={remarks}
-              onChange={(e) => setRemarks(e.target.value)}
-              placeholder="Enter detailed material size/dimensions, route instructions, delivery endorsements, detention terms, or special cargo notes..."
-              className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
+        <div className="p-2">
+          <FoxProBiltyFormBody
+            ownerUid={ownerUid}
+            company={company}
+            editingId={editingId}
+            readOnly={readOnly}
+            autoAtomicCn={autoAtomicCn}
+            lastSavedCnNo={lastSavedCnNo}
+            cnNo={cnNo}
+            onChangeCnNo={(val) => {
+              cnNoDirtyRef.current = true;
+              setAutoAtomicCn(false);
+              setCnNo(val);
+            }}
+            onRecallCn={(q, tr) => void handleFoxProCnRecall(q, tr)}
+            refCnNo={refCnNo}
+            setRefCnNo={setRefCnNo}
+            cnDate={cnDate}
+            setCnDate={setCnDate}
+            fromCity={fromCity}
+            setFromCity={setFromCity}
+            toCity={toCity}
+            setToCity={setToCity}
+            billedAtBranch={billedAtBranch}
+            setBilledAtBranch={setBilledAtBranch}
+            branchDropdownOptions={branchDropdownOptions}
+            transportMode={transportMode}
+            setTransportMode={setTransportMode}
+            bookingBasis={bookingBasis}
+            setBookingBasis={setBookingBasis}
+            billingPartyName={billingPartyName}
+            onSelectBillingParty={(val) => {
+              setBillingPartyName(val);
+              const matches = billingCustomerParties.filter(
+                (p) => p.name.trim().toLowerCase() === val.trim().toLowerCase()
+              );
+              setSelectedBillingPartyId(matches.length === 1 ? matches[0].id : "");
+              if (val.trim()) setValidationError(null);
+            }}
+            billingCustomerParties={billingCustomerParties}
+            onAddBillingPartyOption={handleAddBillingPartyOption}
+            creditDaysOption={creditDaysOption}
+            setCreditDaysOption={(v) => {
+              setCreditDaysOption(v);
+              if (v) setValidationError(null);
+            }}
+            customCreditDays={customCreditDays}
+            setCustomCreditDays={(v) => {
+              setCustomCreditDays(v);
+              if (Number(v) > 0) setValidationError(null);
+            }}
+            creditDayPresets={creditDayPresets}
+            resolvedCreditDays={resolvedCreditDays}
+            applyRouteSmartAutoFill={applyRouteSmartAutoFill}
+            ewayBillNo={ewayBillNo}
+            setEwayBillNo={setEwayBillNo}
+            ewayBillDate={ewayBillDate}
+            setEwayBillDate={setEwayBillDate}
+            ewayBillValidUpto={ewayBillValidUpto}
+            setEwayBillValidUpto={setEwayBillValidUpto}
+            hasVehicleNo={hasVehicleNo}
+            setHasVehicleNo={setHasVehicleNo}
+            originGstNo={originGstNo}
+            setOriginGstNo={setOriginGstNo}
+            primaryHsn={primaryHsn}
+            setPrimaryHsn={setPrimaryHsn}
+            billingGstNo={billingGstNo}
+            setBillingGstNo={setBillingGstNo}
+            hasMultiEwayBill={hasMultiEwayBill}
+            setHasMultiEwayBill={setHasMultiEwayBill}
+            extraEwayBills={extraEwayBills}
+            setExtraEwayBills={setExtraEwayBills}
+            ewbExtensions={ewbExtensions}
+            setEwbExtensions={setEwbExtensions}
+            ewayPlace={ewayPlace}
+            setEwayPlace={setEwayPlace}
+            ewayPinCode={ewayPinCode}
+            setEwayPinCode={setEwayPinCode}
+            ewbTrackerMsg={ewbTrackerMsg}
+            onOpenEwbQrModal={() => setEwbQrModalOpen(true)}
+            truckNo={truckNo}
+            onSelectVehicle={handleSelectVehicle}
+            vehicles={vehicles}
+            driverName={driverName}
+            onSelectDriver={handleSelectDriver}
+            strictDrivers={strictDrivers}
+            drivers={drivers}
+            hasMultiVehicle={hasMultiVehicle}
+            setHasMultiVehicle={setHasMultiVehicle}
+            multiVehicleRows={multiVehicleRows}
+            setMultiVehicleRows={setMultiVehicleRows}
+            setExtraVehicles={setExtraVehicles}
+            deliverAt={deliverAt}
+            setDeliverAt={setDeliverAt}
+            deliveryOffice={deliveryOffice}
+            setDeliveryOffice={setDeliveryOffice}
+            deliveryPlaceOptions={deliveryPlaceOptions}
+            consignorName={consignorName}
+            onSelectConsignor={handleSelectConsignor}
+            consignorParties={consignorParties}
+            consignorAddress={consignorAddress}
+            setConsignorAddress={setConsignorAddress}
+            consignorGstin={consignorGstin}
+            setConsignorGstin={setConsignorGstin}
+            consignorHsn={consignorHsn}
+            setConsignorHsn={setConsignorHsn}
+            consignorPinCode={consignorPinCode}
+            setConsignorPinCode={setConsignorPinCode}
+            consignorCountry={consignorCountry}
+            setConsignorCountry={setConsignorCountry}
+            consigneeName={consigneeName}
+            onSelectConsignee={handleSelectConsignee}
+            consigneeParties={consigneeParties}
+            consigneeAddress={consigneeAddress}
+            setConsigneeAddress={setConsigneeAddress}
+            consigneeGstin={consigneeGstin}
+            setConsigneeGstin={setConsigneeGstin}
+            consigneeHsn={consigneeHsn}
+            setConsigneeHsn={setConsigneeHsn}
+            consigneePinCode={consigneePinCode}
+            setConsigneePinCode={setConsigneePinCode}
+            consigneeCountry={consigneeCountry}
+            setConsigneeCountry={setConsigneeCountry}
+            stockTransfer={stockTransfer}
+            setStockTransfer={setStockTransfer}
+            remarks={remarks}
+            setRemarks={setRemarks}
+            freightMode={freightMode}
+            setFreightMode={setFreightMode}
+            setPaidAmount={setPaidAmount}
+            setToPayAmount={setToPayAmount}
+            paidAmount={paidAmount}
+            billToPartyFlag={billToPartyFlag}
+            setBillToPartyFlag={setBillToPartyFlag}
+            pkgDetails={pkgDetails}
+            setPkgDetails={setPkgDetails}
+            isChallanAttached={isChallanAttached}
+            setIsChallanAttached={setIsChallanAttached}
+            hasTaxInvoice={hasTaxInvoice}
+            setHasTaxInvoice={setHasTaxInvoice}
+            packages={packages}
+            setPackages={setPackages}
+            packageMode={packageMode}
+            setPackageMode={setPackageMode}
+            packageModeOptions={packageModeOptions}
+            particulars={particulars}
+            setParticulars={setParticulars}
+            goodsOptions={goodsOptions}
+            multiGoodsItems={multiGoodsItems}
+            setMultiGoodsItems={setMultiGoodsItems}
+            taxInvNo={taxInvNo}
+            setTaxInvNo={setTaxInvNo}
+            taxInvDate={taxInvDate}
+            setTaxInvDate={setTaxInvDate}
+            hasMultiTaxInv={hasMultiTaxInv}
+            setHasMultiTaxInv={setHasMultiTaxInv}
+            extraTaxInvoices={extraTaxInvoices}
+            setExtraTaxInvoices={setExtraTaxInvoices}
+            nettWeight={nettWeight}
+            setNettWeight={setNettWeight}
+            grossWeight={grossWeight}
+            setGrossWeight={setGrossWeight}
+            chargedWeight={chargedWeight}
+            setChargedWeight={setChargedWeight}
+            ratePerUnit={ratePerUnit}
+            setRatePerUnit={setRatePerUnit}
+            rateMode={rateMode}
+            setRateMode={setRateMode}
+            rateModeOptions={rateModeOptions}
+            otherCharge={otherCharge}
+            setOtherCharge={setOtherCharge}
+            totalFreight={totalFreight}
+            setTotalFreight={setTotalFreight}
+            totalFreightInputRef={totalFreightInputRef}
+            highlightFreightWarning={highlightFreightWarning}
+            setHighlightFreightWarning={setHighlightFreightWarning}
+            loadingCharge={loadingCharge}
+            setLoadingCharge={setLoadingCharge}
+            unloadingCharge={unloadingCharge}
+            setUnloadingCharge={setUnloadingCharge}
+            returnLorryCharge={returnLorryCharge}
+            sttCharge={sttCharge}
+            setSttCharge={setSttCharge}
+            recomputeTotalFreight={recomputeTotalFreight}
+            deliveryModeCode={deliveryModeCode}
+            setDeliveryModeCode={setDeliveryModeCode}
+            setDeliveryType={setDeliveryType}
+            gstPaidByCode={gstPaidByCode}
+            setGstPaidByCode={setGstPaidByCode}
+            setGstPaidBy={setGstPaidBy}
+            brokerName={brokerName}
+            onSelectBroker={(val) => {
+              setBrokerName(val);
+              const matches = brokerMasterParties.filter(
+                (p) => p.name.trim().toLowerCase() === val.trim().toLowerCase()
+              );
+              setSelectedBrokerId(matches.length === 1 ? matches[0].id : "");
+            }}
+            brokerMasterParties={brokerMasterParties}
+            valueOfGoods={valueOfGoods}
+            setValueOfGoods={setValueOfGoods}
+            insuranceCo={insuranceCo}
+            setInsuranceCo={setInsuranceCo}
+            insurancePolicyNo={insurancePolicyNo}
+            setInsurancePolicyNo={setInsurancePolicyNo}
+            insurancePolicyDate={insurancePolicyDate}
+            setInsurancePolicyDate={setInsurancePolicyDate}
+            insuranceAmount={insuranceAmount}
+            setInsuranceAmount={setInsuranceAmount}
+            riskTakenBy={riskTakenBy}
+            setRiskTakenBy={setRiskTakenBy}
+            billAdjustmentDetails={billAdjustmentDetails}
+            setBillAdjustmentDetails={setBillAdjustmentDetails}
+            addlDetailsEnabled={addlDetailsEnabled}
+            setAddlDetailsEnabled={setAddlDetailsEnabled}
+            bSaveCnYn={bSaveCnYn}
+            setBSaveCnYn={setBSaveCnYn}
+            printPdfYn={printPdfYn}
+            setPrintPdfYn={setPrintPdfYn}
+            fromState={fromState}
+            setFromState={setFromState}
+            originGstStateCode={originGstStateCode}
+            setOriginGstStateCode={setOriginGstStateCode}
+            fromDistrict={fromDistrict}
+            setFromDistrict={setFromDistrict}
+            fromDistrictOptions={fromDistrictOptions}
+            fromPinCode={fromPinCode}
+            setFromPinCode={setFromPinCode}
+            fromCountry={fromCountry}
+            setFromCountry={setFromCountry}
+            toState={toState}
+            setToState={setToState}
+            destGstStateCode={destGstStateCode}
+            setDestGstStateCode={setDestGstStateCode}
+            toDistrict={toDistrict}
+            setToDistrict={setToDistrict}
+            toDistrictOptions={toDistrictOptions}
+            toPinCode={toPinCode}
+            setToPinCode={setToPinCode}
+            toCountry={toCountry}
+            setToCountry={setToCountry}
+            stateOptions={stateOptions}
+            ownerName={ownerName}
+            onSelectOwner={(val) => {
+              setOwnerName(val);
+              const matches = ownerAndBrokerParties.filter(
+                (p) => p.name.trim().toLowerCase() === val.trim().toLowerCase()
+              );
+              setSelectedOwnerId(matches.length === 1 ? matches[0].id : "");
+            }}
+            ownerAndBrokerParties={ownerAndBrokerParties}
+            ownerMode={ownerMode}
+            setOwnerMode={setOwnerMode}
+            additionalOwners={additionalOwners}
+            setAdditionalOwners={setAdditionalOwners}
+            ownerTdsPct={ownerTdsPct}
+            brokerMode={brokerMode}
+            setBrokerMode={setBrokerMode}
+            additionalBrokers={additionalBrokers}
+            setAdditionalBrokers={setAdditionalBrokers}
+            brokerTdsPct={brokerTdsPct}
+            driverDlNo={driverDlNo}
+            setDriverDlNo={setDriverDlNo}
+            driverDlExpiry={driverDlExpiry}
+            setDriverDlExpiry={setDriverDlExpiry}
+            driverMobile={driverMobile}
+            setDriverMobile={setDriverMobile}
+            driverAadhaarNo={driverAadhaarNo}
+            setDriverAadhaarNo={setDriverAadhaarNo}
+            driverMode={driverMode}
+            setDriverMode={setDriverMode}
+            driverTdsPct={driverTdsPct}
+            hasMultiDriver={hasMultiDriver}
+            setHasMultiDriver={setHasMultiDriver}
+            extraDrivers={extraDrivers}
+            setExtraDrivers={setExtraDrivers}
+            hasMultiWeight={hasMultiWeight}
+            setHasMultiWeight={setHasMultiWeight}
+            multiWeights={multiWeights}
+            setMultiWeights={setMultiWeights}
+            hasMultiInsurance={hasMultiInsurance}
+            setHasMultiInsurance={setHasMultiInsurance}
+            extraInsurances={extraInsurances}
+            setExtraInsurances={setExtraInsurances}
+            hasMultiKanta={hasMultiKanta}
+            setHasMultiKanta={setHasMultiKanta}
+            kantaSlipNo={kantaSlipNo}
+            setKantaSlipNo={setKantaSlipNo}
+            kantaLoadedWt={kantaLoadedWt}
+            setKantaLoadedWt={setKantaLoadedWt}
+            kantaUnloadedWt={kantaUnloadedWt}
+            setKantaUnloadedWt={setKantaUnloadedWt}
+            kantaSlips={kantaSlips}
+            setKantaSlips={setKantaSlips}
+            lhChallanDate={lhChallanDate}
+            setLhChallanDate={setLhChallanDate}
+            lhChallanNo={lhChallanNo}
+            setLhChallanNo={setLhChallanNo}
+            lhDetnFrom={lhDetnFrom}
+            setLhDetnFrom={setLhDetnFrom}
+            lhDetnTo={lhDetnTo}
+            setLhDetnTo={setLhDetnTo}
+            lhDetnDays={lhDetnDays}
+            setLhDetnDays={setLhDetnDays}
+            lhDetnPerDay={lhDetnPerDay}
+            setLhDetnPerDay={setLhDetnPerDay}
+            lhDetnTotal={lhDetnTotal}
+            setLhDetnTotal={setLhDetnTotal}
+            lhWeight={lhWeight}
+            setLhWeight={setLhWeight}
+            lhRate={lhRate}
+            setLhRate={setLhRate}
+            cnHireGross={cnHireGross}
+            setCnHireGross={setCnHireGross}
+            lhLoading={lhLoading}
+            setLhLoading={setLhLoading}
+            lhUnloadingDate={lhUnloadingDate}
+            setLhUnloadingDate={setLhUnloadingDate}
+            lhUnloadingAmt={lhUnloadingAmt}
+            setLhUnloadingAmt={setLhUnloadingAmt}
+            lhKantaParking={lhKantaParking}
+            setLhKantaParking={setLhKantaParking}
+            lhShortage={lhShortage}
+            setLhShortage={setLhShortage}
+            lhDetention={lhDetention}
+            setLhDetention={setLhDetention}
+            hireAdvances={hireAdvances}
+            setHireAdvances={setHireAdvances}
+            hasMultiAdvance={hasMultiAdvance}
+            setHasMultiAdvance={setHasMultiAdvance}
+            lhRctChlnDt={lhRctChlnDt}
+            setLhRctChlnDt={setLhRctChlnDt}
+            lhTds={lhTds}
+            setLhTds={setLhTds}
+            lhBalancePaid={lhBalancePaid}
+            setLhBalancePaid={setLhBalancePaid}
+            lhExtraAdvance={lhExtraAdvance}
+            setLhExtraAdvance={setLhExtraAdvance}
+            lhExtraAdvanceDate={lhExtraAdvanceDate}
+            setLhExtraAdvanceDate={setLhExtraAdvanceDate}
+            lhRateMode={lhRateMode}
+            setLhRateMode={setLhRateMode}
+            lhDescr={lhDescr}
+            setLhDescr={setLhDescr}
+            lhTotExtra={lhTotExtra}
+            setLhTotExtra={setLhTotExtra}
+            lhRemarks={lhRemarks}
+            setLhRemarks={setLhRemarks}
+            paymentModeOptions={paymentModeOptions}
+            staffRupees={staffRupees}
+            setStaffRupees={setStaffRupees}
+            staffChallanAmt={staffChallanAmt}
+            setStaffChallanAmt={setStaffChallanAmt}
+            staffTravelling={staffTravelling}
+            setStaffTravelling={setStaffTravelling}
+            staffMisc={staffMisc}
+            setStaffMisc={setStaffMisc}
+            staffWheels={staffWheels}
+            setStaffWheels={setStaffWheels}
+            staffNameField={staffNameField}
+            setStaffNameField={setStaffNameField}
+            staffAdvAmt={staffAdvAmt}
+            setStaffAdvAmt={setStaffAdvAmt}
+            staffAdvDate={staffAdvDate}
+            setStaffAdvDate={setStaffAdvDate}
+            staffPaidAmt={staffPaidAmt}
+            setStaffPaidAmt={setStaffPaidAmt}
+            staffPaidDate={staffPaidDate}
+            setStaffPaidDate={setStaffPaidDate}
+            staffBalAmt={staffBalAmt}
+            setStaffBalAmt={setStaffBalAmt}
+            staffBalDate={staffBalDate}
+            setStaffBalDate={setStaffBalDate}
+            bpInsrChrgs={bpInsrChrgs}
+            setBpInsrChrgs={setBpInsrChrgs}
+            bpCollChrgs={bpCollChrgs}
+            setBpCollChrgs={setBpCollChrgs}
+            bpSurcharge={bpSurcharge}
+            setBpSurcharge={setBpSurcharge}
+            bpDetention={bpDetention}
+            setBpDetention={setBpDetention}
+            bpFumigation={bpFumigation}
+            setBpFumigation={setBpFumigation}
+            bpAdvanceAmt={bpAdvanceAmt}
+            setBpAdvanceAmt={setBpAdvanceAmt}
+            bpChequeDate={bpChequeDate}
+            setBpChequeDate={setBpChequeDate}
+            bpChequeNo={bpChequeNo}
+            setBpChequeNo={setBpChequeNo}
+            bpAdvExAmt={bpAdvExAmt}
+            setBpAdvExAmt={setBpAdvExAmt}
+            bpAdvExDate={bpAdvExDate}
+            setBpAdvExDate={setBpAdvExDate}
+            bpTdsAmt={bpTdsAmt}
+            setBpTdsAmt={setBpTdsAmt}
+            bpPaySlots={bpPaySlots}
+            setBpPaySlots={setBpPaySlots}
+            bMultiSelections={bMultiSelections}
+            setBMulti={setBMulti}
+            historicalOptions={historicalOptions}
+            buildPayload={buildPayload}
+          />
         </div>
 
         <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">

@@ -15,11 +15,13 @@ import {
 } from '../types/erp';
 import {
   amountToIndianWords,
+  computeInvoiceExtrasTotal,
   formatDateDDMMYYYY,
   formatDateHyphenDDMMYYYY,
   formatINR,
   formatReadablePdfName,
   getDynamicFinancialYear,
+  roundPaise,
   sanitizeFileName,
   todayISO,
 } from './formatters';
@@ -1091,7 +1093,7 @@ function appendInvoicePagesToDoc(
     if (invTdsAmt > 0 || invAdvAmt > 0) {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(6.6);
-      const netDue = Math.max(0, (invoice.grandTotal || 0) - invTdsAmt - invAdvAmt);
+      const netDue = roundPaise(Math.max(0, (invoice.grandTotal || 0) - invTdsAmt - invAdvAmt));
       const parts: string[] = [];
       if (invTdsAmt > 0) parts.push(`Less TDS (${invoice.tdsRatePct || 0}%): Rs.${formatINR(invTdsAmt)}`);
       if (invAdvAmt > 0) parts.push(`Adv (${invoice.advanceMode || 'NEFT'}): Rs.${formatINR(invAdvAmt)}`);
@@ -3092,11 +3094,9 @@ function buildGstRegisterDoc(
       curY = drawHeader();
     }
 
+    const sign = inv.docKind === 'Credit Note' ? -1 : 1;
     const freight = Number(inv.freightCharges || 0);
-    const extras =
-      Number(inv.detentionCharges || 0) +
-      Number(inv.unloadingCharges || 0) +
-      Number(inv.stCharges || 0);
+    const extras = computeInvoiceExtrasTotal(inv);
     const taxable = freight + extras;
     const sgst = Number(inv.sgstAmt || 0);
     const cgst = Number(inv.cgstAmt || 0);
@@ -3104,13 +3104,15 @@ function buildGstRegisterDoc(
     const totGst = Number(inv.totalTax || 0);
     const grandTotal = Number(inv.grandTotal || 0);
 
-    sumFreight += freight;
-    sumTaxable += taxable;
-    sumSgst += sgst;
-    sumCgst += cgst;
-    sumIgst += igst;
-    sumTotGst += totGst;
-    sumTotalAmt += grandTotal;
+    if (inv.finalized !== false) {
+      sumFreight += sign * freight;
+      sumTaxable += sign * taxable;
+      sumSgst += sign * sgst;
+      sumCgst += sign * cgst;
+      sumIgst += sign * igst;
+      sumTotGst += sign * totGst;
+      sumTotalAmt += sign * grandTotal;
+    }
 
     if (idx % 2 === 1) {
       doc.setFillColor(248, 250, 252);

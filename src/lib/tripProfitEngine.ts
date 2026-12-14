@@ -123,9 +123,21 @@ export function buildTripProfitDataset(input: {
   const truckFilterNorm = normTruck(filterTruckNo);
 
   const hireByCn = new Map<string, LorryHire>();
+  const sharedHireByCn = new Map<string, LorryHire>();
   lorryHires.forEach((h) => {
-    const k = normCn(h.cnNo);
-    if (k && !hireByCn.has(k)) hireByCn.set(k, h);
+    const primaryKey = normCn(h.cnNo);
+    if (primaryKey && !hireByCn.has(primaryKey)) hireByCn.set(primaryKey, h);
+    (h.linkedCnNos || []).forEach((cnItem) => {
+      const k = normCn(cnItem);
+      if (k && !sharedHireByCn.has(k)) sharedHireByCn.set(k, h);
+    });
+  });
+
+  const freightByCnKey = new Map<string, number>();
+  consignments.forEach((cn) => {
+    const k = normCn(cn.cnNo);
+    if (!k) return;
+    freightByCnKey.set(k, roundPaise((freightByCnKey.get(k) || 0) + Number(cn.totalFreight || 0)));
   });
 
   const savedByCn = new Map<string, TripExpenseRecord>();
@@ -136,10 +148,15 @@ export function buildTripProfitDataset(input: {
 
   const invoiceFreightByCn = new Map<string, number>();
   invoices.forEach((inv) => {
+    if (inv.finalized === false) return;
+    const sign = inv.docKind === 'Credit Note' ? -1 : 1;
     (inv.consignmentRows || []).forEach((row) => {
       const k = normCn(row.cnNo);
       if (!k) return;
-      invoiceFreightByCn.set(k, roundPaise((invoiceFreightByCn.get(k) || 0) + Number(row.freight || 0)));
+      invoiceFreightByCn.set(
+        k,
+        Math.max(0, roundPaise((invoiceFreightByCn.get(k) || 0) + sign * Number(row.freight || 0)))
+      );
     });
   });
 
@@ -158,6 +175,7 @@ export function buildTripProfitDataset(input: {
   >();
   transactions.forEach((tx) => {
     if (tx.txType !== 'Expense') return;
+    if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return;
     const isAutoLorryBalanceTx =
       tx.ledgerAccount === 'Lorry Hire Payable A/c' &&
       (Boolean(tx.linkedCnNo) || /^LH-/i.test(tx.txCode || ''));
@@ -270,19 +288,62 @@ export function buildTripProfitDataset(input: {
     });
   };
 
+  const computeAllocatedHireShare = (
+    lh: LorryHire | undefined,
+    cnKey: string
+  ): { hire: number; misc: number } => {
+    if (!lh) return { hire: 0, misc: 0 };
+    const rawHire = Number(lh.hireAmount || 0);
+    const rawMisc =
+      Number(lh.loadingCharge || 0) +
+      Number(lh.unloadingCharge || 0) +
+      Number(lh.parkingCharge || 0) +
+      Number(lh.kataCharge || 0);
+    const linkedKeys = Array.from(
+      new Set(
+        [normCn(lh.cnNo), ...(lh.linkedCnNos || []).map((c) => normCn(c))].filter(
+          (k): k is string => Boolean(k) && (hireByCn.get(k)?.id === lh.id || !hireByCn.has(k))
+        )
+      )
+    );
+    if (linkedKeys.length <= 1 || !linkedKeys.includes(cnKey)) {
+      return { hire: roundPaise(rawHire), misc: roundPaise(rawMisc) };
+    }
+    const cnFreightList = linkedKeys.map((k) => {
+      const f = freightByCnKey.get(k) || invoiceFreightByCn.get(k) || 0;
+      return { k, freight: f > 0 ? f : 0 };
+    });
+    const sumFreight = cnFreightList.reduce((s, item) => s + item.freight, 0);
+    const weights =
+      sumFreight > 0
+        ? cnFreightList.map((item) => item.freight / sumFreight)
+        : cnFreightList.map(() => 1 / cnFreightList.length);
+    const idx = linkedKeys.indexOf(cnKey);
+    const allocateExact = (totalVal: number): number => {
+      const totalRounded = roundPaise(totalVal);
+      let allocatedBefore = 0;
+      for (let i = 0; i < linkedKeys.length - 1; i += 1) {
+        const slice = roundPaise(totalRounded * (weights[i] ?? 0));
+        if (i === idx) return slice;
+        allocatedBefore = roundPaise(allocatedBefore + slice);
+      }
+      return roundPaise(totalRounded - allocatedBefore);
+    };
+    return {
+      hire: allocateExact(rawHire),
+      misc: allocateExact(rawMisc),
+    };
+  };
+
   // 1. Seed from all Consignments
   consignments.forEach((cn) => {
     const k = normCn(cn.cnNo);
-    const lh = k ? hireByCn.get(k) : undefined;
+    const lh = k ? hireByCn.get(k) || sharedHireByCn.get(k) : undefined;
+    const hasInvoicedFreight = Boolean(k && invoiceFreightByCn.has(k));
     const invFreight = k ? invoiceFreightByCn.get(k) || 0 : 0;
     const cnFreight = Number(cn.totalFreight || 0);
-    const defaultFreight = cnFreight > 0 ? cnFreight : invFreight;
-    const defaultHire = Number(lh?.hireAmount || 0);
-    const lhMisc =
-      Number(lh?.loadingCharge || 0) +
-      Number(lh?.unloadingCharge || 0) +
-      Number(lh?.parkingCharge || 0) +
-      Number(lh?.kataCharge || 0);
+    const defaultFreight = hasInvoicedFreight ? invFreight : cnFreight;
+    const { hire: defaultHire, misc: lhMisc } = computeAllocatedHireShare(lh, k);
 
     pushTrip({
       id: `trip_cn_${cn.id}`,
@@ -304,11 +365,7 @@ export function buildTripProfitDataset(input: {
     const k = normCn(lh.cnNo);
     if (!k || handledCnKeys.has(k)) return;
     const invFreight = invoiceFreightByCn.get(k) || 0;
-    const lhMisc =
-      Number(lh.loadingCharge || 0) +
-      Number(lh.unloadingCharge || 0) +
-      Number(lh.parkingCharge || 0) +
-      Number(lh.kataCharge || 0);
+    const { hire: defaultHire, misc: lhMisc } = computeAllocatedHireShare(lh, k);
 
     pushTrip({
       id: `trip_lh_${lh.id}`,
@@ -318,7 +375,7 @@ export function buildTripProfitDataset(input: {
       partyName: lh.ownerName || lh.brokerName || '-',
       route: `${lh.fromCity || '-'} → ${lh.toCity || '-'}`,
       defaultFreight: invFreight,
-      defaultHire: Number(lh.hireAmount || 0),
+      defaultHire,
       defaultMisc: lhMisc,
       branchCode: lh.branchCode,
     });

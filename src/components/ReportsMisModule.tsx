@@ -36,14 +36,17 @@ import {
   Vehicle,
 } from '../types/erp';
 import {
+  computeInvoiceExtrasTotal,
   daysSinceDate,
   formatDateDDMMYYYY,
   formatINR,
   getDynamicFinancialYear,
   isAllFinancialYears,
+  matchesSelectedFinancialYear,
   normalizeFyLabel,
   roundPaise,
   todayISO,
+  tryResolveFinancialYearFromDate,
 } from '../lib/formatters';
 import { compareDocNumbersNaturally, dedupeAndSortConsignments } from '../lib/dedupeAndSort';
 import { computeLorryNetPayable } from './LorryHirePodModule';
@@ -52,7 +55,7 @@ import {
   extractPaymentMetadata,
   formatReferenceChain,
 } from '../lib/paymentNarration';
-import { upsertDocument } from '../lib/firestoreStore';
+import { getErpAuthHeaders, upsertDocument } from '../lib/firestoreStore';
 import {
   downloadPdfDirect,
   generateBatchInvoicesPDF,
@@ -142,8 +145,12 @@ type FoxproStatementKind =
   | 'logisticsBill';
 
 const downloadCsvRows = (fileName: string, headers: string[], rows: Array<Array<string | number>>) => {
-  const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const csv = [headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+  const esc = (v: string | number) => {
+    const s = String(v ?? '');
+    const safe = /^[=+@\t\r]/.test(s) ? `'${s}` : s;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  const csv = `\uFEFF${[headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n')}`;
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -257,23 +264,36 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
   // CN-Wise Income/Expense
   const cnWiseRows = useMemo(() => {
+    const normCn = (s?: string) => String(s || '').trim().toUpperCase();
     const hireByCn = new Map<string, LorryHire>();
-    lorryHires.forEach((h) => hireByCn.set(h.cnNo, h));
+    lorryHires.forEach((h) => {
+      const k = normCn(h.cnNo);
+      if (k) hireByCn.set(k, h);
+      (h.linkedCnNos || []).forEach((lcn) => {
+        const lk = normCn(lcn);
+        if (lk && !hireByCn.has(lk)) hireByCn.set(lk, h);
+      });
+    });
 
     const expenseByCn = new Map<string, number>();
     transactions.forEach((t) => {
       const isAutoLorryBalanceTx =
         t.ledgerAccount === 'Lorry Hire Payable A/c' &&
         (Boolean(t.linkedCnNo) || /^LH-/i.test(t.txCode || ''));
-      if (t.txType === 'Expense' && t.linkedCnNo && !isAutoLorryBalanceTx) {
-        expenseByCn.set(t.linkedCnNo, (expenseByCn.get(t.linkedCnNo) || 0) + Number(t.amount || 0));
+      const cnKey = normCn(t.linkedCnNo);
+      if (t.txType === 'Expense' && cnKey && !isAutoLorryBalanceTx) {
+        expenseByCn.set(cnKey, (expenseByCn.get(cnKey) || 0) + Number(t.amount || 0));
       }
     });
 
     return consignments.map((cn) => {
-      const hire = hireByCn.get(cn.cnNo);
-      const txExpenses = expenseByCn.get(cn.cnNo) || 0;
-      const expense = Number(hire?.hireAmount || 0) + txExpenses;
+      const cnKey = normCn(cn.cnNo);
+      const hire = cnKey ? hireByCn.get(cnKey) : undefined;
+      const txExpenses = cnKey ? expenseByCn.get(cnKey) || 0 : 0;
+      const hireExpense = hire
+        ? Number(hire.hireAmount || 0) + Number(hire.detentionCharge || 0) + Number(hire.haltingCharge || 0)
+        : 0;
+      const expense = roundPaise(hireExpense + txExpenses);
       const income = Number(cn.totalFreight || 0);
       return {
         cnNo: cn.cnNo,
@@ -283,7 +303,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         route: `${cn.fromCity} → ${cn.toCity}`,
         income,
         expense,
-        netMargin: income - expense,
+        netMargin: roundPaise(income - expense),
         podStatus: hire ? (hire.podReceived ? 'POD Received' : 'POD Pending') : 'No Hire Entry',
       };
     });
@@ -295,17 +315,22 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       string,
       { truckNo: string; trips: number; freightIncome: number; hireExpense: number }
     >();
+    const normTruckKey = (s?: string) => String(s || '').trim().toUpperCase().replace(/\s+/g, '') || 'UNKNOWN';
     consignments.forEach((cn) => {
-      const k = cn.truckNo || 'UNKNOWN';
-      const cur = map.get(k) || { truckNo: k, trips: 0, freightIncome: 0, hireExpense: 0 };
+      const k = normTruckKey(cn.truckNo);
+      const label = String(cn.truckNo || '').trim().toUpperCase() || 'UNKNOWN';
+      const cur = map.get(k) || { truckNo: label, trips: 0, freightIncome: 0, hireExpense: 0 };
       cur.trips += 1;
-      cur.freightIncome += Number(cn.totalFreight || 0);
+      cur.freightIncome = roundPaise(cur.freightIncome + Number(cn.totalFreight || 0));
       map.set(k, cur);
     });
     lorryHires.forEach((h) => {
-      const k = h.truckNo || 'UNKNOWN';
-      const cur = map.get(k) || { truckNo: k, trips: 0, freightIncome: 0, hireExpense: 0 };
-      cur.hireExpense += Number(h.hireAmount || 0);
+      const k = normTruckKey(h.truckNo);
+      const label = String(h.truckNo || '').trim().toUpperCase() || 'UNKNOWN';
+      const cur = map.get(k) || { truckNo: label, trips: 0, freightIncome: 0, hireExpense: 0 };
+      cur.hireExpense = roundPaise(
+        cur.hireExpense + Number(h.hireAmount || 0) + Number(h.detentionCharge || 0) + Number(h.haltingCharge || 0)
+      );
       map.set(k, cur);
     });
     return Array.from(map.values());
@@ -314,7 +339,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   // Party Payment Aging Report
   const agingRows = useMemo(() => {
     return invoices
-      .filter((i) => i.finalized !== false && i.status !== 'Paid')
+      .filter((i) => i.finalized !== false && i.docKind !== 'Credit Note' && i.status !== 'Paid')
       .map((i) => {
         const outstanding = Math.max(
           0,
@@ -339,6 +364,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           bucket,
         };
       })
+      .filter((r) => r.outstanding > 0.5)
       .sort((a, b) => b.ageDays - a.ageDays);
   }, [invoices]);
 
@@ -346,7 +372,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   const accountBookRows = useMemo(() => {
     const fyOpenings = resolvedFyOpenings.map;
     const map = new Map<string, { party: string; debit: number; credit: number }>();
-    const invoiceNoSet = new Set(invoices.map((i) => i.invoiceNo));
+    const invoiceNoSet = new Set(
+      invoices.map((i) => String(i.invoiceNo || '').trim().toUpperCase()).filter(Boolean)
+    );
     parties.forEach((p) => {
       const cf = fyOpenings[p.name] || fyOpenings[p.id];
       const ob = cf ? Number(cf.amount || 0) : Number(p.openingBalance || 0);
@@ -358,34 +386,68 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       });
     });
     invoices.forEach((inv) => {
+      if (inv.finalized === false) return;
       const cur = map.get(inv.partyName) || { party: inv.partyName, debit: 0, credit: 0 };
       if (inv.docKind === 'Credit Note') {
-        cur.credit += Number(inv.grandTotal || 0);
+        cur.credit = roundPaise(cur.credit + Number(inv.grandTotal || 0));
       } else {
-        cur.debit += Number(inv.grandTotal || 0);
-        cur.credit += Number(inv.paidAmount || 0) + Number(inv.tdsAmount || 0);
+        cur.debit = roundPaise(cur.debit + Number(inv.grandTotal || 0));
+        cur.credit = roundPaise(cur.credit + Number(inv.paidAmount || 0) + Number(inv.tdsAmount || 0));
       }
       map.set(inv.partyName, cur);
     });
     lorryHires.forEach((h) => {
       const ownerKey = (h.ownerName || '').trim();
       if (!ownerKey) return;
+      const calc = computeLorryNetPayable({
+        hireAmount: Number(h.hireAmount || 0),
+        advancePaid: Number(h.advancePaid || 0),
+        extraAdvanceAmt: Number(h.extraAdvanceAmt || 0),
+        commissionAmount: Number(h.commissionAmount || 0),
+        loadingCharge: Number(h.loadingCharge || 0),
+        unloadingCharge: Number(h.unloadingCharge || 0),
+        parkingCharge: Number(h.parkingCharge || 0),
+        kataCharge: Number(h.kataCharge || 0),
+        detentionCharge: Number(h.detentionCharge || 0),
+        haltingCharge: Number(h.haltingCharge || 0),
+        shortageCharge: Number(h.shortageCharge || 0),
+        damageCharge: Number(h.damageCharge || 0),
+        tdsAmount: Number(h.tdsAmount || 0),
+      });
+      const baseRem = Math.max(0, calc.balancePayable);
+      const settledPaid = h.balancePaid
+        ? Number(h.balancePaidAmt || baseRem)
+        : Math.min(baseRem, Number(h.balancePaidAmt || 0));
+      const paidAndDed = roundPaise(calc.totalDeductions + settledPaid);
       const cur = map.get(ownerKey) || { party: ownerKey, debit: 0, credit: 0 };
-      cur.credit += Number(h.hireAmount || 0);
-      cur.debit += Number(h.advancePaid || 0) + (h.balancePaid ? Number(h.balancePayable || 0) : 0);
+      cur.credit = roundPaise(cur.credit + calc.grossWithDetention);
+      cur.debit = roundPaise(cur.debit + paidAndDed);
       map.set(ownerKey, cur);
     });
     transactions.forEach((tx) => {
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return;
+      const txInvTokens = [
+        ...String(tx.linkedInvoiceNo || '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean),
+        ...(Array.isArray(tx.extra_data?.linkedInvoiceNos)
+          ? (tx.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+          : []),
+      ];
       const isLinkedInvReceipt =
-        tx.txType === 'Income' && Boolean(tx.linkedInvoiceNo && invoiceNoSet.has(tx.linkedInvoiceNo));
+        tx.txType === 'Income' && txInvTokens.some((invNo) => invoiceNoSet.has(invNo));
       const isAutoLorryBalanceTx =
         tx.txType === 'Expense' &&
         tx.ledgerAccount === 'Lorry Hire Payable A/c' &&
         (Boolean(tx.linkedCnNo) || /^LH-/i.test(tx.txCode || ''));
       if (isLinkedInvReceipt || isAutoLorryBalanceTx) return;
       const cur = map.get(tx.partyName) || { party: tx.partyName, debit: 0, credit: 0 };
-      if (tx.txType === 'Income') cur.credit += Number(tx.amount || 0) + Number(tx.tdsAmount || 0);
-      else cur.debit += Number(tx.amount || 0);
+      if (tx.txType === 'Income') {
+        cur.credit = roundPaise(cur.credit + Number(tx.amount || 0) + Number(tx.tdsAmount || 0));
+      } else {
+        cur.debit = roundPaise(cur.debit + Number(tx.amount || 0));
+      }
       map.set(tx.partyName, cur);
     });
     return Array.from(map.values()).map((r) => ({
@@ -414,19 +476,18 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   const gstRegisterTotals = useMemo(() => {
     return filteredInvoices.reduce(
       (acc, inv) => {
+        if (inv.finalized === false) return acc;
+        const sign = inv.docKind === 'Credit Note' ? -1 : 1;
         const freight = Number(inv.freightCharges || 0);
-        const extras =
-          Number(inv.detentionCharges || 0) +
-          Number(inv.unloadingCharges || 0) +
-          Number(inv.stCharges || 0);
-        const taxable = freight + extras;
-        acc.freight += freight;
-        acc.taxable += taxable;
-        acc.sgst += Number(inv.sgstAmt || 0);
-        acc.cgst += Number(inv.cgstAmt || 0);
-        acc.igst += Number(inv.igstAmt || 0);
-        acc.totGst += Number(inv.totalTax || 0);
-        acc.grandTotal += Number(inv.grandTotal || 0);
+        const extras = computeInvoiceExtrasTotal(inv);
+        const taxable = roundPaise(freight + extras);
+        acc.freight = roundPaise(acc.freight + sign * freight);
+        acc.taxable = roundPaise(acc.taxable + sign * taxable);
+        acc.sgst = roundPaise(acc.sgst + sign * Number(inv.sgstAmt || 0));
+        acc.cgst = roundPaise(acc.cgst + sign * Number(inv.cgstAmt || 0));
+        acc.igst = roundPaise(acc.igst + sign * Number(inv.igstAmt || 0));
+        acc.totGst = roundPaise(acc.totGst + sign * Number(inv.totalTax || 0));
+        acc.grandTotal = roundPaise(acc.grandTotal + sign * Number(inv.grandTotal || 0));
         return acc;
       },
       { freight: 0, taxable: 0, sgst: 0, cgst: 0, igst: 0, totGst: 0, grandTotal: 0 }
@@ -552,16 +613,31 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     bankReceipts
       .filter((r) => r.appliedToInvoice && r.matchedInvoiceNo && Number(r.tdsAmount || 0) > 0)
       .forEach((r) => {
-        const k = String(r.matchedInvoiceNo || '').trim().toUpperCase();
-        brTdsByInv.set(k, (brTdsByInv.get(k) || 0) + Number(r.tdsAmount || 0));
+        String(r.matchedInvoiceNo || '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+          .forEach((k) => {
+            brTdsByInv.set(k, (brTdsByInv.get(k) || 0) + Number(r.tdsAmount || 0));
+          });
       });
 
     const txTdsByInv = new Map<string, number>();
     transactions
       .filter((t) => t.txType === 'Income' && t.linkedInvoiceNo && Number(t.tdsAmount || 0) > 0)
       .forEach((t) => {
-        const k = String(t.linkedInvoiceNo || '').trim().toUpperCase();
-        txTdsByInv.set(k, (txTdsByInv.get(k) || 0) + Number(t.tdsAmount || 0));
+        const tokens = [
+          ...String(t.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...(Array.isArray(t.extra_data?.linkedInvoiceNos)
+            ? (t.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+            : []),
+        ];
+        tokens.forEach((k) => {
+          txTdsByInv.set(k, (txTdsByInv.get(k) || 0) + Number(t.tdsAmount || 0) / Math.max(1, tokens.length));
+        });
       });
 
     const invoiceNoSet = new Set<string>();
@@ -571,8 +647,10 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       if (invKey) invoiceNoSet.add(invKey);
       const agg = ensureAgg(inv.partyName || 'Unknown Party');
       if (inv.partyGstin && !agg.gstin) agg.gstin = inv.partyGstin;
-      const fyTag = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
-      if (!isAllFinancialYears(fyTag)) agg.fySet.add(fyTag);
+      const fyTag = inv.financialYear
+        ? normalizeFyLabel(inv.financialYear)
+        : tryResolveFinancialYearFromDate(inv.invoiceDate);
+      if (fyTag && !isAllFinancialYears(fyTag)) agg.fySet.add(fyTag);
 
       const grand = Number(inv.grandTotal || 0);
       if (inv.docKind === 'Credit Note') {
@@ -606,9 +684,18 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     });
 
     transactions.forEach((tx) => {
-      const invKey = String(tx.linkedInvoiceNo || '').trim().toUpperCase();
+      if (String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '') === 'Contra') return;
+      const txTokens = [
+        ...String(tx.linkedInvoiceNo || '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean),
+        ...(Array.isArray(tx.extra_data?.linkedInvoiceNos)
+          ? (tx.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+          : []),
+      ];
       const isLinkedInvReceipt =
-        tx.txType === 'Income' && Boolean(invKey && invoiceNoSet.has(invKey));
+        tx.txType === 'Income' && txTokens.some((k) => invoiceNoSet.has(k));
       const isAutoLorryBalanceTx =
         tx.txType === 'Expense' &&
         tx.ledgerAccount === 'Lorry Hire Payable A/c' &&
@@ -728,18 +815,21 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       const cnKey = String(h.cnNo || '').trim().toUpperCase();
       const manualPaid = manualVoucherPaidByCn.get(cnKey) || 0;
       const baseBalance = Math.max(0, calc.balancePayable);
+      const partialPaid = roundPaise(manualPaid + Number(h.balancePaidAmt || 0));
       const balancePaidOut = h.balancePaid
         ? Number(h.balancePaidAmt || baseBalance)
-        : Math.min(baseBalance, manualPaid);
+        : Math.min(baseBalance, partialPaid);
       const netBalancePayable = h.balancePaid
         ? 0
-        : Math.max(0, roundPaise(baseBalance - manualPaid));
+        : Math.max(0, roundPaise(baseBalance - partialPaid));
       const partyLabel = (h.brokerName || h.ownerName || 'Direct Lorry Owner').trim();
       return {
         id: h.id,
         cnNo: h.cnNo,
         cnDate: h.cnDate || '',
-        fy: normalizeFyLabel(h.financialYear || getDynamicFinancialYear(h.cnDate)),
+        fy: h.financialYear
+          ? normalizeFyLabel(h.financialYear)
+          : tryResolveFinancialYearFromDate(h.cnDate),
         truckNo: (h.truckNo || 'UNKNOWN').trim().toUpperCase(),
         brokerOrOwner: partyLabel,
         ownerName: h.ownerName || '-',
@@ -872,7 +962,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       date: string;
       voucherNo: string;
       partyName: string;
-      type: 'Opening' | 'Bill' | 'Receipt' | 'LorryHire' | 'Voucher';
+      type: 'Opening' | 'Bill' | 'Credit Note' | 'Debit Note' | 'Receipt' | 'LorryHire' | 'Voucher';
       paymentMode: string;
       upiRefId: string;
       utrNo: string;
@@ -921,60 +1011,81 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     bankReceipts
       .filter((r) => r.appliedToInvoice && matchParty(r.partyName))
       .forEach((r) => {
-        if (r.matchedInvoiceNo) {
-          const list = receiptByInv.get(r.matchedInvoiceNo) || [];
-          list.push(r);
-          receiptByInv.set(r.matchedInvoiceNo, list);
-        }
+        String(r.matchedInvoiceNo || '')
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+          .forEach((k) => {
+            const list = receiptByInv.get(k) || [];
+            list.push(r);
+            receiptByInv.set(k, list);
+          });
       });
 
     const txByInv = new Map<string, TransactionRecord[]>();
     transactions
-      .filter((t) => t.txType === 'Income' && t.linkedInvoiceNo && matchParty(t.partyName))
+      .filter((t) => t.txType === 'Income' && matchParty(t.partyName))
       .forEach((t) => {
-        const list = txByInv.get(t.linkedInvoiceNo!) || [];
-        list.push(t);
-        txByInv.set(t.linkedInvoiceNo!, list);
+        const refs = new Set<string>([
+          ...String(t.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...(Array.isArray(t.extra_data?.linkedInvoiceNos)
+            ? (t.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+            : []),
+        ]);
+        refs.forEach((k) => {
+          const list = txByInv.get(k) || [];
+          list.push(t);
+          txByInv.set(k, list);
+        });
       });
 
+    const postedTxIds = new Set<string>();
+    const postedBrIds = new Set<string>();
     let totalBilled = 0;
     let totalReceived = 0;
     let totalTds = 0;
 
-    // 2. Invoices (Debit) & Invoice Receipts (Credit)
+    // 2. Invoices / Debit Notes (Debit), Credit Notes (Credit), & Invoice Receipts (Credit)
     invoices
-      .filter((inv) => matchParty(inv.partyName))
+      .filter((inv) => inv.finalized !== false && matchParty(inv.partyName))
       .forEach((inv) => {
         const billAmt = Number(inv.grandTotal || 0);
-        totalBilled += billAmt;
+        const isCreditNote = inv.docKind === 'Credit Note';
+        if (!isCreditNote) totalBilled += billAmt;
         const cns = (inv.consignmentRows || []).map((c) => c.cnNo).filter(Boolean).slice(0, 3).join(', ');
         entries.push({
           id: `inv_${inv.id}`,
           date: inv.invoiceDate,
           voucherNo: inv.invoiceNo,
           partyName: inv.partyName,
-          type: 'Bill',
-          paymentMode: 'Credit Bill',
+          type: isCreditNote ? 'Credit Note' : inv.docKind === 'Debit Note' ? 'Debit Note' : 'Bill',
+          paymentMode: isCreditNote ? 'Credit Note' : 'Credit Bill',
           upiRefId: '',
           utrNo: '',
           chequeNo: '',
           referenceChain: inv.invoiceNo,
-          narration: buildAutomaticNarration({
-            txType: 'Bill',
-            partyName: inv.partyName,
-            amount: billAmt,
-            linkedInvoiceNo: inv.invoiceNo,
-            linkedCnNo: cns || undefined,
-          }),
-          debit: billAmt,
-          credit: 0,
+          narration: isCreditNote
+            ? `Credit Note ${inv.invoiceNo} issued to ${inv.partyName}${inv.againstInvoiceNo ? ` against ${inv.againstInvoiceNo}` : ''}`
+            : buildAutomaticNarration({
+                txType: 'Bill',
+                partyName: inv.partyName,
+                amount: billAmt,
+                linkedInvoiceNo: inv.invoiceNo,
+                linkedCnNo: cns || undefined,
+              }),
+          debit: isCreditNote ? 0 : billAmt,
+          credit: isCreditNote ? billAmt : 0,
           tdsAmount: 0,
           runningBalance: 0,
-          balanceSide: 'Dr',
+          balanceSide: isCreditNote ? 'Cr' : 'Dr',
         });
 
-        const matchedTxs = txByInv.get(inv.invoiceNo) || [];
-        const matchedBrs = receiptByInv.get(inv.invoiceNo) || [];
+        const invKey = String(inv.invoiceNo || '').trim().toUpperCase();
+        const matchedTxs = txByInv.get(invKey) || [];
+        const matchedBrs = receiptByInv.get(invKey) || [];
         let coveredCredit = 0;
 
         if (matchedTxs.length > 0) {
@@ -982,6 +1093,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
             const br = matchedBrs[idx];
             const netAmt = Number(tx.amount || 0);
             const tdsAmt = Number(tx.tdsAmount ?? br?.tdsAmount ?? 0);
+            coveredCredit += netAmt + tdsAmt;
+            if (postedTxIds.has(tx.id)) return;
+            postedTxIds.add(tx.id);
             const meta = extractPaymentMetadata({
               description: tx.narration || br?.narration || '',
               referenceNo: tx.utrNo || tx.upiRefId || tx.chequeNo || tx.referenceNo || br?.referenceNo || '',
@@ -991,14 +1105,16 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
             const upiRefId = tx.upiRefId || br?.upiRefId || meta.upiRefId || '';
             const utrNo = tx.utrNo || br?.utrNo || meta.utrNo || '';
             const chequeNo = tx.chequeNo || br?.chequeNo || meta.chequeNo || '';
+            const linkedLabel =
+              Array.isArray(tx.extra_data?.linkedInvoiceNos)
+                ? (tx.extra_data.linkedInvoiceNos as string[]).join(', ')
+                : tx.linkedInvoiceNo || inv.invoiceNo;
             const chain = formatReferenceChain({
               upiRefId,
               utrNo,
               chequeNo,
               referenceNo: tx.referenceNo || br?.referenceNo,
             });
-            const invSettled = Math.min(Number(inv.paidAmount || 0) - coveredCredit, netAmt + tdsAmt);
-            coveredCredit += netAmt + tdsAmt;
             totalReceived += netAmt;
             totalTds += tdsAmt;
             entries.push({
@@ -1023,10 +1139,10 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                   upiRefId,
                   utrNo,
                   chequeNo,
-                  linkedInvoiceNo: inv.invoiceNo,
+                  linkedInvoiceNo: linkedLabel,
                 }),
               debit: 0,
-              credit: invSettled > 0 ? invSettled : netAmt + tdsAmt,
+              credit: roundPaise(netAmt + tdsAmt),
               tdsAmount: tdsAmt,
               runningBalance: 0,
               balanceSide: 'Cr',
@@ -1036,6 +1152,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           matchedBrs.forEach((br) => {
             const netAmt = Number(br.creditAmount || 0);
             const tdsAmt = Number(br.tdsAmount || 0);
+            coveredCredit += netAmt + tdsAmt;
+            if (postedBrIds.has(br.id)) return;
+            postedBrIds.add(br.id);
             const meta = extractPaymentMetadata({
               description: br.narration || br.description,
               referenceNo: br.referenceNo,
@@ -1045,7 +1164,6 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
             const upiRefId = br.upiRefId || meta.upiRefId || '';
             const utrNo = br.utrNo || meta.utrNo || '';
             const chequeNo = br.chequeNo || meta.chequeNo || '';
-            coveredCredit += netAmt + tdsAmt;
             totalReceived += netAmt;
             totalTds += tdsAmt;
             entries.push({
@@ -1076,7 +1194,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                 linkedInvoiceNo: inv.invoiceNo,
               }),
               debit: 0,
-              credit: netAmt + tdsAmt,
+              credit: roundPaise(netAmt + tdsAmt),
               tdsAmount: tdsAmt,
               runningBalance: 0,
               balanceSide: 'Cr',
@@ -1084,9 +1202,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           });
         }
 
-        const remainderPaid = Math.max(0, Number(inv.paidAmount || 0) - coveredCredit);
+        const remainderPaid = roundPaise(Math.max(0, Number(inv.paidAmount || 0) - coveredCredit));
         if (remainderPaid > 0.01) {
-          totalReceived += remainderPaid;
+          totalReceived = roundPaise(totalReceived + remainderPaid);
           entries.push({
             id: `inv_paid_${inv.id}`,
             date: inv.invoiceDate,
@@ -1140,13 +1258,25 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         }
       });
 
-    // 3. Unlinked / standalone transactions
-    const invoiceNoSet = new Set(invoices.map((i) => i.invoiceNo));
+    // 3. Unlinked / standalone / cross-year transactions
+    const invoiceNoSet = new Set(
+      invoices.map((i) => String(i.invoiceNo || '').trim().toUpperCase()).filter(Boolean)
+    );
     transactions
       .filter((tx) => matchParty(tx.partyName))
       .forEach((tx) => {
+        if (postedTxIds.has(tx.id)) return;
+        const txInvTokens = [
+          ...String(tx.linkedInvoiceNo || '')
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...(Array.isArray(tx.extra_data?.linkedInvoiceNos)
+            ? (tx.extra_data.linkedInvoiceNos as unknown[]).map((s) => String(s || '').trim().toUpperCase())
+            : []),
+        ];
         const isLinkedInvReceipt =
-          tx.txType === 'Income' && Boolean(tx.linkedInvoiceNo && invoiceNoSet.has(tx.linkedInvoiceNo));
+          tx.txType === 'Income' && txInvTokens.some((invNo) => invoiceNoSet.has(invNo));
         const isAutoLorryBalanceTx =
           tx.txType === 'Expense' &&
           tx.ledgerAccount === 'Lorry Hire Payable A/c' &&
@@ -1200,7 +1330,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
               ledgerAccount: tx.ledgerAccount,
             }),
           debit: tx.txType === 'Expense' ? amt : 0,
-          credit: tx.txType === 'Income' ? amt : 0,
+          credit: tx.txType === 'Income' ? roundPaise(amt + tdsAmt) : 0,
           tdsAmount: tdsAmt,
           runningBalance: 0,
           balanceSide: tx.txType === 'Expense' ? 'Dr' : 'Cr',
@@ -1212,7 +1342,26 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       .filter((h) => matchParty(h.ownerName))
       .forEach((h) => {
         if (!h.ownerName) return;
-        const paidTotal = Number(h.advancePaid || 0) + (h.balancePaid ? Number(h.balancePayable || 0) : 0);
+        const calc = computeLorryNetPayable({
+          hireAmount: Number(h.hireAmount || 0),
+          advancePaid: Number(h.advancePaid || 0),
+          extraAdvanceAmt: Number(h.extraAdvanceAmt || 0),
+          commissionAmount: Number(h.commissionAmount || 0),
+          loadingCharge: Number(h.loadingCharge || 0),
+          unloadingCharge: Number(h.unloadingCharge || 0),
+          parkingCharge: Number(h.parkingCharge || 0),
+          kataCharge: Number(h.kataCharge || 0),
+          detentionCharge: Number(h.detentionCharge || 0),
+          haltingCharge: Number(h.haltingCharge || 0),
+          shortageCharge: Number(h.shortageCharge || 0),
+          damageCharge: Number(h.damageCharge || 0),
+          tdsAmount: Number(h.tdsAmount || 0),
+        });
+        const baseRem = Math.max(0, calc.balancePayable);
+        const settledPaid = h.balancePaid
+          ? Number(h.balancePaidAmt || baseRem)
+          : Math.min(baseRem, Number(h.balancePaidAmt || 0));
+        const paidTotal = roundPaise(calc.totalDeductions + settledPaid);
         entries.push({
           id: `lh_${h.id}`,
           date: h.cnDate || '',
@@ -1230,14 +1379,14 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           narration: buildAutomaticNarration({
             txType: 'LorryHire',
             partyName: h.ownerName,
-            amount: Number(h.hireAmount || 0),
+            amount: calc.grossWithDetention,
             paymentMode: h.paymentMode || 'NEFT',
             utrNo: h.paymentRef,
             linkedCnNo: h.cnNo,
           }),
           debit: paidTotal,
-          credit: Number(h.hireAmount || 0),
-          tdsAmount: 0,
+          credit: calc.grossWithDetention,
+          tdsAmount: Number(h.tdsAmount || 0),
           runningBalance: 0,
           balanceSide: 'Cr',
         });
@@ -1251,10 +1400,10 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
     let signedBal = 0;
     const withRunning = entries.map((e) => {
-      signedBal += e.debit - e.credit;
+      signedBal = roundPaise(signedBal + e.debit - e.credit);
       return {
         ...e,
-        runningBalance: Math.round(Math.abs(signedBal) * 100) / 100,
+        runningBalance: roundPaise(Math.abs(signedBal)),
         balanceSide: (signedBal >= 0 ? 'Dr' : 'Cr') as 'Dr' | 'Cr',
       };
     });
@@ -1262,8 +1411,8 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     // When ALL parties are viewed, mirror accountBookRows totals if party opening balances exist
     const bookAgg = accountBookRows.reduce(
       (acc, r) => ({
-        dr: acc.dr + r.debit,
-        cr: acc.cr + r.credit,
+        dr: roundPaise(acc.dr + r.debit),
+        cr: roundPaise(acc.cr + r.credit),
       }),
       { dr: 0, cr: 0 }
     );
@@ -1304,24 +1453,29 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
     if (statementKind === 'party') {
       const list = invoices.filter((inv) =>
-        f ? `${inv.partyName} ${inv.invoiceNo} ${inv.partyGstin || ''}`.toLowerCase().includes(f) : true
+        inv.finalized !== false &&
+        (f ? `${inv.partyName} ${inv.invoiceNo} ${inv.partyGstin || ''}`.toLowerCase().includes(f) : true)
       );
-      const totBill = list.reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-      const totPaid = list.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
-      const invExplicitTdsSum = list.reduce((s, i) => s + Number(i.tdsAmount || 0), 0);
+      const totBill = roundPaise(
+        list.reduce((s, i) => s + (i.docKind === 'Credit Note' ? -Number(i.grandTotal || 0) : Number(i.grandTotal || 0)), 0)
+      );
+      const totPaid = roundPaise(list.reduce((s, i) => s + Number(i.paidAmount || 0), 0));
+      const invExplicitTdsSum = roundPaise(list.reduce((s, i) => s + Number(i.tdsAmount || 0), 0));
       const brTdsSum = bankReceipts
         .filter((r) =>
           f ? `${r.partyName || ''} ${r.matchedInvoiceNo || ''}`.toLowerCase().includes(f) : true
         )
         .reduce((s, r) => s + Number(r.tdsAmount || 0), 0);
-      const totTds = invExplicitTdsSum > 0 ? invExplicitTdsSum : brTdsSum;
-      const totBal = list.reduce(
-        (s, i) =>
-          s +
-          (i.status === 'Paid'
-            ? 0
-            : Math.max(0, roundPaise(Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)))),
-        0
+      const totTds = invExplicitTdsSum > 0 ? invExplicitTdsSum : roundPaise(brTdsSum);
+      const totBal = Math.max(
+        0,
+        roundPaise(
+          list.reduce((s, i) => {
+            if (i.docKind === 'Credit Note') return s - Number(i.grandTotal || 0);
+            if (i.status === 'Paid') return s;
+            return s + Math.max(0, roundPaise(Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)));
+          }, 0)
+        )
       );
       return {
         title: 'P-A-R-T-Y   S-T-A-T-E-M-E-N-T   /   B-I-L-L   L-E-D-G-E-R',
@@ -1343,13 +1497,25 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           { label: 'BALANCE DUE', widthPct: 14, align: 'right' },
         ],
         rows: list.map((inv, idx) => {
+          const isCredit = inv.docKind === 'Credit Note';
           const invTds = Number(inv.tdsAmount || 0);
-          const bal =
-            inv.status === 'Paid'
-              ? 0
-              : Math.max(0, roundPaise(Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - invTds));
-          const linkedTx = transactions.find((t) => t.linkedInvoiceNo === inv.invoiceNo);
-          const linkedBr = bankReceipts.find((b) => b.matchedInvoiceNo === inv.invoiceNo);
+          const bal = isCredit
+            ? 0
+            : inv.status === 'Paid'
+            ? 0
+            : Math.max(0, roundPaise(Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - invTds));
+          const normInvNo = String(inv.invoiceNo || '').trim().toUpperCase();
+          const linkedTx = transactions.find((t) => {
+            if (String(t.linkedInvoiceNo || '').trim().toUpperCase() === normInvNo) return true;
+            return Array.isArray(t.extra_data?.linkedInvoiceNos)
+              ? (t.extra_data.linkedInvoiceNos as unknown[]).some(
+                  (x) => String(x || '').trim().toUpperCase() === normInvNo
+                )
+              : false;
+          });
+          const linkedBr = bankReceipts.find(
+            (b) => String(b.matchedInvoiceNo || '').trim().toUpperCase() === normInvNo
+          );
           const refChain = linkedTx || linkedBr
             ? formatReferenceChain({
                 upiRefId: linkedTx?.upiRefId || linkedBr?.upiRefId,
@@ -1467,9 +1633,30 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         if (!f) return hasBroker || lorryHires.length > 0;
         return `${h.brokerName || ''} ${h.cnNo} ${h.truckNo}`.toLowerCase().includes(f);
       });
-      const sumHire = list.reduce((s, h) => s + Number(h.hireAmount || 0), 0);
-      const sumAdv = list.reduce((s, h) => s + Number(h.advancePaid || 0), 0);
-      const sumBal = list.reduce((s, h) => s + Number(h.balancePayable || 0), 0);
+      const brokerCalcs = list.map((h) => {
+        const calc = computeLorryNetPayable({
+          hireAmount: Number(h.hireAmount || 0),
+          advancePaid: Number(h.advancePaid || 0),
+          extraAdvanceAmt: Number(h.extraAdvanceAmt || 0),
+          commissionAmount: Number(h.commissionAmount || 0),
+          loadingCharge: Number(h.loadingCharge || 0),
+          unloadingCharge: Number(h.unloadingCharge || 0),
+          parkingCharge: Number(h.parkingCharge || 0),
+          kataCharge: Number(h.kataCharge || 0),
+          detentionCharge: Number(h.detentionCharge || 0),
+          haltingCharge: Number(h.haltingCharge || 0),
+          shortageCharge: Number(h.shortageCharge || 0),
+          damageCharge: Number(h.damageCharge || 0),
+          tdsAmount: Number(h.tdsAmount || h.payTdsAmt || 0),
+        });
+        const netRem = h.balancePaid
+          ? 0
+          : Math.max(0, roundPaise(calc.balancePayable - Number(h.balancePaidAmt || 0)));
+        return { h, calc, netRem };
+      });
+      const sumHire = roundPaise(brokerCalcs.reduce((s, r) => s + r.calc.grossWithDetention, 0));
+      const sumAdvAndDed = roundPaise(brokerCalcs.reduce((s, r) => s + r.calc.totalDeductions, 0));
+      const sumBal = roundPaise(brokerCalcs.reduce((s, r) => s + r.netRem, 0));
       return {
         title: 'B-R-O-K-E-R   S-T-A-T-E-M-E-N-T   &   H-I-R-E   L-E-D-G-E-R',
         subtitle: `FY: ${activeFy} · Broker: ${statementFilter || 'All Brokers'} · Trips: ${list.length}`,
@@ -1483,35 +1670,31 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           { label: 'ADVANCE + DED.', widthPct: 19, align: 'right' },
           { label: 'NET PAYABLE', widthPct: 19, align: 'right' },
         ],
-        rows: list.map((h, idx) => {
-          const tripDed =
-            Number(h.loadingCharge || 0) +
-            Number(h.unloadingCharge || 0) +
-            Number(h.parkingCharge || 0) +
-            Number(h.kataCharge || 0) +
-            Number(h.shortageCharge || 0) +
-            Number(h.damageCharge || 0);
+        rows: brokerCalcs.map(({ h, calc, netRem }, idx) => {
+          const tripDed = roundPaise(
+            calc.totalDeductions - Number(h.advancePaid || 0) - Number(h.extraAdvanceAmt || 0)
+          );
           return {
             line1: [
               String(idx + 1),
               h.cnNo,
               h.brokerName || h.ownerName || '-',
-              formatINR(h.hireAmount),
-              formatINR(Number(h.advancePaid || 0) + tripDed),
-              formatINR(h.balancePayable),
+              formatINR(calc.grossWithDetention),
+              formatINR(calc.totalDeductions),
+              formatINR(netRem),
             ],
             line2: [
               '',
               formatDateDDMMYYYY(h.cnDate),
               `${h.truckNo} · ${h.fromCity || ''} -> ${h.toCity || ''}`,
               h.bookedPkgs ? `${h.bookedPkgs} Pkgs` : '-',
-              `Adv:${formatINR(h.advancePaid)} | Ded:${formatINR(tripDed)}`,
+              `Adv:${formatINR(Number(h.advancePaid || 0) + Number(h.extraAdvanceAmt || 0))} | Ded:${formatINR(tripDed)}`,
               h.balancePaid ? 'PAID' : h.podReceived ? 'POD UNLOCKED' : 'POD LOCKED',
             ],
           };
         }),
         totalsLabel: 'TOTAL IN RUPEES :',
-        totalsLine1: ['', '', '', formatINR(sumHire), formatINR(sumAdv), formatINR(sumBal)],
+        totalsLine1: ['', '', '', formatINR(sumHire), formatINR(sumAdvAndDed), formatINR(sumBal)],
         totalAmountForWords: sumBal,
       };
     }
@@ -1520,20 +1703,33 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       const list = lorryHires.filter((h) =>
         f ? `${h.ownerName || ''} ${h.truckNo} ${h.cnNo}`.toLowerCase().includes(f) : true
       );
-      const sumHire = list.reduce((s, h) => s + Number(h.hireAmount || 0), 0);
-      const sumAdv = list.reduce((s, h) => s + Number(h.advancePaid || 0), 0);
-      const sumDed = list.reduce(
-        (s, h) =>
-          s +
-          Number(h.loadingCharge || 0) +
-          Number(h.unloadingCharge || 0) +
-          Number(h.parkingCharge || 0) +
-          Number(h.kataCharge || 0) +
-          Number(h.shortageCharge || 0) +
-          Number(h.damageCharge || 0),
-        0
-      );
-      const sumBal = list.reduce((s, h) => s + Number(h.balancePayable || 0), 0);
+      const ownerCalcs = list.map((h) => {
+        const calc = computeLorryNetPayable({
+          hireAmount: Number(h.hireAmount || 0),
+          advancePaid: Number(h.advancePaid || 0),
+          extraAdvanceAmt: Number(h.extraAdvanceAmt || 0),
+          commissionAmount: Number(h.commissionAmount || 0),
+          loadingCharge: Number(h.loadingCharge || 0),
+          unloadingCharge: Number(h.unloadingCharge || 0),
+          parkingCharge: Number(h.parkingCharge || 0),
+          kataCharge: Number(h.kataCharge || 0),
+          detentionCharge: Number(h.detentionCharge || 0),
+          haltingCharge: Number(h.haltingCharge || 0),
+          shortageCharge: Number(h.shortageCharge || 0),
+          damageCharge: Number(h.damageCharge || 0),
+          tdsAmount: Number(h.tdsAmount || h.payTdsAmt || 0),
+        });
+        const totalAdv = roundPaise(Number(h.advancePaid || 0) + Number(h.extraAdvanceAmt || 0));
+        const tripDed = roundPaise(calc.totalDeductions - totalAdv);
+        const netRem = h.balancePaid
+          ? 0
+          : Math.max(0, roundPaise(calc.balancePayable - Number(h.balancePaidAmt || 0)));
+        return { h, calc, totalAdv, tripDed, netRem };
+      });
+      const sumHire = roundPaise(ownerCalcs.reduce((s, r) => s + r.calc.grossWithDetention, 0));
+      const sumAdv = roundPaise(ownerCalcs.reduce((s, r) => s + r.totalAdv, 0));
+      const sumDed = roundPaise(ownerCalcs.reduce((s, r) => s + r.tripDed, 0));
+      const sumBal = roundPaise(ownerCalcs.reduce((s, r) => s + r.netRem, 0));
       return {
         title: 'L-O-R-R-Y   O-W-N-E-R   S-T-A-T-E-M-E-N-T',
         subtitle: `FY: ${activeFy} · Owner: ${statementFilter || 'All Owners'} · Trips: ${list.length}`,
@@ -1548,35 +1744,26 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           { label: 'TRIP DEDUCTIONS', widthPct: 14, align: 'right' },
           { label: 'NET PAYABLE', widthPct: 14, align: 'right' },
         ],
-        rows: list.map((h, idx) => {
-          const tripDed =
-            Number(h.loadingCharge || 0) +
-            Number(h.unloadingCharge || 0) +
-            Number(h.parkingCharge || 0) +
-            Number(h.kataCharge || 0) +
-            Number(h.shortageCharge || 0) +
-            Number(h.damageCharge || 0);
-          return {
-            line1: [
-              String(idx + 1),
-              h.cnNo,
-              h.ownerName || '-',
-              formatINR(h.hireAmount),
-              formatINR(h.advancePaid),
-              formatINR(tripDed),
-              formatINR(h.balancePayable),
-            ],
-            line2: [
-              '',
-              formatDateDDMMYYYY(h.cnDate),
-              `${h.truckNo} · ${h.fromCity || ''} -> ${h.toCity || ''}`,
-              h.bookedPkgs ? `Bkd:${h.bookedPkgs} Del:${h.deliveredPkgs ?? h.bookedPkgs}` : '-',
-              `${(h.advances || []).length || 1} Adv`,
-              `Short/Dmg:${formatINR(Number(h.shortageCharge || 0) + Number(h.damageCharge || 0))}`,
-              h.balancePaid ? 'PAID' : 'PENDING',
-            ],
-          };
-        }),
+        rows: ownerCalcs.map(({ h, calc, totalAdv, tripDed, netRem }, idx) => ({
+          line1: [
+            String(idx + 1),
+            h.cnNo,
+            h.ownerName || '-',
+            formatINR(calc.grossWithDetention),
+            formatINR(totalAdv),
+            formatINR(tripDed),
+            formatINR(netRem),
+          ],
+          line2: [
+            '',
+            formatDateDDMMYYYY(h.cnDate),
+            `${h.truckNo} · ${h.fromCity || ''} -> ${h.toCity || ''}`,
+            h.bookedPkgs ? `Bkd:${h.bookedPkgs} Del:${h.deliveredPkgs ?? h.bookedPkgs}` : '-',
+            `${(h.advances || []).length || 1} Adv`,
+            `Short/Dmg:${formatINR(Number(h.shortageCharge || 0) + Number(h.damageCharge || 0))}`,
+            h.balancePaid ? 'PAID' : 'PENDING',
+          ],
+        })),
         totalsLabel: 'TOTAL IN RUPEES :',
         totalsLine1: [
           '',
@@ -1592,21 +1779,29 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     }
 
     if (statementKind === 'dailyTrip') {
+      const normCn = (s?: string) => String(s || '').trim().toUpperCase();
       const hireByCn = new Map<string, LorryHire>();
-      lorryHires.forEach((h) => hireByCn.set(h.cnNo, h));
+      lorryHires.forEach((h) => {
+        const k = normCn(h.cnNo);
+        if (k) hireByCn.set(k, h);
+        (h.linkedCnNos || []).forEach((lcn) => {
+          const lk = normCn(lcn);
+          if (lk && !hireByCn.has(lk)) hireByCn.set(lk, h);
+        });
+      });
       const list = consignments.filter((cn) => {
         if (tripDateFilter && cn.cnDate !== tripDateFilter) return false;
         if (tripDateFrom && cn.cnDate && cn.cnDate < tripDateFrom) return false;
         if (tripDateTo && cn.cnDate && cn.cnDate > tripDateTo) return false;
-        const hire = hireByCn.get(cn.cnNo);
+        const hire = hireByCn.get(normCn(cn.cnNo));
         const hasPod = Boolean(hire?.podReceived);
         if (dailyPodFilter === 'WITH_POD' && !hasPod) return false;
         if (dailyPodFilter === 'WITHOUT_POD' && hasPod) return false;
         if (!f) return true;
         return `${cn.cnNo} ${cn.truckNo} ${cn.consignorName} ${cn.consigneeName} ${cn.toCity}`.toLowerCase().includes(f);
       });
-      const sumFreight = list.reduce((s, c) => s + Number(c.totalFreight || 0), 0);
-      const sumHire = list.reduce((s, c) => s + Number(hireByCn.get(c.cnNo)?.hireAmount || 0), 0);
+      const sumFreight = roundPaise(list.reduce((s, c) => s + Number(c.totalFreight || 0), 0));
+      const sumHire = roundPaise(list.reduce((s, c) => s + Number(hireByCn.get(normCn(c.cnNo))?.hireAmount || 0), 0));
       const dateLabel = tripDateFilter
         ? formatDateDDMMYYYY(tripDateFilter)
         : tripDateFrom || tripDateTo
@@ -1627,7 +1822,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           { label: 'LORRY HIRE', widthPct: 10, align: 'right' },
         ],
         rows: list.map((cn, idx) => {
-          const hire = hireByCn.get(cn.cnNo);
+          const hire = hireByCn.get(normCn(cn.cnNo));
           return {
             line1: [
               String(idx + 1),
@@ -1659,10 +1854,12 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     const list = invoices.filter((inv) =>
       f ? `${inv.invoiceNo} ${inv.partyName} ${inv.partyGstin || ''}`.toLowerCase().includes(f) : true
     );
-    const sumFreight = list.reduce((s, i) => s + Number(i.freightCharges || 0), 0);
-    const sumTax = list.reduce((s, i) => s + Number(i.totalTax || 0), 0);
-    const sumTotal = list.reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-    const sumPaid = list.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
+    const sumFreight = roundPaise(
+      list.reduce((s, i) => s + Number(i.freightCharges || 0) + computeInvoiceExtrasTotal(i), 0)
+    );
+    const sumTax = roundPaise(list.reduce((s, i) => s + Number(i.totalTax || 0), 0));
+    const sumTotal = roundPaise(list.reduce((s, i) => s + Number(i.grandTotal || 0), 0));
+    const sumPaid = roundPaise(list.reduce((s, i) => s + Number(i.paidAmount || 0), 0));
     return {
       title: 'L-O-G-I-S-T-I-C-S   B-I-L-L   R-E-G-I-S-T-E-R',
       subtitle: `FY: ${activeFy} · Total Bills: ${list.length}`,
@@ -1678,10 +1875,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         { label: 'TOTAL / PAID', widthPct: 14, align: 'right' },
       ],
       rows: list.map((inv, idx) => {
-        const extras =
-          Number(inv.detentionCharges || 0) +
-          Number(inv.unloadingCharges || 0) +
-          Number(inv.stCharges || 0);
+        const extras = computeInvoiceExtrasTotal(inv);
         const firstVeh = inv.consignmentRows?.[0]?.vehicle || '-';
         return {
           line1: [
@@ -1689,7 +1883,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
             inv.invoiceNo,
             inv.partyName,
             `${inv.consignmentRows?.length || 0} CN(s)`,
-            formatINR(Number(inv.freightCharges || 0) + extras),
+            formatINR(roundPaise(Number(inv.freightCharges || 0) + extras)),
             formatINR(inv.totalTax || 0),
             formatINR(inv.grandTotal),
           ],
@@ -1731,12 +1925,22 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
   // Unified Master Trip Status Rows
   const masterTripStatusRows = useMemo(() => {
+    const normCn = (s?: string) => String(s || '').trim().toUpperCase();
     const hireByCn = new Map<string, LorryHire>();
-    lorryHires.forEach((h) => hireByCn.set(h.cnNo, h));
+    lorryHires.forEach((h) => {
+      const k = normCn(h.cnNo);
+      if (k) hireByCn.set(k, h);
+      (h.linkedCnNos || []).forEach((lcn) => {
+        const lk = normCn(lcn);
+        if (lk && !hireByCn.has(lk)) hireByCn.set(lk, h);
+      });
+    });
     const invByCn = new Map<string, Invoice>();
     invoices.forEach((inv) => {
+      if (inv.finalized === false || inv.docKind === 'Credit Note') return;
       (inv.consignmentRows || []).forEach((r) => {
-        if (r.cnNo) invByCn.set(r.cnNo, inv);
+        const k = normCn(r.cnNo);
+        if (k) invByCn.set(k, inv);
       });
     });
 
@@ -1746,8 +1950,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
     return consignments
       .map((cn) => {
-        const hire = hireByCn.get(cn.cnNo);
-        const inv = invByCn.get(cn.cnNo);
+        const cnKey = normCn(cn.cnNo);
+        const hire = cnKey ? hireByCn.get(cnKey) : undefined;
+        const inv = cnKey ? invByCn.get(cnKey) : undefined;
         const party = cn.billingPartyName || cn.consignorName || '-';
         const broker = hire?.brokerName || cn.brokerName || '-';
         const driver = cn.driverName || hire?.driverName || '-';
@@ -1762,7 +1967,35 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           : cn.billed
             ? 'Billed'
             : 'Unbilled';
-        const dueAmt = inv ? Math.max(0, Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0)) : freight;
+        const dueAmt = inv
+          ? inv.status === 'Paid'
+            ? 0
+            : Math.max(0, roundPaise(Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0)))
+          : freight;
+        const netRemBal = hire
+          ? hire.balancePaid
+            ? 0
+            : Math.max(
+                0,
+                roundPaise(
+                  computeLorryNetPayable({
+                    hireAmount: Number(hire.hireAmount || 0),
+                    advancePaid: Number(hire.advancePaid || 0),
+                    extraAdvanceAmt: Number(hire.extraAdvanceAmt || 0),
+                    commissionAmount: Number(hire.commissionAmount || 0),
+                    loadingCharge: Number(hire.loadingCharge || 0),
+                    unloadingCharge: Number(hire.unloadingCharge || 0),
+                    parkingCharge: Number(hire.parkingCharge || 0),
+                    kataCharge: Number(hire.kataCharge || 0),
+                    detentionCharge: Number(hire.detentionCharge || 0),
+                    haltingCharge: Number(hire.haltingCharge || 0),
+                    shortageCharge: Number(hire.shortageCharge || 0),
+                    damageCharge: Number(hire.damageCharge || 0),
+                    tdsAmount: Number(hire.tdsAmount || hire.payTdsAmt || 0),
+                  }).balancePayable - Number(hire.balancePaidAmt || 0)
+                )
+              )
+          : 0;
         return {
           id: cn.id,
           cnDate: cn.cnDate,
@@ -1780,8 +2013,8 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
           dueAmt,
           invStatus: inv?.status || (cn.billed ? 'Billed' : 'Unbilled'),
           ownerName: hire?.ownerName || cn.ownerName || '-',
-          advAmt: Number(hire?.advancePaid || 0),
-          balPayable: Number(hire?.balancePayable || 0),
+          advAmt: Number(hire?.advancePaid || 0) + Number(hire?.extraAdvanceAmt || 0),
+          balPayable: netRemBal,
         };
       })
       .filter((row) => {
@@ -1857,16 +2090,64 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     }
 
     transactions.forEach((tx) => {
+      const vKind = String((tx.extra_data as Record<string, unknown> | undefined)?.voucherKind || '');
+      if (vKind === 'Journal') return;
       const modeStr = String(tx.paymentMode || 'Cash');
       const isCash = modeStr.toLowerCase().includes('cash');
-      const amt = Number(tx.amount || 0);
+      const amt = roundPaise(Number(tx.amount || 0));
+      if (amt <= 0) return;
+      const refSuffix = tx.utrNo || tx.upiRefId || tx.chequeNo ? ` (${tx.utrNo || tx.upiRefId || tx.chequeNo})` : '';
+      if (vKind === 'Contra') {
+        const vRows = Array.isArray((tx.extra_data as Record<string, unknown> | undefined)?.voucherRows)
+          ? ((tx.extra_data as Record<string, unknown>).voucherRows as Array<{
+              toBy?: string;
+              accountDescription?: string;
+              debit?: string | number;
+              credit?: string | number;
+            }>)
+          : [];
+        const drAcc = vRows
+          .filter((r) => r.toBy === 'By' || Number(r.debit || 0) > 0)
+          .map((r) => String(r.accountDescription || '').toLowerCase())
+          .join(' ');
+        const crAcc = vRows
+          .filter((r) => r.toBy === 'To' || Number(r.credit || 0) > 0)
+          .map((r) => String(r.accountDescription || '').toLowerCase())
+          .join(' ');
+        const toCash = drAcc.includes('cash') && !drAcc.includes('bank') ? true : drAcc.includes('bank') || crAcc.includes('cash') ? false : isCash;
+        const destBook: 'Cash' | 'Bank' = toCash ? 'Cash' : 'Bank';
+        const srcBook: 'Cash' | 'Bank' = toCash ? 'Bank' : 'Cash';
+        rows.push({
+          id: `cb_${tx.id}_in`,
+          date: tx.txDate,
+          voucherNo: tx.txCode || '-',
+          book: destBook,
+          particulars: `Contra Transfer (${srcBook} → ${destBook}) — ${tx.narration || tx.partyName}`,
+          mode: `${modeStr}${refSuffix}`,
+          receipt: amt,
+          payment: 0,
+          runningBalance: 0,
+        });
+        rows.push({
+          id: `cb_${tx.id}_out`,
+          date: tx.txDate,
+          voucherNo: tx.txCode || '-',
+          book: srcBook,
+          particulars: `Contra Transfer (${srcBook} → ${destBook}) — ${tx.narration || tx.partyName}`,
+          mode: `${modeStr}${refSuffix}`,
+          receipt: 0,
+          payment: amt,
+          runningBalance: 0,
+        });
+        return;
+      }
       rows.push({
         id: `cb_${tx.id}`,
         date: tx.txDate,
         voucherNo: tx.txCode || '-',
         book: isCash ? 'Cash' : 'Bank',
         particulars: `${tx.partyName || tx.ledgerAccount} — ${tx.narration || tx.ledgerAccount}`,
-        mode: `${modeStr}${tx.utrNo || tx.upiRefId || tx.chequeNo ? ` (${tx.utrNo || tx.upiRefId || tx.chequeNo})` : ''}`,
+        mode: `${modeStr}${refSuffix}`,
         receipt: tx.txType === 'Income' ? amt : 0,
         payment: tx.txType === 'Expense' ? amt : 0,
         runningBalance: 0,
@@ -1894,6 +2175,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     }> = [];
 
     invoices.forEach((inv) => {
+      if (inv.finalized === false) return;
       const isCredit = inv.docKind === 'Credit Note';
       out.push({
         id: `j_inv_${inv.id}`,
@@ -1916,7 +2198,9 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
         drAccount: 'Lorry Hire Expense A/c',
         crAccount: `${h.ownerName || h.brokerName || h.truckNo} (Creditor)`,
         narration: `${h.truckNo} · ${h.fromCity || '-'} → ${h.toCity || '-'}`,
-        amount: Number(h.hireAmount || 0),
+        amount: roundPaise(
+          Number(h.hireAmount || 0) + Number(h.detentionCharge || 0) + Number(h.haltingCharge || 0)
+        ),
       });
     });
 
@@ -1944,40 +2228,60 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
 
   // Final Results (P&L + Balance Sheet)
   const financials = useMemo(() => {
-    const billedFreight = invoices.reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-    const cashIncome = transactions
-      .filter((t) => t.txType === 'Income')
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const billedFreight = roundPaise(
+      invoices.reduce((s, i) => {
+        if (i.finalized === false) return s;
+        return s + (i.docKind === 'Credit Note' ? -Number(i.grandTotal || 0) : Number(i.grandTotal || 0));
+      }, 0)
+    );
+    const cashIncome = roundPaise(
+      transactions
+        .filter((t) => {
+          if (t.txType !== 'Income') return false;
+          const vk = String((t.extra_data as Record<string, unknown> | undefined)?.voucherKind || '');
+          return vk !== 'Contra' && vk !== 'Journal';
+        })
+        .reduce((s, t) => s + Number(t.amount || 0), 0)
+    );
     const totalRevenue = Math.max(billedFreight, cashIncome);
 
-    const lorryHireCost = lorryHires.reduce((s, h) => s + Number(h.hireAmount || 0), 0);
-    const directExpenses = transactions
-      .filter((t) => {
-        if (t.txType !== 'Expense') return false;
-        const isAutoLorryBalanceTx =
-          t.ledgerAccount === 'Lorry Hire Payable A/c' &&
-          (Boolean(t.linkedCnNo) || /^LH-/i.test(t.txCode || ''));
-        const isFoxproPartyReceivableDr = t.ledgerAccount === 'Party Ledger Receivable (Dr)';
-        return !isAutoLorryBalanceTx && !isFoxproPartyReceivableDr;
-      })
-      .reduce((s, t) => s + Number(t.amount || 0), 0);
-    const totalExpense = lorryHireCost + directExpenses;
-    const netProfit = totalRevenue - totalExpense;
+    const lorryHireCost = roundPaise(
+      lorryHires.reduce(
+        (s, h) => s + Number(h.hireAmount || 0) + Number(h.detentionCharge || 0) + Number(h.haltingCharge || 0),
+        0
+      )
+    );
+    const directExpenses = roundPaise(
+      transactions
+        .filter((t) => {
+          if (t.txType !== 'Expense') return false;
+          const vk = String((t.extra_data as Record<string, unknown> | undefined)?.voucherKind || '');
+          if (vk === 'Contra') return false;
+          const isAutoLorryBalanceTx =
+            t.ledgerAccount === 'Lorry Hire Payable A/c' &&
+            (Boolean(t.linkedCnNo) || /^LH-/i.test(t.txCode || ''));
+          const isFoxproPartyReceivableDr = t.ledgerAccount === 'Party Ledger Receivable (Dr)';
+          return !isAutoLorryBalanceTx && !isFoxproPartyReceivableDr;
+        })
+        .reduce((s, t) => s + Number(t.amount || 0), 0)
+    );
+    const totalExpense = roundPaise(lorryHireCost + directExpenses);
+    const netProfit = roundPaise(totalRevenue - totalExpense);
 
-    const receivables = invoices.reduce(
-      (s, i) =>
-        s +
-        (i.status === 'Paid'
-          ? 0
-          : Math.max(0, roundPaise(Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)))),
-      0
+    const receivables = Math.max(
+      0,
+      roundPaise(
+        invoices.reduce((s, i) => {
+          if (i.finalized === false) return s;
+          if (i.docKind === 'Credit Note') return s - Number(i.grandTotal || 0);
+          if (i.status === 'Paid') return s;
+          return s + Math.max(0, roundPaise(Number(i.grandTotal || 0) - Number(i.paidAmount || 0) - Number(i.tdsAmount || 0)));
+        }, 0)
+      )
     );
-    const payables = lorryHires.reduce(
-      (s, h) => s + (h.balancePaid ? 0 : Number(h.balancePayable || 0)),
-      0
-    );
+    const payables = truckBrokerPayableSummary.totals.netBalancePayable;
     return { totalRevenue, lorryHireCost, directExpenses, totalExpense, netProfit, receivables, payables };
-  }, [invoices, transactions, lorryHires]);
+  }, [invoices, transactions, lorryHires, truckBrokerPayableSummary]);
 
   const handleRecalculateBalances = async () => {
     if (readOnly) return;
@@ -2048,7 +2352,8 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
     try {
       const res = await fetch('/api/gemini/mis-advice', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           query: aiQuery,
           summaryData: {
@@ -2300,9 +2605,7 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
       if (batchRange === '1d') return d === todayStr;
       if (batchRange === '6m') return Boolean(d && d >= sixMonthsAgo && d <= todayStr);
       if (batchRange === '1y') {
-        if (isAllFinancialYears(activeFy)) return true;
-        const invFy = normalizeFyLabel(inv.financialYear || getDynamicFinancialYear(inv.invoiceDate));
-        return invFy === activeFyNorm;
+        return matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy);
       }
       if (batchFrom && d && d < batchFrom) return false;
       if (batchTo && d && d > batchTo) return false;
@@ -2952,7 +3255,11 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
   const overdue15And30List = useMemo(
     () =>
       invoices
-        .filter((inv) => inv.status !== 'Paid' && getInvoicePendingDays(inv) >= 15)
+        .filter((inv) => {
+          if (inv.finalized === false || inv.docKind === 'Credit Note' || inv.status === 'Paid') return false;
+          const due = roundPaise(Number(inv.grandTotal || 0) - Number(inv.paidAmount || 0) - Number(inv.tdsAmount || 0));
+          return due > 1 && getInvoicePendingDays(inv) >= 15;
+        })
         .map((inv) => {
           const days = getInvoicePendingDays(inv);
           const p = parties.find(
@@ -3205,11 +3512,8 @@ const ReportsMisModuleInner: React.FC<ReportsMisModuleProps> = ({
                 ) : (
                   filteredInvoices.map((inv, idx) => {
                     const freight = Number(inv.freightCharges || 0);
-                    const extras =
-                      Number(inv.detentionCharges || 0) +
-                      Number(inv.unloadingCharges || 0) +
-                      Number(inv.stCharges || 0);
-                    const taxable = freight + extras;
+                    const extras = computeInvoiceExtrasTotal(inv);
+                    const taxable = roundPaise(freight + extras);
                     return (
                       <tr key={inv.id} className="hover:bg-blue-50/40">
                         <td className="p-2 text-center font-bold text-slate-600">{idx + 1}</td>

@@ -27,6 +27,8 @@ import {
   formatDateDDMMYYYY,
   formatINR,
   normalizeFyLabel,
+  resolveSaveFinancialYear,
+  roundPaise,
 } from '../lib/formatters';
 import {
   GeneratedPdfResult,
@@ -253,7 +255,7 @@ export const LogisticsBillingLedgerPanel: React.FC<LogisticsBillingLedgerPanelPr
           docType,
           docNo: docNo.trim().toUpperCase(),
           docDate,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, docDate),
           linkedDocNo: linkedDocNo.trim(),
           partyName: partyName.trim(),
           partyAddress: partyAddress.trim(),
@@ -287,6 +289,22 @@ export const LogisticsBillingLedgerPanel: React.FC<LogisticsBillingLedgerPanelPr
             { billed: true, invoiceId: id },
             false
           );
+        }
+      } else if (docType === 'Credit Note' && linkedDocNo.trim()) {
+        const targetInv = invoices.find(
+          (i) => i.docNo.trim().toLowerCase() === linkedDocNo.trim().toLowerCase()
+        );
+        if (targetInv) {
+          for (const d of dockets) {
+            if (d.invoiceId === targetInv.id) {
+              await upsertDocument(
+                'logistics_dockets',
+                d.id,
+                { billed: false, invoiceId: '' },
+                false
+              );
+            }
+          }
         }
       }
       setSelectedDocketIds([]);
@@ -328,7 +346,7 @@ export const LogisticsBillingLedgerPanel: React.FC<LogisticsBillingLedgerPanelPr
         {
           voucherNo: voucherNo.trim().toUpperCase(),
           voucherDate,
-          financialYear: normalizeFyLabel(activeFy),
+          financialYear: resolveSaveFinancialYear(activeFy, voucherDate),
           voucherType,
           partyName: ledgerParty.trim(),
           amount: amt,
@@ -377,21 +395,28 @@ export const LogisticsBillingLedgerPanel: React.FC<LogisticsBillingLedgerPanelPr
 
   // KPI metrics for Logistics Ledgers
   const ledgerKpis = useMemo(() => {
-    const totalBilled = invoices
-      .filter((i) => i.docType === 'Tax Invoice' || i.docType === 'Debit Note')
-      .reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-    const creditNotes = invoices
-      .filter((i) => i.docType === 'Credit Note')
-      .reduce((s, i) => s + Number(i.grandTotal || 0), 0);
-    const totalReceived = ledgers
-      .filter((l) => l.voucherType === 'Receipt' || l.voucherType === 'COD Cash')
-      .reduce((s, l) => s + Number(l.amount || 0), 0);
-    const totalTds = ledgers.reduce((s, l) => s + Number(l.tdsAmount || 0), 0);
+    const grossBilled = roundPaise(
+      invoices
+        .filter((i) => i.docType === 'Tax Invoice' || i.docType === 'Debit Note')
+        .reduce((s, i) => s + Number(i.grandTotal || 0), 0)
+    );
+    const creditNotes = roundPaise(
+      invoices
+        .filter((i) => i.docType === 'Credit Note')
+        .reduce((s, i) => s + Number(i.grandTotal || 0), 0)
+    );
+    const totalBilled = roundPaise(grossBilled - creditNotes);
+    const totalReceived = roundPaise(
+      ledgers
+        .filter((l) => l.voucherType === 'Receipt' || l.voucherType === 'COD Cash')
+        .reduce((s, l) => s + Number(l.amount || 0), 0)
+    );
+    const totalTds = roundPaise(ledgers.reduce((s, l) => s + Number(l.tdsAmount || 0), 0));
     return {
-      totalBilled: totalBilled - creditNotes,
+      totalBilled,
       totalReceived,
       totalTds,
-      netBalance: Math.max(0, totalBilled - creditNotes - totalReceived - totalTds),
+      netBalance: roundPaise(Math.max(0, totalBilled - totalReceived - totalTds)),
     };
   }, [invoices, ledgers]);
 
@@ -873,10 +898,32 @@ export const LogisticsBillingLedgerPanel: React.FC<LogisticsBillingLedgerPanelPr
                             onClick={() =>
                               onShowConfirm({
                                 title: `Delete ${inv.docType} ${inv.docNo}?`,
-                                description: 'Removes billing document from Logistics records.',
+                                description: 'Removes billing document from Logistics records and unlocks linked dockets.',
                                 confirmLabel: 'Delete',
                                 variant: 'danger',
-                                onConfirm: () => removeDocument('logistics_invoices', inv.id),
+                                onConfirm: async () => {
+                                  if (inv.docType === 'Tax Invoice') {
+                                    const invDocketNos = new Set(
+                                      (inv.docketRows || [])
+                                        .map((r) => String(r.docketNo || '').trim().toUpperCase())
+                                        .filter(Boolean)
+                                    );
+                                    for (const d of dockets) {
+                                      if (
+                                        d.invoiceId === inv.id ||
+                                        (d.billed && invDocketNos.has(d.docketNo.trim().toUpperCase()))
+                                      ) {
+                                        await upsertDocument(
+                                          'logistics_dockets',
+                                          d.id,
+                                          { billed: false, invoiceId: '' },
+                                          false
+                                        );
+                                      }
+                                    }
+                                  }
+                                  await removeDocument('logistics_invoices', inv.id);
+                                },
                               })
                             }
                             className="p-1.5 rounded bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"

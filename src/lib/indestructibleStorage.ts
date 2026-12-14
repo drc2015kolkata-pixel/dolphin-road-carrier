@@ -1,4 +1,5 @@
 import {
+  BankReceiptRecord,
   CompanySettings,
   ConsignmentNote,
   Declaration194C,
@@ -7,7 +8,9 @@ import {
   LorryHire,
   Party,
   Quotation,
+  StaffCommissionEntry,
   TransactionRecord,
+  TripExpenseRecord,
   Vehicle,
 } from '../types/erp';
 import {
@@ -578,6 +581,9 @@ export interface LocalDriveExportPayload {
   lorryHires: LorryHire[];
   transactions: TransactionRecord[];
   declarations: Declaration194C[];
+  tripExpenses?: TripExpenseRecord[];
+  bankReceipts?: BankReceiptRecord[];
+  staffCommissions?: StaffCommissionEntry[];
   includeAllLrAndBillPdfs?: boolean;
 }
 
@@ -680,7 +686,7 @@ export async function saveAllFilesToLocalDrive(
     matchesSelectedFinancialYear(inv.financialYear, inv.invoiceDate, activeFy)
   );
   const fyQuotes = input.quotations.filter((q) =>
-    matchesSelectedFinancialYear(undefined, q.quotationDate, activeFy)
+    matchesSelectedFinancialYear(q.financialYear, q.quotationDate, activeFy)
   );
   const fyHires = input.lorryHires.filter((lh) =>
     matchesSelectedFinancialYear(lh.financialYear, lh.cnDate, activeFy)
@@ -690,6 +696,15 @@ export async function saveAllFilesToLocalDrive(
   );
   const fyDecls = input.declarations.filter((d) =>
     matchesSelectedFinancialYear(d.financialYear, d.declarationDate, activeFy)
+  );
+  const fyTripExpenses = (input.tripExpenses || []).filter((te) =>
+    matchesSelectedFinancialYear(te.financialYear, te.cnDate, activeFy)
+  );
+  const fyBankReceipts = (input.bankReceipts || []).filter((br) =>
+    matchesSelectedFinancialYear(br.financialYear, br.receiptDate, activeFy)
+  );
+  const fyCommissions = (input.staffCommissions || []).filter((sc) =>
+    matchesSelectedFinancialYear(sc.financialYear, sc.entryDate, activeFy)
   );
 
   // Build LR summary sheet linking each LR to Vehicle No, Lorry Hire Freight, Broker, Received & Paid
@@ -798,6 +813,18 @@ export async function saveAllFilesToLocalDrive(
   pushCsv('Declaration_File', `declarations_194c_${fyShort}.csv`, fyDecls);
   pushJson('Ledger_Folder', `ledger_transactions_${fyShort}.json`, fyTxns);
   pushCsv('Ledger_Folder', `ledger_transactions_${fyShort}.csv`, fyTxns);
+  if (fyTripExpenses.length > 0) {
+    pushJson('Ledger_Folder', `trip_expenses_${fyShort}.json`, fyTripExpenses);
+    pushCsv('Ledger_Folder', `trip_expenses_${fyShort}.csv`, fyTripExpenses);
+  }
+  if (fyBankReceipts.length > 0) {
+    pushJson('Ledger_Folder', `bank_receipts_${fyShort}.json`, fyBankReceipts);
+    pushCsv('Ledger_Folder', `bank_receipts_${fyShort}.csv`, fyBankReceipts);
+  }
+  if (fyCommissions.length > 0) {
+    pushJson('Ledger_Folder', `staff_commissions_${fyShort}.json`, fyCommissions);
+    pushCsv('Ledger_Folder', `staff_commissions_${fyShort}.csv`, fyCommissions);
+  }
   pushJson('LR_File', `lr_master_summary_${fyShort}.json`, lrSummaryRows);
   pushCsv('LR_File', `lr_master_summary_${fyShort}.csv`, lrSummaryRows);
   pushCsv('LR_File', `consignments_full_${fyShort}.csv`, fyCns);
@@ -944,6 +971,9 @@ export function exportPortableCsvPackZip(params: {
   transactions: TransactionRecord[];
   quotations: Quotation[];
   declarations: Declaration194C[];
+  tripExpenses?: TripExpenseRecord[];
+  bankReceipts?: BankReceiptRecord[];
+  staffCommissions?: StaffCommissionEntry[];
 }): { fileName: string; fileCount: number } {
   const fyShort = getFyShortCode(params.activeFy || getDynamicFinancialYear());
   const cleanInvoices = params.invoices.map((inv) => scrubTaxInvoiceRecordForExport(inv));
@@ -985,6 +1015,24 @@ export function exportPortableCsvPackZip(params: {
       data: serializeRecordsToPortableCsv(params.declarations as unknown as Array<Record<string, unknown>>),
     },
   ];
+  if (params.tripExpenses && params.tripExpenses.length > 0) {
+    entries.push({
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/10_trip_expenses.csv`,
+      data: serializeRecordsToPortableCsv(params.tripExpenses as unknown as Array<Record<string, unknown>>),
+    });
+  }
+  if (params.bankReceipts && params.bankReceipts.length > 0) {
+    entries.push({
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/11_bank_receipts.csv`,
+      data: serializeRecordsToPortableCsv(params.bankReceipts as unknown as Array<Record<string, unknown>>),
+    });
+  }
+  if (params.staffCommissions && params.staffCommissions.length > 0) {
+    entries.push({
+      path: `DRC_50Yr_Portable_CSV_${fyShort}/12_staff_commissions.csv`,
+      data: serializeRecordsToPortableCsv(params.staffCommissions as unknown as Array<Record<string, unknown>>),
+    });
+  }
   const zipBlob = buildStoreZipBlob(entries);
   const url = URL.createObjectURL(zipBlob);
   const fileName = `Dolphin_ERP_Portable_CSV_${fyShort}_${todayISO()}.zip`;

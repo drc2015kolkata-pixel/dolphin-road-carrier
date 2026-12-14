@@ -64,9 +64,9 @@ interface EditableSearchSelectProps {
   className?: string;
   inputClassName?: string;
   ariaLabel?: string;
-  onAddOption?: (newVal: string) => void | Promise<void>;
-  onEditOption?: (oldVal: string, newVal: string) => void | Promise<void>;
-  onDeleteOption?: (val: string) => void | Promise<void>;
+  onAddOption?: (newVal: string) => void | Promise<unknown>;
+  onEditOption?: (oldVal: string, newVal: string) => void | Promise<unknown>;
+  onDeleteOption?: (val: string) => void | Promise<unknown>;
 }
 
 const EditableSearchSelectInner: React.FC<EditableSearchSelectProps> = ({

@@ -186,6 +186,7 @@ export const PartyDirectorySheet: React.FC<PartyDirectorySheetProps> = ({
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
   const columns = useMemo<Array<TableColumn<(typeof directoryRows)[number]>>>(

@@ -4,7 +4,9 @@ import { createWorker } from 'tesseract.js';
 import { formatDateDDMMYYYY, todayISO } from './formatters';
 import { Invoice } from '../types/erp';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+if (typeof window !== 'undefined' && typeof pdfWorkerUrl === 'string' && pdfWorkerUrl) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
 
 export interface BillReceivedOcrExtraction {
   billReceivedDate: string;
@@ -285,13 +287,14 @@ export function computeBillAcknowledgementMetrics(
   const creditDays = Math.max(0, Number(inv.creditDays || 15));
   const dueDateFromReceipt = receivedDate ? addDaysToIso(receivedDate, creditDays) : '';
 
-  const paidAmt =
-    Number(inv.paidAmount || 0) +
-    Number(inv.advanceReceived || 0) +
-    Number(inv.tdsAmount || 0);
+  const isCreditNote = inv.docKind === 'Credit Note';
+  const cashPaid = Math.max(Number(inv.paidAmount || 0), Number(inv.advanceReceived || 0));
+  const paidAmt = cashPaid + Number(inv.tdsAmount || 0);
   const grandTotal = Number(inv.grandTotal || 0);
-  const pendingBalance = Math.max(0, Math.round((grandTotal - paidAmt) * 100) / 100);
-  const isPaid = inv.status === 'Paid' || pendingBalance <= 1;
+  const pendingBalance = isCreditNote
+    ? 0
+    : Math.max(0, Math.round((grandTotal - paidAmt) * 100) / 100);
+  const isPaid = isCreditNote || inv.status === 'Paid' || pendingBalance <= 1;
 
   const ageingDaysSinceReceipt = receivedDate
     ? Math.max(0, diffDaysBetweenIso(receivedDate, referenceToday))

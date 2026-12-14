@@ -5,6 +5,30 @@ export function roundPaise(value: number | string | undefined | null): number {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+export function computeInvoiceExtrasTotal(inv: {
+  insuranceCharge?: number;
+  collCharge?: number;
+  loadingCharge?: number;
+  detentionCharges?: number;
+  unloadingCharges?: number;
+  surchargeAmt?: number;
+  stCharges?: number;
+  fumigationCharge?: number;
+  extraCharge?: number;
+}): number {
+  return roundPaise(
+    Number(inv.insuranceCharge || 0) +
+      Number(inv.collCharge || 0) +
+      Number(inv.loadingCharge || 0) +
+      Number(inv.detentionCharges || 0) +
+      Number(inv.unloadingCharges || 0) +
+      Number(inv.surchargeAmt || 0) +
+      Number(inv.stCharges || 0) +
+      Number(inv.fumigationCharge || 0) +
+      Number(inv.extraCharge || 0)
+  );
+}
+
 export function formatINR(value: number | undefined | null, decimals = 2): string {
   const num = Number(value ?? 0);
   if (!Number.isFinite(num)) return decimals > 0 ? `0.${'0'.repeat(decimals)}` : '0';
@@ -94,6 +118,23 @@ export function getDynamicFinancialYear(dateStr?: string): string {
   return `FY ${startYear}-${endShort}`;
 }
 
+/**
+ * Strictly parses dateStr (1990-2100, non-placeholder) and returns 'FY YYYY-YY', or '' when empty/invalid.
+ * Prevents undated or malformed legacy dates from silently defaulting into FY 2026-27.
+ */
+export function tryResolveFinancialYearFromDate(dateStr?: string): string {
+  const clean = String(dateStr || '').trim();
+  if (!clean || /^(0000|1899|1900)[-\/]/.test(clean) || /^[-–/\s]+$/.test(clean)) return '';
+  const d = new Date(clean);
+  if (Number.isNaN(d.getTime())) return '';
+  const yr = d.getFullYear();
+  if (yr < 1990 || yr > 2100) return '';
+  const month = d.getMonth() + 1;
+  const startYear = month >= 4 ? yr : yr - 1;
+  const endShort = String((startYear + 1) % 100).padStart(2, '0');
+  return `FY ${startYear}-${endShort}`;
+}
+
 export function resolveFinancialYearFromDate(dateStr?: string): string {
   return getDynamicFinancialYear(dateStr);
 }
@@ -127,8 +168,8 @@ export function matchesSelectedFinancialYear(
   if (explicitFy && explicitFy.trim()) {
     return normalizeFyLabel(explicitFy) === target;
   }
-  if (!dateStr) return true;
-  return resolveFinancialYearFromDate(dateStr) === target;
+  const resolvedFy = tryResolveFinancialYearFromDate(dateStr);
+  return Boolean(resolvedFy && resolvedFy === target);
 }
 
 export function getCurrentIndianFyShort(dateStr?: string): string {
@@ -349,14 +390,14 @@ export function computeRateModeAmount(params: {
   const kg = Number(params.weightKg) || (mt > 0 ? mt * 1000 : 0);
   const pkgs = Number(params.packages) || 0;
 
-  if (m.includes('kg') || m.includes('kilogram')) {
+  if (/\bkg\b|kilogram/.test(m)) {
     return kg > 0 ? roundPaise(kg * rate) : roundPaise(rate);
   }
-  if (m.includes('quintal') || m.includes('qtl')) {
+  if (/quintal|\bqtl\b/.test(m)) {
     const qtl = mt > 0 ? mt * 10 : kg > 0 ? kg / 100 : 0;
     return qtl > 0 ? roundPaise(qtl * rate) : roundPaise(rate);
   }
-  if (m.includes('mt') || m.includes('ton')) {
+  if (/\bmt\b|\bmetric\s*tons?\b|\btons?\b/.test(m)) {
     return mt > 0 ? roundPaise(mt * rate) : roundPaise(rate);
   }
   if (m.includes('weight')) {
@@ -365,15 +406,7 @@ export function computeRateModeAmount(params: {
     return roundPaise(rate);
   }
   if (
-    m.includes('pkg') ||
-    m.includes('package') ||
-    m.includes('box') ||
-    m.includes('bag') ||
-    m.includes('drum') ||
-    m.includes('pcs') ||
-    m.includes('piece') ||
-    m.includes('nos') ||
-    m.includes('number')
+    /pkg|package|carton|box|bag|drum|\bpcs\b|piece|\bnos\b|number/.test(m)
   ) {
     return pkgs > 0 ? roundPaise(pkgs * rate) : roundPaise(rate);
   }

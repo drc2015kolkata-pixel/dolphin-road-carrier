@@ -1,4 +1,5 @@
 import { verifyAdminPin } from './selfHealing';
+import { getErpAuthHeaders } from './firestoreStore';
 import { BusinessMode, SheetTabId } from '../types/erp';
 
 export type VoicePilotLang = 'bn' | 'en' | 'off';
@@ -968,7 +969,8 @@ export async function resolveVoiceCommandWithGemini(params: {
     const timer = window.setTimeout(() => controller.abort(), 4500);
     const resp = await fetch('/api/ai/voice-route', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         transcript: params.transcript,
         lang: params.lang,

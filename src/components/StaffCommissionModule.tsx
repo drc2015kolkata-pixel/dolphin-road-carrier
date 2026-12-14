@@ -20,7 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { logBranchActivity, removeDocument, upsertDocument } from '../lib/firestoreStore';
-import { formatDateDDMMYYYY, formatINR, todayISO } from '../lib/formatters';
+import {
+  formatDateDDMMYYYY,
+  formatINR,
+  matchesSelectedFinancialYear,
+  roundPaise,
+  todayISO,
+} from '../lib/formatters';
 import {
   downloadPdfDirect,
   GeneratedPdfResult,
@@ -207,7 +213,7 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
 
   const fyFiltered = useMemo(() => {
     return commissions
-      .filter((c) => !c.financialYear || c.financialYear === activeFy)
+      .filter((c) => matchesSelectedFinancialYear(c.financialYear, c.entryDate, activeFy))
       .filter((c) => (staffFilter === 'ALL' ? true : c.staffName === staffFilter))
       .filter((c) => {
         if (!searchTerm.trim()) return true;
@@ -244,21 +250,28 @@ export const StaffCommissionModule: React.FC<StaffCommissionModuleProps> = ({
 
     const rows = fyFiltered.map((entry) => {
       const rawAmt = Number(entry.amount);
-      const amt = Number.isFinite(rawAmt) ? Math.max(0, rawAmt) : 0;
-      const extras = Number(entry.challanAmt || 0) + Number(entry.travellingAmt || 0) + Number(entry.miscAmt || 0);
-      if (entry.entryDate === activeDay) dayTotal += amt + extras;
-      if ((entry.entryDate || '').startsWith(activeMonth)) monthTotal += amt + extras;
+      const amt = Number.isFinite(rawAmt) ? Math.max(0, roundPaise(rawAmt)) : 0;
+      const commExtras = roundPaise(Number(entry.travellingAmt || 0) + Number(entry.miscAmt || 0));
+      const advExtra = Math.max(0, roundPaise(Number(entry.advanceAmount || 0)));
+      const monthlyPaidExtra = Math.max(0, roundPaise(Number(entry.monthlyPaidAmount || 0)));
+      const rowGross = roundPaise(amt + commExtras + Number(entry.challanAmt || 0));
+      if (entry.entryDate === activeDay) dayTotal = roundPaise(dayTotal + rowGross);
+      if ((entry.entryDate || '').startsWith(activeMonth)) monthTotal = roundPaise(monthTotal + rowGross);
       if (entry.entryType === 'Commission') {
-        totalCommission += amt;
-        runningBalance += amt;
+        const commEarned = roundPaise(amt + commExtras);
+        totalCommission = roundPaise(totalCommission + commEarned);
+        totalAdvanceTaken = roundPaise(totalAdvanceTaken + advExtra);
+        totalPaid = roundPaise(totalPaid + monthlyPaidExtra);
+        runningBalance = roundPaise(runningBalance + commEarned - advExtra - monthlyPaidExtra);
       } else if (entry.entryType === 'Advance Taken') {
-        totalAdvanceTaken += amt;
-        runningBalance -= amt;
+        const effAmt = amt > 0 ? amt : advExtra;
+        totalAdvanceTaken = roundPaise(totalAdvanceTaken + effAmt);
+        runningBalance = roundPaise(runningBalance - effAmt);
       } else {
-        totalPaid += amt;
-        runningBalance -= amt;
+        const effAmt = amt > 0 ? amt : monthlyPaidExtra;
+        totalPaid = roundPaise(totalPaid + effAmt);
+        runningBalance = roundPaise(runningBalance - effAmt);
       }
-      runningBalance = Math.round(runningBalance * 100) / 100;
       return {
         ...entry,
         runningBalance,
