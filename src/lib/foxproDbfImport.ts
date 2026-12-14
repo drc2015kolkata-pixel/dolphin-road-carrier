@@ -19892,6 +19892,8 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
   const ownerPartyByNormName = new Map<string, Party>();
   const driverByNormName = new Map<string, Driver>();
   const ownerNameByTruck = new Map<string, string>();
+  const truckMatchKey = (raw: unknown): string =>
+    normalizeTruckRegNo(String(raw || '')).replace(/[^A-Z0-9]/g, '');
 
   for (const p of params.parties || []) {
     if (p.partyCode) {
@@ -19918,7 +19920,7 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
     }
   }
   for (const v of params.vehicles || []) {
-    const normTruck = normalizeTruckRegNo(v.truckNo);
+    const normTruck = truckMatchKey(v.truckNo);
     if (
       normTruck &&
       isRealTruckRegistrationNo(normTruck) &&
@@ -19951,9 +19953,29 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
           if (!rawCnRowsByKey.has(k)) rawCnRowsByKey.set(k, row);
         }
       }
-    } else if (t.tableKind === 'challan' || isChallanDbf(leaf)) {
+    } else if (
+      t.tableKind === 'challan' ||
+      isChallanDbf(leaf) ||
+      (/^(?:challan|challant|chln|lhire|lorry|lorryhire|hire|hmemo|memo).*\.dbf$/i.test(leaf) &&
+        !(
+          isHeadCustomerDbf(leaf) ||
+          isMarpartyDbf(leaf) ||
+          isOwnerMasterDbf(leaf) ||
+          isVehicleMasterDbf(leaf) ||
+          isDriverDbf(leaf) ||
+          isBrokerDbf(leaf) ||
+          isCreditDebitNoteDbf(leaf) ||
+          isPurchaseBillDbf(leaf) ||
+          isInvoiceDbf(leaf)
+        ) &&
+        (t.fields || []).some((f) =>
+          /^(chlnno|challanno|memono|hireno|vhlno|truckno|lorryno|vehicleno|vehno|hireamt|lorryhire|hire|advamt|advance|ownrname|ownername|owner|cnno|lrno)$/i.test(
+            String(f || '').replace(/[^a-zA-Z0-9]/g, '')
+          )
+        ))
+    ) {
       for (const row of t.rows || []) {
-        const cnField = pickStr(row, ['cnno', 'lrno', 'challanno', 'chlnno', 'docno']);
+        const cnField = pickStr(row, ['cnno', 'lrno', 'challanno', 'chlnno', 'memono', 'hireno', 'docno']);
         const multiStr = pickStr(row, ['linkedcnnos', 'cnnos', 'lrnos', 'biltynos', 'cns']);
         const splitCns = `${cnField}${multiStr ? `,${multiStr}` : ''}`
           .split(/[,;|]+/)
@@ -19964,8 +19986,8 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
             if (!rawChallanRowsByCnKey.has(k)) rawChallanRowsByCnKey.set(k, row);
           }
         }
-        const trk = normalizeTruckRegNo(pickStr(row, ['vhlno', 'truckno', 'lorryno', 'vehicleno', 'vehno', 'regno']));
-        const dt = normOptionalDate(pickStr(row, ['chlndt', 'cndate', 'date', 'dt']));
+        const trk = truckMatchKey(pickStr(row, ['vhlno', 'truckno', 'lorryno', 'vehicleno', 'vehno', 'regno']));
+        const dt = normOptionalDate(pickStr(row, ['chlndt', 'hiredate', 'memodt', 'cndate', 'date', 'dt']));
         if (trk && dt && !rawChallanRowsByTruckDate.has(`${trk}|${dt}`)) {
           rawChallanRowsByTruckDate.set(`${trk}|${dt}`, row);
         }
@@ -19975,13 +19997,13 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
 
   // First learn any existing truck->owner mappings from current consignments & lorryHires
   for (const lh of params.lorryHires || []) {
-    const trk = normalizeTruckRegNo(lh.truckNo);
+    const trk = truckMatchKey(lh.truckNo);
     if (trk && isRealTruckRegistrationNo(trk) && lh.ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(lh.ownerName)) {
       if (!ownerNameByTruck.has(trk)) ownerNameByTruck.set(trk, lh.ownerName);
     }
   }
   for (const cn of params.consignments || []) {
-    const trk = normalizeTruckRegNo(cn.truckNo);
+    const trk = truckMatchKey(cn.truckNo);
     if (trk && isRealTruckRegistrationNo(trk) && cn.ownerName && !/^market\s*\/\s*fleet\s*owner$/i.test(cn.ownerName)) {
       if (!ownerNameByTruck.has(trk)) ownerNameByTruck.set(trk, cn.ownerName);
     }
@@ -20005,21 +20027,21 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
       }
     }
     if (!rawRow && origLh.truckNo && origLh.cnDate) {
-      rawRow = rawChallanRowsByTruckDate.get(`${normalizeTruckRegNo(origLh.truckNo)}|${origLh.cnDate}`);
+      rawRow = rawChallanRowsByTruckDate.get(`${truckMatchKey(origLh.truckNo)}|${origLh.cnDate}`);
     }
     const mergedSource: Record<string, unknown> = { ...ed, ...(rawRow || {}) };
 
     const normTruck = normalizeTruckRegNo(origLh.truckNo);
     const resolvedTruck =
-      (isRealTruckRegistrationNo(normTruck) ? normTruck : '') ||
-      extractRealTruckNoFromRow(mergedSource) ||
+      (isRealTruckRegistrationNo(normTruck) ? truckMatchKey(normTruck) : '') ||
+      truckMatchKey(extractRealTruckNoFromRow(mergedSource)) ||
       origLh.truckNo ||
       '-';
 
     const rawOwner =
       origLh.ownerName ||
       pickStr(mergedSource, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'owncd', 'ocode']) ||
-      ownerNameByTruck.get(normalizeTruckRegNo(resolvedTruck)) ||
+      ownerNameByTruck.get(truckMatchKey(resolvedTruck)) ||
       '';
     const ownerName = partyCodeToName.get(rawOwner.trim().toUpperCase()) || rawOwner;
 
@@ -20276,7 +20298,7 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
         if (!lhByNormCnKey.has(k)) lhByNormCnKey.set(k, idx);
       }
     }
-    const trk = normalizeTruckRegNo(lh.truckNo);
+    const trk = truckMatchKey(lh.truckNo);
     if (trk && isRealTruckRegistrationNo(trk)) {
       if (lh.cnDate) {
         const key = `${trk}|${lh.cnDate}`;
@@ -20445,7 +20467,7 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
         }
       }
     }
-    const cnTruckNorm = normalizeTruckRegNo(origCn.truckNo);
+    const cnTruckNorm = truckMatchKey(origCn.truckNo);
     if (matchedLhIdx === undefined && cnTruckNorm && isRealTruckRegistrationNo(cnTruckNorm)) {
       const sameDateMatches = origCn.cnDate ? lhByTruckDate.get(`${cnTruckNorm}|${origCn.cnDate}`) || [] : [];
       if (sameDateMatches.length === 1) {
@@ -20484,7 +20506,8 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
       // Sync exact lowercase cnNo match so ConsignmentModule Section 2 always auto-loads matchedLh
       if (
         (lh.cnNo || '').trim().toLowerCase() !== (origCn.cnNo || '').trim().toLowerCase() &&
-        (/^CHLN-/i.test(lh.cnNo || '') || normCnLookupVariants(lh.cnNo).some((k) => normCnLookupVariants(origCn.cnNo).includes(k)))
+        (/^(CHLN|MEMO|HIRE)-/i.test(lh.cnNo || '') ||
+          normCnLookupVariants(lh.cnNo).some((k) => normCnLookupVariants(origCn.cnNo).includes(k)))
       ) {
         repairedLorryHires[matchedLhIdx] = {
           ...lh,
@@ -20568,7 +20591,7 @@ export function linkAndRepairConsignmentsAndLorryHires(params: {
     }
 
     if (!nextOwnerName) {
-      nextOwnerName = ownerNameByTruck.get(normalizeTruckRegNo(nextTruckNo)) || '';
+      nextOwnerName = ownerNameByTruck.get(truckMatchKey(nextTruckNo)) || '';
     }
 
     const fromStateInf = inferGstStateCodeAndName({

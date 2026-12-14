@@ -5,10 +5,18 @@ import {
 } from 'firebase/firestore';
 import {
   AutoCollectedOldDataResult,
+  extractRealTruckNoFromRow,
+  isDeliveryFlagPlaceholder,
   linkAndRepairConsignmentsAndLorryHires,
   loadRawDbfArchiveFromIdb,
   RawDbfTableDump,
+  resolveIndianPinCityState,
 } from './foxproDbfImport';
+import {
+  normalizeFyLabel,
+  roundPaise,
+  tryResolveFinancialYearFromDate,
+} from './formatters';
 import {
   sealBackupPayloadWithSha256,
   sanitizeAndValidateBackupPayload,
@@ -27,6 +35,7 @@ import {
   Invoice,
   LogisticsDocket,
   LogisticsInvoice,
+  LorryAdvanceRow,
   LorryHire,
   Party,
   TransactionRecord,
@@ -1303,6 +1312,8 @@ export interface ResyncRepairOutput {
   changedLorryHires: LorryHire[];
   totalConsignmentsScanned: number;
   totalLorryHiresScanned: number;
+  importedLorryHiresFromCacheCount: number;
+  matchedCacheTablesCount: number;
   linkedPairsCount: number;
   weightFreightRepairedCount: number;
   cityPinRepairedCount: number;
@@ -1311,12 +1322,666 @@ export interface ResyncRepairOutput {
   rawTablesUsedCount: number;
 }
 
+function normEngineColKey(k: string): string {
+  return String(k || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase();
+}
+
+function pickCachedStr(row: Record<string, unknown>, keys: string[]): string {
+  const entries = Object.entries(row);
+  for (const k of keys) {
+    const target = normEngineColKey(k);
+    for (const [rk, rv] of entries) {
+      if (normEngineColKey(rk) === target && rv !== undefined && rv !== null) {
+        const s = String(rv).trim().replace(/\s+/g, ' ');
+        if (s !== '') return s;
+      }
+    }
+  }
+  for (const k of keys) {
+    const target = normEngineColKey(k);
+    if (target.length < 4) continue;
+    for (const [rk, rv] of entries) {
+      const nk = normEngineColKey(rk);
+      if ((nk.startsWith(target) || nk.endsWith(target)) && rv !== undefined && rv !== null) {
+        const s = String(rv).trim().replace(/\s+/g, ' ');
+        if (s !== '') return s;
+      }
+    }
+  }
+  return '';
+}
+
+function pickCachedNum(row: Record<string, unknown>, keys: string[]): number {
+  const raw = pickCachedStr(row, keys);
+  if (!raw) return 0;
+  const cleaned = raw.replace(/[^0-9.\-]/g, '');
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normCachedOptionalDate(raw: string): string {
+  const s = String(raw || '').trim();
+  if (!s || /^(0000|1899|1900)[-\/]/.test(s) || /^[-–/\s]+$/.test(s)) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const yr = Number(s.slice(0, 4));
+    return yr >= 1990 && yr <= 2100 ? s : '';
+  }
+  if (/^\d{8}$/.test(s)) {
+    const yr = Number(s.slice(0, 4));
+    return yr >= 1990 && yr <= 2100 ? `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}` : '';
+  }
+  const ddmmyyyy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (ddmmyyyy) {
+    const dd = ddmmyyyy[1].padStart(2, '0');
+    const mm = ddmmyyyy[2].padStart(2, '0');
+    const yy = ddmmyyyy[3].length === 2 ? `20${ddmmyyyy[3]}` : ddmmyyyy[3];
+    const yr = Number(yy);
+    return yr >= 1990 && yr <= 2100 ? `${yy}-${mm}-${dd}` : '';
+  }
+  const dt = new Date(s);
+  if (!Number.isFinite(dt.getTime())) return '';
+  const yr = dt.getFullYear();
+  return yr >= 1990 && yr <= 2100 ? dt.toISOString().slice(0, 10) : '';
+}
+
+function normCachedTruck(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function normCachedPartyKey(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function normCachedCnVariants(raw: unknown): string[] {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return [];
+  const alnum = s.replace(/[^A-Z0-9]/g, '');
+  if (!alnum) return [];
+  const out = new Set<string>([alnum]);
+  const noZeros = alnum.replace(/^([A-Z]*)0+(\d+)$/, '$1$2');
+  if (noZeros) out.add(noZeros);
+  const digits = alnum.replace(/^[A-Z]+/, '');
+  if (digits.length >= 2) {
+    out.add(digits);
+    out.add(digits.replace(/^0+/, '') || digits);
+  }
+  return Array.from(out);
+}
+
+function isCachedChallanHireLorryMemoTable(table: RawDbfTableDump): boolean {
+  const leaf = (
+    String(table.fileName || '')
+      .split(/[\\/]/)
+      .pop() || ''
+  ).toLowerCase();
+  const kind = String(table.tableKind || '').toLowerCase();
+  if (!leaf && !kind) return false;
+
+  // Exclude unrelated master / voucher / invoice / credit-debit note / booking tables
+  if (
+    /^(head|marparty|party|cust|group|grpmast|desmast|station|item|opbal|ledger|ledg|trn|trnmast|vouch|voucher|bilmast|billmast|marbill|inv|invoice|taxinv|cnote|dnote|crnote|drnote|creditnote|debitnote|courtran|cnmast|cnnote|cnbook|bilty|lrmast|lrbook|lrtran|ownrmast|owner|drvrmast|driver|brkr|broker|courvhl|vhmain|vehicle).*\.dbf$/i.test(
+      leaf
+    ) &&
+    !/challan|challant|lhire|lorryhire/i.test(leaf)
+  ) {
+    return false;
+  }
+
+  const fieldSet = new Set(
+    (table.fields && table.fields.length > 0
+      ? table.fields
+      : Object.keys((table.rows && table.rows[0]) || {})
+    ).map((f) => normEngineColKey(f))
+  );
+
+  const hasStrongDispatchOrHireField = [
+    'chlnno',
+    'challanno',
+    'challan',
+    'memono',
+    'hireno',
+    'vhlno',
+    'truckno',
+    'lorryno',
+    'vehicleno',
+    'vehno',
+    'hireamt',
+    'lorryhire',
+    'grosshire',
+    'hire',
+    'advamt',
+    'advance',
+    'ownrname',
+    'ownername',
+    'owner',
+    'cnno',
+    'lrno',
+  ].some((k) => fieldSet.has(k));
+
+  if (kind.includes('challan') || /challan|challant|chln|lhire|lorryhire/i.test(leaf)) {
+    return (table.rows || []).length > 0;
+  }
+
+  if (
+    kind.includes('hire') ||
+    kind.includes('lorry') ||
+    kind.includes('memo') ||
+    /(?:hire|lorry|memo)/i.test(leaf)
+  ) {
+    return (table.rows || []).length > 0 && hasStrongDispatchOrHireField;
+  }
+
+  return false;
+}
+
+function enrichMastersFromCachedRawTables(params: {
+  parties: Party[];
+  drivers: Driver[];
+  rawTables: RawDbfTableDump[];
+}): {
+  parties: Party[];
+  drivers: Driver[];
+  ownerByTruck: Map<string, string>;
+} {
+  const parties: Party[] = [...params.parties];
+  const drivers: Driver[] = [...params.drivers];
+  const ownerByTruck = new Map<string, string>();
+  const partySeen = new Set(parties.map((p) => `${normCachedPartyKey(p.name)}|${p.bankAccountNo || ''}`));
+  const driverSeen = new Set(drivers.map((d) => `${normCachedPartyKey(d.name)}|${d.bankAccountNo || ''}`));
+
+  for (const t of params.rawTables) {
+    const leaf = (
+      String(t.fileName || '')
+        .split(/[\\/]/)
+        .pop() || ''
+    ).toLowerCase();
+    const kind = String(t.tableKind || '').toLowerCase();
+    const isMasterTable =
+      kind.includes('owner') ||
+      kind.includes('party') ||
+      kind.includes('broker') ||
+      kind.includes('driver') ||
+      kind.includes('vehicle') ||
+      /(?:head|marparty|party|cust|owner|ownrmast|broker|brkr|driver|drvrmast|vhl|veh|truck)/i.test(leaf);
+    if (!isMasterTable) continue;
+
+    for (const row of t.rows || []) {
+      if (row.__deleted === true || row.__deleted === '*') continue;
+      const trk = normCachedTruck(extractRealTruckNoFromRow(row));
+      const ownerFromVhl = pickCachedStr(row, ['ownrname', 'ownername', 'owner', 'oname', 'ownname']);
+      if (trk && ownerFromVhl && !ownerByTruck.has(trk)) {
+        ownerByTruck.set(trk, ownerFromVhl);
+      }
+
+      const bankName = pickCachedStr(row, ['bankname', 'bank', 'ownbank', 'paybank', 'bname']);
+      const bankAccountNo = pickCachedStr(row, ['bankac', 'bankacno', 'acno', 'accountno', 'ownacno']);
+      const bankIfsc = pickCachedStr(row, ['ifsc', 'ifsccode', 'bankifsc', 'ownifsc']).toUpperCase();
+      const name = pickCachedStr(row, ['ownrname', 'ownername', 'name', 'pname', 'hname', 'partyname', 'bname', 'brkrname', 'drvname', 'drvrname', 'drivername']);
+      const partyCode = pickCachedStr(row, ['owncd', 'ocode', 'hcode', 'pcode', 'code', 'bcode', 'dcode']).toUpperCase();
+
+      if (name && (bankName || bankAccountNo || bankIfsc || partyCode)) {
+        const isOwner = kind.includes('owner') || /own/i.test(leaf) || Boolean(pickCachedStr(row, ['ownrname', 'ownername', 'owncd']));
+        const isDriver = kind.includes('driver') || /drv|driver/i.test(leaf);
+        if (isDriver) {
+          const dKey = `${normCachedPartyKey(name)}|${bankAccountNo}`;
+          if (!driverSeen.has(dKey)) {
+            driverSeen.add(dKey);
+            drivers.push({
+              id: `cache_drv_${drivers.length + 1}`,
+              name,
+              dlNo: pickCachedStr(row, ['dlno', 'drvdl', 'licno']),
+              dlExpiry: '',
+              phone: pickCachedStr(row, ['mobile', 'mob', 'phone', 'ph', 'drvmob']),
+              ownerUid: '',
+              ...(bankName ? { bankName } : {}),
+              ...(bankAccountNo ? { bankAccountNo } : {}),
+              ...(bankIfsc ? { bankIfsc } : {}),
+            });
+          }
+        } else {
+          const pKey = `${normCachedPartyKey(name)}|${bankAccountNo}`;
+          if (!partySeen.has(pKey)) {
+            partySeen.add(pKey);
+            parties.push({
+              id: `cache_pty_${parties.length + 1}`,
+              name,
+              partyType: isOwner ? 'TruckOwner' : 'Customer',
+              address: '',
+              gstin: pickCachedStr(row, ['gstin', 'gstno']),
+              pan: pickCachedStr(row, ['pan', 'panno']),
+              openingBalance: 0,
+              currentBalance: 0,
+              balanceType: 'Cr',
+              ownerUid: '',
+              ...(partyCode ? { partyCode } : {}),
+              ...(bankName ? { bankName } : {}),
+              ...(bankAccountNo ? { bankAccountNo } : {}),
+              ...(bankIfsc ? { bankIfsc } : {}),
+            });
+          }
+        }
+      }
+    }
+  }
+
+  return { parties, drivers, ownerByTruck };
+}
+
+function importLorryHiresFromCachedDbfTables(params: {
+  existingLorryHires: LorryHire[];
+  rawTables: RawDbfTableDump[];
+  parties: Party[];
+  drivers: Driver[];
+  ownerByTruck: Map<string, string>;
+  ownerUid?: string;
+}): {
+  mergedLorryHires: LorryHire[];
+  importedIds: string[];
+  matchedCacheTablesCount: number;
+} {
+  const mergedLorryHires: LorryHire[] = [...params.existingLorryHires];
+  const importedIds: string[] = [];
+
+  const partyByCode = new Map<string, Party>();
+  const partyByNormName = new Map<string, Party>();
+  const ownerByNormName = new Map<string, Party>();
+  const driverByNormName = new Map<string, Driver>();
+
+  for (const p of params.parties) {
+    if (p.partyCode) {
+      const uc = String(p.partyCode).trim().toUpperCase();
+      if (!partyByCode.has(uc) || (!partyByCode.get(uc)?.bankAccountNo && p.bankAccountNo)) {
+        partyByCode.set(uc, p);
+      }
+    }
+    if (p.name) {
+      const k = normCachedPartyKey(p.name);
+      if (!partyByNormName.has(k) || (!partyByNormName.get(k)?.bankAccountNo && p.bankAccountNo)) {
+        partyByNormName.set(k, p);
+      }
+      if (
+        p.partyType === 'TruckOwner' &&
+        (!ownerByNormName.has(k) || (!ownerByNormName.get(k)?.bankAccountNo && p.bankAccountNo))
+      ) {
+        ownerByNormName.set(k, p);
+      }
+    }
+  }
+  for (const d of params.drivers) {
+    if (d.name) {
+      const k = normCachedPartyKey(d.name);
+      if (!driverByNormName.has(k) || (!driverByNormName.get(k)?.bankAccountNo && d.bankAccountNo)) {
+        driverByNormName.set(k, d);
+      }
+    }
+  }
+
+  const existingIndexById = new Map<string, number>();
+  const existingIndexByChallanTruckDate = new Map<string, number>();
+  const existingIndexByCnTruck = new Map<string, number>();
+  const existingIndexByCnDate = new Map<string, number>();
+
+  const registerExistingKeys = (lh: LorryHire, idx: number) => {
+    if (lh.id && !existingIndexById.has(lh.id)) {
+      existingIndexById.set(lh.id, idx);
+    }
+    const ed = (lh.extra_data && typeof lh.extra_data === 'object' ? lh.extra_data : {}) as Record<string, unknown>;
+    const challanNo = String(lh.receiptChallanNo || ed.challanNo || ed.chlnno || ed.memono || '').trim().toUpperCase();
+    const trk = normCachedTruck(lh.truckNo);
+    const dt = String(lh.cnDate || '').trim();
+    if (challanNo && !existingIndexByChallanTruckDate.has(`${challanNo}|${trk}|${dt}`)) {
+      existingIndexByChallanTruckDate.set(`${challanNo}|${trk}|${dt}`, idx);
+    }
+    for (const c of [lh.cnNo, ...(lh.linkedCnNos || [])]) {
+      if (!c || /^(CHLN|MEMO|HIRE)-/i.test(c)) continue;
+      for (const cnVar of normCachedCnVariants(c)) {
+        if (trk && !existingIndexByCnTruck.has(`${cnVar}|${trk}`)) {
+          existingIndexByCnTruck.set(`${cnVar}|${trk}`, idx);
+        }
+        if (dt && !existingIndexByCnDate.has(`${cnVar}|${dt}`)) {
+          existingIndexByCnDate.set(`${cnVar}|${dt}`, idx);
+        }
+      }
+    }
+  };
+
+  mergedLorryHires.forEach((lh, idx) => registerExistingKeys(lh, idx));
+
+  const matchedTables = params.rawTables.filter((t) => isCachedChallanHireLorryMemoTable(t));
+  let matchedCacheTablesCount = matchedTables.length;
+
+  for (const table of matchedTables) {
+    const tableSlug = String(table.fileName || 'challan').replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
+    const folderFyHint = normalizeFyLabel(table.detectedFy || '');
+
+    (table.rows || []).forEach((row, idx) => {
+      if (row.__deleted === true || row.__deleted === '*') return;
+
+      const rawCnField = pickCachedStr(row, ['cnno', 'lrno', 'biltyno', 'grno', 'cno', 'docno']);
+      const rawMultiCnStr = pickCachedStr(row, ['linkedcnnos', 'cnnos', 'lrnos', 'biltynos', 'cns']);
+      const splitCns = `${rawCnField}${rawMultiCnStr ? `,${rawMultiCnStr}` : ''}`
+        .split(/[,;|]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const challanNo = pickCachedStr(row, ['chlnno', 'challanno', 'memono', 'hireno', 'recchlno', 'rcptchno', 'advchlno', 'rctno']);
+      const extractedTruck = extractRealTruckNoFromRow(row) || pickCachedStr(row, ['vhlno', 'truckno', 'lorryno', 'vehicleno', 'vehno']);
+      const truckNo = normCachedTruck(extractedTruck) || '-';
+      const cnDate = normCachedOptionalDate(pickCachedStr(row, ['chlndt', 'hiredate', 'memodt', 'cndate', 'date', 'dt']));
+      const resolvedFy =
+        normalizeFyLabel(pickCachedStr(row, ['fy', 'finyear', 'year']) || String(row.vfp_fy || '')) ||
+        tryResolveFinancialYearFromDate(cnDate) ||
+        folderFyHint ||
+        'FY 2025-26';
+
+      const cnNo = splitCns[0] || (challanNo ? `CHLN-${challanNo}` : `CHLN-${idx + 1}`);
+      const linkedCnNos = Array.from(new Set([cnNo, ...splitCns])).slice(0, 50);
+
+      const rawOwner = pickCachedStr(row, ['ownrname', 'owner', 'oname', 'ownername', 'ownname', 'owncd', 'ocode', 'party']);
+      const ownerLookup =
+        partyByCode.get(rawOwner.trim().toUpperCase()) ||
+        ownerByNormName.get(normCachedPartyKey(rawOwner)) ||
+        partyByNormName.get(normCachedPartyKey(rawOwner));
+      const ownerName =
+        ownerLookup?.name ||
+        rawOwner ||
+        params.ownerByTruck.get(normCachedTruck(truckNo)) ||
+        '';
+      const ownerParty =
+        ownerLookup ||
+        ownerByNormName.get(normCachedPartyKey(ownerName)) ||
+        partyByNormName.get(normCachedPartyKey(ownerName));
+
+      const rawBroker = pickCachedStr(row, ['bname', 'broker', 'brkrname', 'brokername', 'bcode']);
+      const brokerLookup =
+        partyByCode.get(rawBroker.trim().toUpperCase()) ||
+        partyByNormName.get(normCachedPartyKey(rawBroker));
+      const brokerName = brokerLookup?.name || rawBroker || '';
+
+      const driverName = pickCachedStr(row, ['drvrname', 'drvname', 'drivername', 'driver', 'drv']);
+      const driverMobile = pickCachedStr(row, ['drvmob', 'drvrph', 'drvphone', 'drivermob', 'driverph', 'dmob']);
+      const driverDlNo = pickCachedStr(row, ['dlno', 'drvdl', 'drivdl', 'licno']);
+      const driverRec = driverByNormName.get(normCachedPartyKey(driverName));
+
+      const weightMt = pickCachedNum(row, ['nett', 'netwt', 'netwght', 'wt', 'weight', 'wtmt', 'chgwt', 'chargedwt']);
+      const ratePerUnit = roundPaise(pickCachedNum(row, ['rate', 'hirerate', 'frtrate', 'rateamt', 'ratemt', 'perton']));
+      const rateMode = pickCachedStr(row, ['ratemode', 'ratetype', 'basis']);
+      const explicitHireAmt = roundPaise(
+        pickCachedNum(row, ['hireamt', 'lorryhire', 'grosshire', 'hire', 'freight', 'frtamt', 'totalamt', 'netamt', 'amount'])
+      );
+      const hireAmount =
+        explicitHireAmt > 0
+          ? explicitHireAmt
+          : ratePerUnit > 0
+            ? roundPaise(/fixed|lump/i.test(rateMode) ? ratePerUnit : (weightMt || 1) * ratePerUnit)
+            : 0;
+
+      const commissionAmount = roundPaise(pickCachedNum(row, ['commamt', 'commission', 'brokercomm', 'comm']));
+      const loadingCharge = roundPaise(pickCachedNum(row, ['loading', 'ldchg', 'loadchg', 'hamali']));
+      const unloadingCharge = roundPaise(pickCachedNum(row, ['unloading', 'ulchg', 'unloadchg', 'ulamt']));
+      const parkingCharge = roundPaise(pickCachedNum(row, ['parking', 'parkchg', 'parkamt']));
+      const kataCharge = roundPaise(pickCachedNum(row, ['kata', 'katachg', 'kanta', 'kantachg']));
+      const detentionCharge = roundPaise(pickCachedNum(row, ['detention', 'detamt', 'detentionchg', 'detn']));
+      const haltingCharge = roundPaise(pickCachedNum(row, ['halting', 'haltamt', 'haltchg', 'halt']));
+      const shortageCharge = roundPaise(pickCachedNum(row, ['shortage', 'shortamt', 'shortchg']));
+      const damageCharge = roundPaise(pickCachedNum(row, ['damage', 'damamt', 'dmgchg']));
+      const tdsAmount = roundPaise(pickCachedNum(row, ['tds', 'tdsamt', 'paytdsamt']));
+
+      const directAdvancePaid = roundPaise(pickCachedNum(row, ['advamt', 'advance', 'adv', 'advpaid']));
+      const extraAdvanceAmt = roundPaise(pickCachedNum(row, ['extadv', 'extraadv', 'adv2amt', 'addladv', 'secadv']));
+      const receiptChallanNo = challanNo;
+      const receiptChallanDate = normCachedOptionalDate(pickCachedStr(row, ['recchldt', 'rcptchdt', 'advdt', 'advdate']));
+      const balancePaidAmt = roundPaise(pickCachedNum(row, ['balpaid', 'balpaidamt', 'finalpaid', 'finpaid', 'balamtpaid']));
+
+      // Skip blank structural rows with no identifier and no monetary figure
+      if (
+        (!splitCns.length && !challanNo && truckNo === '-') &&
+        hireAmount === 0 &&
+        directAdvancePaid === 0
+      ) {
+        return;
+      }
+
+      const rowBankName = pickCachedStr(row, ['bankname', 'bank', 'paybank', 'ownbank']);
+      const rowBankAcNo = pickCachedStr(row, ['bankac', 'acno', 'accountno', 'bankacno', 'ownacno']);
+      const rowBankIfsc = pickCachedStr(row, ['ifsc', 'ifsccode', 'bankifsc', 'ownifsc']).toUpperCase();
+
+      const buildAdvanceWithBank = (adv: LorryAdvanceRow): LorryAdvanceRow => {
+        const meta =
+          adv.payeeType === 'Broker'
+            ? brokerLookup || ownerParty
+            : adv.payeeType === 'Driver'
+              ? driverRec || ownerParty
+              : ownerParty;
+        const bName = meta?.bankName || rowBankName || '';
+        const bAc = meta?.bankAccountNo || rowBankAcNo || '';
+        const bIfsc = (meta?.bankIfsc || rowBankIfsc || '').toUpperCase();
+        return {
+          ...adv,
+          holderName: adv.holderName || adv.accountName || meta?.name || ownerName || '',
+          ...(bName ? { bankName: bName } : {}),
+          ...(bAc ? { bankAccountNo: bAc } : {}),
+          ...(bIfsc ? { bankIfsc: bIfsc } : {}),
+        };
+      };
+
+      const advances: LorryAdvanceRow[] = [];
+      const ownSplitAmt = roundPaise(pickCachedNum(row, ['ownadv', 'owneradv', 'ownadvamt']));
+      if (ownSplitAmt > 0) {
+        advances.push(
+          buildAdvanceWithBank({
+            payeeType: 'Lorry Owner',
+            accountName: ownerName || 'Lorry Owner',
+            refNo: pickCachedStr(row, ['ownadvref', 'owneradvref']) || receiptChallanNo,
+            advanceDate: normCachedOptionalDate(pickCachedStr(row, ['ownadvdt', 'owneradvdt'])) || receiptChallanDate || cnDate,
+            mode: pickCachedStr(row, ['ownadvmode', 'owneradvmode']) || 'NEFT',
+            amount: ownSplitAmt,
+          })
+        );
+      }
+      const brkSplitAmt = roundPaise(pickCachedNum(row, ['brkadv', 'brokeradv', 'brkadvamt']));
+      if (brkSplitAmt > 0) {
+        advances.push(
+          buildAdvanceWithBank({
+            payeeType: 'Broker',
+            accountName: brokerName || 'Broker',
+            refNo: pickCachedStr(row, ['brkadvref', 'brokeradvref']) || receiptChallanNo,
+            advanceDate: normCachedOptionalDate(pickCachedStr(row, ['brkadvdt', 'brokeradvdt'])) || receiptChallanDate || cnDate,
+            mode: pickCachedStr(row, ['brkadvmode', 'brokeradvmode']) || 'NEFT',
+            amount: brkSplitAmt,
+          })
+        );
+      }
+      const drvSplitAmt = roundPaise(pickCachedNum(row, ['drvadv', 'driveradv', 'drvadvamt']));
+      if (drvSplitAmt > 0) {
+        advances.push(
+          buildAdvanceWithBank({
+            payeeType: 'Driver',
+            accountName: driverName || 'Driver',
+            refNo: pickCachedStr(row, ['drvadvref', 'driveradvref']) || receiptChallanNo,
+            advanceDate: normCachedOptionalDate(pickCachedStr(row, ['drvadvdt', 'driveradvdt'])) || receiptChallanDate || cnDate,
+            mode: pickCachedStr(row, ['drvadvmode', 'driveradvmode']) || 'Cash',
+            amount: drvSplitAmt,
+          })
+        );
+      }
+      const advancePaid = directAdvancePaid > 0 ? directAdvancePaid : roundPaise(advances.reduce((s, a) => s + a.amount, 0));
+      if (advances.length === 0 && advancePaid > 0) {
+        advances.push(
+          buildAdvanceWithBank({
+            payeeType: ownerName ? 'Lorry Owner' : brokerName ? 'Broker' : 'Driver',
+            accountName: ownerName || brokerName || driverName || 'Lorry Owner',
+            refNo: pickCachedStr(row, ['advrefno', 'advutr']) || receiptChallanNo,
+            advanceDate: receiptChallanDate || cnDate,
+            mode: pickCachedStr(row, ['advmode', 'advpaymode']) || 'NEFT',
+            amount: advancePaid,
+          })
+        );
+      }
+
+      const fromPinRaw = pickCachedStr(row, ['frompin', 'origpin', 'opin']);
+      const toPinRaw = pickCachedStr(row, ['topin', 'destpin', 'dpin', 'pincode', 'pin']);
+      const fromPinInfo = resolveIndianPinCityState(fromPinRaw);
+      const toPinInfo = resolveIndianPinCityState(toPinRaw);
+      const rawFromCity = pickCachedStr(row, ['fromcity', 'from', 'origin']);
+      const rawToCity = pickCachedStr(row, ['tocity', 'destname', 'destination', 'station', 'stnname', 'place', 'dest', 'to']);
+      const fromCity = (!isDeliveryFlagPlaceholder(rawFromCity) ? rawFromCity : '') || fromPinInfo.city || 'KOLKATA';
+      const toCity = (!isDeliveryFlagPlaceholder(rawToCity) ? rawToCity : '') || toPinInfo.city || '';
+
+      const grossWithDet = roundPaise(hireAmount + detentionCharge + haltingCharge);
+      const totalDeductions = roundPaise(
+        advancePaid +
+          extraAdvanceAmt +
+          commissionAmount +
+          loadingCharge +
+          unloadingCharge +
+          parkingCharge +
+          kataCharge +
+          shortageCharge +
+          damageCharge +
+          tdsAmount
+      );
+      const balancePayable = roundPaise(Math.max(0, grossWithDet - totalDeductions - balancePaidAmt));
+      const remarks = pickCachedStr(row, ['remarks', 'remark', 'rem', 'narration', 'note']);
+
+      const docId = `dbf_lh_cached_${tableSlug}_${idx}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+
+      // Check for an already-existing matching LorryHire record
+      let matchedIdx: number | undefined = existingIndexById.get(docId);
+      if (matchedIdx === undefined && challanNo) {
+        matchedIdx = existingIndexByChallanTruckDate.get(`${challanNo.toUpperCase()}|${normCachedTruck(truckNo)}|${cnDate}`);
+      }
+      if (matchedIdx === undefined && splitCns.length > 0) {
+        for (const c of splitCns) {
+          for (const cnVar of normCachedCnVariants(c)) {
+            if (truckNo !== '-') {
+              const hit = existingIndexByCnTruck.get(`${cnVar}|${normCachedTruck(truckNo)}`);
+              if (hit !== undefined) {
+                matchedIdx = hit;
+                break;
+              }
+            }
+            if (cnDate) {
+              const hitDt = existingIndexByCnDate.get(`${cnVar}|${cnDate}`);
+              if (hitDt !== undefined) {
+                matchedIdx = hitDt;
+                break;
+              }
+            }
+          }
+          if (matchedIdx !== undefined) break;
+        }
+      }
+
+      if (matchedIdx !== undefined) {
+        const cur = mergedLorryHires[matchedIdx];
+        const curEd = (cur.extra_data && typeof cur.extra_data === 'object' ? cur.extra_data : {}) as Record<string, unknown>;
+        mergedLorryHires[matchedIdx] = {
+          ...cur,
+          ...(cur.truckNo === '-' && truckNo !== '-' ? { truckNo } : {}),
+          ...(!cur.ownerName && ownerName ? { ownerName } : {}),
+          ...(!cur.brokerName && brokerName ? { brokerName } : {}),
+          ...(!cur.driverName && driverName ? { driverName } : {}),
+          ...(!cur.driverMobile && driverMobile ? { driverMobile } : {}),
+          ...(!cur.driverDlNo && driverDlNo ? { driverDlNo } : {}),
+          ...(!cur.receiptChallanNo && receiptChallanNo ? { receiptChallanNo } : {}),
+          ...(!cur.hireAmount && hireAmount > 0 ? { hireAmount } : {}),
+          ...(!cur.advancePaid && advancePaid > 0 ? { advancePaid } : {}),
+          ...((!cur.advances || cur.advances.length === 0) && advances.length > 0 ? { advances, hasMultiAdvance: advances.length > 1 } : {}),
+          extra_data: {
+            ...curEd,
+            ...(challanNo && !curEd.challanNo ? { challanNo } : {}),
+            ...(ownerParty?.bankName && !curEd.ownerBankName ? { ownerBankName: ownerParty.bankName } : {}),
+            ...(ownerParty?.bankAccountNo && !curEd.ownerBankAccountNo ? { ownerBankAccountNo: ownerParty.bankAccountNo } : {}),
+            ...(ownerParty?.bankIfsc && !curEd.ownerBankIfsc ? { ownerBankIfsc: ownerParty.bankIfsc } : {}),
+          },
+        };
+        return;
+      }
+
+      const podDt = normCachedOptionalDate(pickCachedStr(row, ['poddt', 'poddate', 'recdt']));
+      const newLh: LorryHire = {
+        id: docId,
+        cnNo,
+        ...(linkedCnNos.length > 1 ? { linkedCnNos } : {}),
+        cnDate,
+        financialYear: resolvedFy,
+        division: String(row.vfp_division || 'FTL'),
+        truckNo,
+        ...(ownerName ? { ownerName } : {}),
+        ...(brokerName ? { brokerName } : {}),
+        ...(driverName ? { driverName } : {}),
+        ...(driverMobile ? { driverMobile } : {}),
+        ...(driverDlNo ? { driverDlNo } : {}),
+        fromCity,
+        ...(fromPinInfo.pin || fromPinRaw ? { fromPinCode: fromPinInfo.pin || fromPinRaw } : {}),
+        toCity,
+        ...(toPinInfo.pin || toPinRaw ? { toPinCode: toPinInfo.pin || toPinRaw } : {}),
+        ...(weightMt > 0 ? { weightMt } : {}),
+        ...(ratePerUnit > 0 ? { ratePerUnit } : {}),
+        ...(rateMode ? { rateMode } : {}),
+        hireAmount,
+        advancePaid,
+        ...(extraAdvanceAmt > 0 ? { extraAdvanceAmt } : {}),
+        ...(receiptChallanNo ? { receiptChallanNo } : {}),
+        ...(receiptChallanDate ? { receiptChallanDate } : {}),
+        ...(advances.length > 0 ? { advances, hasMultiAdvance: advances.length > 1 } : {}),
+        commissionAmount,
+        loadingCharge,
+        unloadingCharge,
+        ...(parkingCharge > 0 ? { parkingCharge } : {}),
+        ...(kataCharge > 0 ? { kataCharge } : {}),
+        detentionCharge,
+        haltingCharge,
+        ...(shortageCharge > 0 ? { shortageCharge } : {}),
+        ...(damageCharge > 0 ? { damageCharge } : {}),
+        ...(tdsAmount > 0 ? { tdsAmount, payTdsAmt: tdsAmount } : {}),
+        ...(balancePaidAmt > 0 ? { balancePaidAmt } : {}),
+        balancePayable,
+        paymentDueAmt: balancePayable,
+        podReceived: Boolean(podDt),
+        ...(podDt ? { podReceiveDate: podDt } : {}),
+        balancePaid: balancePayable <= 0 && hireAmount > 0 && (balancePaidAmt > 0 || advancePaid >= hireAmount),
+        ...(remarks ? { remarks } : {}),
+        ownerUid: params.ownerUid || '',
+        extra_data: {
+          ...row,
+          ...(challanNo ? { challanNo } : {}),
+          vfp_table: table.fileName,
+          ...(ownerParty?.bankName ? { ownerBankName: ownerParty.bankName } : {}),
+          ...(ownerParty?.bankAccountNo ? { ownerBankAccountNo: ownerParty.bankAccountNo } : {}),
+          ...(ownerParty?.bankIfsc ? { ownerBankIfsc: ownerParty.bankIfsc } : {}),
+        },
+      };
+
+      const newIdx = mergedLorryHires.length;
+      mergedLorryHires.push(newLh);
+      importedIds.push(newLh.id);
+      registerExistingKeys(newLh, newIdx);
+    });
+  }
+
+  return {
+    mergedLorryHires,
+    importedIds,
+    matchedCacheTablesCount,
+  };
+}
+
 /**
  * Re-applies weights/freight valuation, destination city & 6-digit PIN lookup,
  * E-Way Bill, Kanta/Weighbridge Slip, Insurance & Statutory codes, Owner Bank auto-fill,
- * and CN/LR <-> Challan/LorryHire cross-linking directly onto already-imported
- * live ERP ConsignmentNote and LorryHire records using cached raw DBF tables (if any)
- * and existing extra_data, without re-uploading the 95 MB ZIP.
+ * imports Lorry Hire / Challan rows from cached CHALLAN/HIRE/LORRY/MEMO DBF tables,
+ * and links them to Consignments by CN/LR No and Truck No without re-uploading the ZIP.
  */
 export async function prepareResyncedMappedBiltyAndLorryHireRecords(params: {
   consignments: ConsignmentNote[];
@@ -1335,23 +2000,49 @@ export async function prepareResyncedMappedBiltyAndLorryHireRecords(params: {
     }
   }
 
-  const repaired = linkAndRepairConsignmentsAndLorryHires({
-    consignments: params.consignments || [],
-    lorryHires: params.lorryHires || [],
+  const enrichedMasters = enrichMastersFromCachedRawTables({
     parties: params.parties || [],
-    vehicles: params.vehicles || [],
     drivers: params.drivers || [],
     rawTables,
   });
 
+  const resolvedOwnerUid =
+    params.consignments?.[0]?.ownerUid ||
+    params.lorryHires?.[0]?.ownerUid ||
+    params.drivers?.[0]?.ownerUid ||
+    '';
+
+  const importedFromCache = importLorryHiresFromCachedDbfTables({
+    existingLorryHires: params.lorryHires || [],
+    rawTables,
+    parties: enrichedMasters.parties,
+    drivers: enrichedMasters.drivers,
+    ownerByTruck: enrichedMasters.ownerByTruck,
+    ownerUid: resolvedOwnerUid,
+  });
+
+  const repaired = linkAndRepairConsignmentsAndLorryHires({
+    consignments: params.consignments || [],
+    lorryHires: importedFromCache.mergedLorryHires,
+    parties: enrichedMasters.parties,
+    vehicles: params.vehicles || [],
+    drivers: enrichedMasters.drivers,
+    rawTables,
+  });
+
   const changedCnIdSet = new Set(repaired.repairedConsignmentIds);
-  const changedLhIdSet = new Set(repaired.repairedLorryHireIds);
+  const changedLhIdSet = new Set([
+    ...repaired.repairedLorryHireIds,
+    ...importedFromCache.importedIds,
+  ]);
 
   return {
     changedConsignments: repaired.consignments.filter((c) => changedCnIdSet.has(c.id)),
     changedLorryHires: repaired.lorryHires.filter((l) => changedLhIdSet.has(l.id)),
     totalConsignmentsScanned: repaired.consignments.length,
     totalLorryHiresScanned: repaired.lorryHires.length,
+    importedLorryHiresFromCacheCount: importedFromCache.importedIds.length,
+    matchedCacheTablesCount: importedFromCache.matchedCacheTablesCount,
     linkedPairsCount: repaired.linkedPairsCount,
     weightFreightRepairedCount: repaired.weightFreightRepairedCount,
     cityPinRepairedCount: repaired.cityPinRepairedCount,

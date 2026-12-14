@@ -737,7 +737,7 @@ export function FoxProMigrationEngineSection({
       );
 
       setResyncStatusMsg(
-        `Re-Sync & Repair All Bilty Fields Complete: Updated ${savedCn} Consignment(s) and ${savedLh} Lorry Hire(s) across ${repaired.totalConsignmentsScanned} CN / ${repaired.totalLorryHiresScanned} Challans (${repaired.linkedPairsCount} CN-Challan linked, ${repaired.weightFreightRepairedCount} Weight/Freight fixed, ${repaired.cityPinRepairedCount} City/PIN resolved, ${repaired.kantaInsuranceEwbRepairedCount} EWB/Kanta/Insurance synced, ${repaired.bankAutoFilledCount} Owner Bank accounts auto-filled${repaired.rawTablesUsedCount > 0 ? `, using ${repaired.rawTablesUsedCount} cached DBF tables` : ''}).`
+        `Re-Sync & Repair All Bilty Fields Complete: Updated ${savedCn} Consignment(s) and ${savedLh} Lorry Hire(s) (imported ${repaired.importedLorryHiresFromCacheCount} Challan/Hire rows from ${repaired.matchedCacheTablesCount} CHALLAN/HIRE/LORRY/MEMO tables) across ${repaired.totalConsignmentsScanned} CN / ${repaired.totalLorryHiresScanned} Challans (${repaired.linkedPairsCount} CN-Challan linked, ${repaired.weightFreightRepairedCount} Weight/Freight fixed, ${repaired.cityPinRepairedCount} City/PIN resolved, ${repaired.kantaInsuranceEwbRepairedCount} EWB/Kanta/Insurance synced, ${repaired.bankAutoFilledCount} Owner Bank accounts auto-filled${repaired.rawTablesUsedCount > 0 ? `, using ${repaired.rawTablesUsedCount} cached DBF tables` : ''}).`
       );
     } catch (err) {
       setLiveImportError(err instanceof Error ? err.message : 'Re-Sync & Repair failed.');
