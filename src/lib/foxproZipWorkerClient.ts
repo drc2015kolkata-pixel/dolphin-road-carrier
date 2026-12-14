@@ -5,6 +5,7 @@ import {
 } from './foxproDbfImport';
 import {
   scanUploadedFoxProFiles,
+  type ScannedZipArchiveInfo,
   unpackFoxproZipInputsOnce,
   type FoxProFileScanReport,
 } from './foxproFileScanner';
@@ -12,6 +13,7 @@ import {
   computeBytesSha256Hex,
   computeFileSha256Streaming,
   FOXPRO_RAW_CHUNK_BYTES,
+  withRelativePathOnFile,
 } from './foxproUploadStaging';
 import type { ZipBatchProgress } from './zipBatchReader';
 import type {
@@ -195,6 +197,7 @@ export async function computeFileSha256InWorker(params: {
 export async function scanFoxProSourcesInWorker(params: {
   files: File[];
   preRejectedEntries: PreRejectedSourceEntry[];
+  clientZipSummaries?: ScannedZipArchiveInfo[];
   activeFy: string;
   forcedTargetFy?: string;
   bankAccountName: string;
@@ -218,10 +221,19 @@ export async function scanFoxProSourcesInWorker(params: {
     throw new DOMException('Cancelled by user', 'AbortError');
   }
 
+  const relativePaths = params.files.map((f) =>
+    ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name || '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '')
+  );
+
   const worker = getOrCreateFoxproWorker();
   if (!worker) {
+    const restored = params.files.map((f, idx) =>
+      relativePaths[idx] ? withRelativePathOnFile(f, relativePaths[idx]) : f
+    );
     const unpacked = await unpackFoxproZipInputsOnce({
-      files: params.files,
+      files: restored,
       onProgress: (progress) =>
         params.onProgress?.({
           phaseIndex: 1,
@@ -229,6 +241,14 @@ export async function scanFoxProSourcesInWorker(params: {
           progress,
         }),
     });
+    if (params.clientZipSummaries && params.clientZipSummaries.length > 0) {
+      for (const cz of params.clientZipSummaries) {
+        unpacked.zipArchives.push(cz);
+        unpacked.zipEntriesDiscovered += cz.totalEntries;
+        unpacked.zipEntriesChecked += cz.entriesChecked;
+        unpacked.batchesProcessed += cz.batchesProcessed;
+      }
+    }
     const combinedPreRejected = [...params.preRejectedEntries, ...unpacked.extraPreRejected];
     const pureScan = await scanUploadedFoxProFiles({
       files: unpacked.looseFiles,
@@ -266,7 +286,42 @@ export async function scanFoxProSourcesInWorker(params: {
           progress,
         }),
     });
+    if (unpacked.zipArchives.length > 0 && semanticRes.zipSummaries.length === 0) {
+      semanticRes.zipSummaries = unpacked.zipArchives.map((z) => ({
+        zipName: z.zipPath,
+        entryCount: z.totalEntries,
+        extractedDataFiles: z.extractedDataFiles,
+        skippedProgramFiles: 0,
+        skippedUnsafeFiles: 0,
+        skippedScratchFiles: 0,
+      }));
+      if (semanticRes.sourceAudit) {
+        semanticRes.sourceAudit.zipArchivesCount = Math.max(
+          semanticRes.sourceAudit.zipArchivesCount,
+          unpacked.zipArchives.length
+        );
+      }
+    }
     return { pureScan, semanticRes };
+  }
+
+  // Ensure every entry transferred via postMessage is a real File/Blob (structured-cloneable)
+  const cloneableFiles: File[] = [];
+  for (let i = 0; i < params.files.length; i += 1) {
+    const f = params.files[i];
+    if (typeof File !== 'undefined' && f instanceof File) {
+      cloneableFiles.push(f);
+    } else if (typeof File !== 'undefined') {
+      const ab = await f.arrayBuffer();
+      cloneableFiles.push(
+        new File([ab], f.name, {
+          type: f.type || 'application/octet-stream',
+          lastModified: f.lastModified || Date.now(),
+        })
+      );
+    } else {
+      cloneableFiles.push(f);
+    }
   }
 
   const requestId = nextReqId('scan');
@@ -315,7 +370,9 @@ export async function scanFoxProSourcesInWorker(params: {
       worker.postMessage({
         type: 'SCAN_FOXPRO_SINGLE_PASS',
         requestId,
-        files: params.files,
+        files: cloneableFiles,
+        relativePaths,
+        ...(params.clientZipSummaries ? { clientZipSummaries: params.clientZipSummaries } : {}),
         preRejectedEntries: params.preRejectedEntries,
         activeFy: params.activeFy,
         forcedTargetFy: params.forcedTargetFy,

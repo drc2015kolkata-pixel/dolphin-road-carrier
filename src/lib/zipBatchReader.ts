@@ -115,6 +115,23 @@ export function makeVirtualSliceFile(relPath: string, bytes: Uint8Array): File {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const ab = copy.buffer;
+
+  if (typeof File !== 'undefined') {
+    const file = new File([copy], leaf, {
+      type: 'application/octet-stream',
+      lastModified: Date.now(),
+    });
+    try {
+      Object.defineProperty(file, 'webkitRelativePath', {
+        value: cleanRel,
+        configurable: true,
+      });
+    } catch {
+      // Fallback handled below if defineProperty is disallowed
+    }
+    return file;
+  }
+
   return {
     name: leaf,
     size: copy.byteLength,
@@ -122,6 +139,13 @@ export function makeVirtualSliceFile(relPath: string, bytes: Uint8Array): File {
     lastModified: Date.now(),
     webkitRelativePath: cleanRel,
     arrayBuffer: async () => ab,
+    slice: (start?: number, end?: number) => {
+      const sliced = ab.slice(start ?? 0, end ?? ab.byteLength);
+      return {
+        size: sliced.byteLength,
+        arrayBuffer: async () => sliced,
+      };
+    },
   } as unknown as File;
 }
 
@@ -131,6 +155,9 @@ export function sanitizeArchiveRelPath(
   zipFolderPrefix = ''
 ): string | null {
   let clean = String(rawName || '').replace(/\\/g, '/').trim();
+  while (clean.startsWith('./')) {
+    clean = clean.slice(2);
+  }
   if (!clean) return null;
   clean = clean.replace(/^[a-zA-Z]:/, '');
   if (clean.startsWith('/') || clean.includes('\0')) return null;

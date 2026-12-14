@@ -5,6 +5,7 @@ import {
 } from '../lib/foxproDbfImport';
 import {
   scanUploadedFoxProFiles,
+  type ScannedZipArchiveInfo,
   unpackFoxproZipInputsOnce,
   type FoxProFileScanReport,
 } from '../lib/foxproFileScanner';
@@ -12,6 +13,7 @@ import {
   computeBytesSha256Hex,
   FOXPRO_RAW_CHUNK_BYTES,
   StreamingSha256,
+  withRelativePathOnFile,
 } from '../lib/foxproUploadStaging';
 import type { ZipBatchProgress } from '../lib/zipBatchReader';
 import type {
@@ -46,6 +48,8 @@ export type FoxProZipWorkerRequest =
       type: 'SCAN_FOXPRO_SINGLE_PASS';
       requestId: string;
       files: File[];
+      relativePaths?: string[];
+      clientZipSummaries?: ScannedZipArchiveInfo[];
       preRejectedEntries: PreRejectedSourceEntry[];
       activeFy: string;
       forcedTargetFy?: string;
@@ -186,8 +190,12 @@ workerScope.onmessage = async (event: MessageEvent<FoxProZipWorkerRequest>) => {
 
     if (msg.type === 'SCAN_FOXPRO_SINGLE_PASS') {
       assertNotCancelled(requestId);
+      const restoredFiles = msg.files.map((f, idx) => {
+        const rp = msg.relativePaths?.[idx];
+        return rp ? withRelativePathOnFile(f, rp) : f;
+      });
       const unpacked = await unpackFoxproZipInputsOnce({
-        files: msg.files,
+        files: restoredFiles,
         onProgress: (progress) => {
           workerScope.postMessage({
             type: 'scan_progress',
@@ -198,6 +206,14 @@ workerScope.onmessage = async (event: MessageEvent<FoxProZipWorkerRequest>) => {
           });
         },
       });
+      if (msg.clientZipSummaries && msg.clientZipSummaries.length > 0) {
+        for (const cz of msg.clientZipSummaries) {
+          unpacked.zipArchives.push(cz);
+          unpacked.zipEntriesDiscovered += cz.totalEntries;
+          unpacked.zipEntriesChecked += cz.entriesChecked;
+          unpacked.batchesProcessed += cz.batchesProcessed;
+        }
+      }
       assertNotCancelled(requestId);
 
       const combinedPreRejected = [...msg.preRejectedEntries, ...unpacked.extraPreRejected];

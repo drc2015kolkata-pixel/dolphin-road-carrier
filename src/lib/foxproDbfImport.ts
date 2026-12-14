@@ -2838,8 +2838,9 @@ function pickStrTracked(
     for (const [rk, rv] of entries) {
       if (normKey(rk) === target) {
         if (consumed) consumed.add(normKey(rk));
-        if (rv !== undefined && rv !== null && String(rv).trim() !== '') {
-          return String(rv).trim();
+        if (rv !== undefined && rv !== null) {
+          const trimmed = String(rv).trim().replace(/\s+/g, ' ');
+          if (trimmed !== '') return trimmed;
         }
       }
     }
@@ -2849,8 +2850,9 @@ function pickStrTracked(
     for (const [rk, rv] of entries) {
       if (isSafeSubstringFallback(normKey(rk), target)) {
         if (consumed) consumed.add(normKey(rk));
-        if (rv !== undefined && rv !== null && String(rv).trim() !== '') {
-          return String(rv).trim();
+        if (rv !== undefined && rv !== null) {
+          const trimmed = String(rv).trim().replace(/\s+/g, ' ');
+          if (trimmed !== '') return trimmed;
         }
       }
     }
@@ -17398,12 +17400,13 @@ export async function autoCollectOldDataFiles(params: {
         const consumed = new Set<string>();
         const explicitRowFy = resolveRowExplicitFy(row, consumed);
         const cnNo = pickStrTracked(row, ['cnno', 'lrno', 'biltyno', 'grno', 'cno', 'docno'], consumed) || `OLD-CN-${idx + 1}`;
-        const rawConsignorCode = pickStrTracked(row, ['cnorcd', 'hcode', 'pcode', 'consignor', 'cnor', 'party'], consumed).toUpperCase();
-        const consignorName =
-          pickStrTracked(row, ['cnorname', 'consignorname', 'consignor', 'partyname', 'pname', 'sname'], consumed) ||
+        const rawConsignorCode = pickStrTracked(row, ['cnorcd', 'hcode', 'pcode', 'acode', 'accode', 'partycd', 'custcd', 'consignor', 'cnor', 'party'], consumed).trim().toUpperCase();
+        const rawConsignorName =
+          pickStrTracked(row, ['cnorname', 'consignorname', 'consignor', 'partyname', 'bparty', 'billparty', 'pname', 'hname', 'acname', 'sname'], consumed) ||
           headCodeToName.get(rawConsignorCode) ||
           rawConsignorCode ||
           `Customer-${idx + 1}`;
+        const consignorName = enrichByName.get(normalizePartyMatchKey(rawConsignorName))?.name || rawConsignorName;
 
         const rawCnDate = pickStrTracked(row, ['cndate', 'lrdate', 'bdate', 'date', 'dt'], consumed);
         const cnDate = normOptionalDate(rawCnDate);
@@ -18019,12 +18022,13 @@ export async function autoCollectOldDataFiles(params: {
         const invoiceNo = pickStrTracked(row, ['invno', 'billno', 'taxinvno', 'docno'], consumed) || `OLD-INV-${idx + 1}`;
         knownInvoiceNos.add(invoiceNo);
         const billId = pickStrTracked(row, ['billid', 'bid'], consumed);
-        const rawPartyCode = pickStrTracked(row, ['hcode', 'pcode', 'acode', 'partycd', 'custcd'], consumed).toUpperCase();
-        const partyName =
-          pickStrTracked(row, ['partyname', 'pname', 'hname', 'custname', 'customer', 'name'], consumed) ||
+        const rawPartyCode = pickStrTracked(row, ['hcode', 'pcode', 'acode', 'accode', 'lcode', 'partycd', 'custcd', 'code'], consumed).trim().toUpperCase();
+        const rawBillPartyName =
+          pickStrTracked(row, ['partyname', 'bparty', 'billparty', 'pname', 'hname', 'acname', 'headname', 'custname', 'customer', 'name'], consumed) ||
           headCodeToName.get(rawPartyCode) ||
           rawPartyCode ||
           `Customer-${idx + 1}`;
+        const partyName = enrichByName.get(normalizePartyMatchKey(rawBillPartyName))?.name || rawBillPartyName;
 
         const rawInvDate = pickStrTracked(row, ['invdate', 'billdate', 'bdate', 'date', 'dt'], consumed);
         const invoiceDate = normOptionalDate(rawInvDate);
@@ -18465,12 +18469,13 @@ export async function autoCollectOldDataFiles(params: {
         const consumed = new Set<string>();
         const explicitRowFy = resolveRowExplicitFy(row, consumed);
         const rowDivision = resolveRowDivisionHint(row, leaf, consumed);
-        const rawCode = pickStrTracked(row, ['hcode', 'acode', 'pcode', 'bcode', 'ocode', 'partycd', 'code'], consumed).toUpperCase();
-        const partyName =
-          pickStrTracked(row, ['partyname', 'hname', 'pname', 'acname', 'bname', 'oname', 'name'], consumed) ||
+        const rawCode = pickStrTracked(row, ['hcode', 'acode', 'accode', 'lcode', 'pcode', 'bcode', 'ocode', 'partycd', 'headcd', 'code'], consumed).trim().toUpperCase();
+        const rawVoucherPartyName =
+          pickStrTracked(row, ['partyname', 'hname', 'pname', 'acname', 'lname', 'ledger', 'ledgername', 'account', 'accountname', 'headname', 'achead', 'bname', 'oname', 'name'], consumed) ||
           headCodeToName.get(rawCode) ||
           rawCode ||
           `UNSPECIFIED-LEDGER-${idx + 1}`;
+        const partyName = enrichByName.get(normalizePartyMatchKey(rawVoucherPartyName))?.name || rawVoucherPartyName;
 
         const drAmt = roundPaise(Math.abs(pickNumTracked(row, ['dramt', 'debit', 'dr'], consumed)));
         const crAmt = roundPaise(Math.abs(pickNumTracked(row, ['cramt', 'credit', 'cr'], consumed)));

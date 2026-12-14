@@ -31,37 +31,35 @@ import {
   buildUnsupportedFilesCsv,
   classifyAndMergeFoxProUploads,
   ClassifiedUploadEntry,
+  ClientZipExtractionProgress,
   collectDirectoryHandleFiles,
   DirectoryHandleLike,
+  extractFoxProZipClientSide,
   extractRawFolderUploadCandidates,
   FolderUploadControlHandle,
   FolderUploadFinalizeResult,
   FolderUploadProgressState,
   FOXPRO_ARCHIVE_MAX_MB,
   FOXPRO_MAX_CHUNK_RETRIES,
+  isRecognizedFoxProExtension,
   loadSavedFolderUploadResumeState,
-  loadSavedZipUploadResumeState,
   readDropDataTransferToFiles,
   saveFolderUploadResumeState,
   saveZipUploadResumeState,
   SavedFolderUploadResumeState,
-  SavedZipUploadResumeState,
   UploadBatchClassificationSummary,
   uploadRawFolderInChunks,
-  uploadZipArchiveInChunks,
   withRelativePathOnFile,
-  ZipUploadProgressState,
 } from '../lib/foxproUploadStaging';
 import {
   buildCombinedFoxProFullScanMarkdown,
   buildFoxProFileScanReportCsv,
   buildFoxProFileScanReportText,
   FoxProFileScanReport,
+  ScannedZipArchiveInfo,
 } from '../lib/foxproFileScanner';
 import {
-  computeFileSha256InWorker,
   scanFoxProSourcesInWorker,
-  sliceAndHashChunkInWorker,
   terminateFoxproWorker,
 } from '../lib/foxproZipWorkerClient';
 import { type ZipBatchProgress } from '../lib/zipBatchReader';
@@ -269,13 +267,9 @@ export function FoxProAutoMigrationPanel({
   const folderControllerRef = useRef<FolderUploadControlHandle | null>(null);
   const resumeTargetSessionIdRef = useRef<string | undefined>(undefined);
 
-  const [zipUploadProgress, setZipUploadProgress] = useState<ZipUploadProgressState | null>(null);
-  const [savedZipResumeSession, setSavedZipResumeSession] =
-    useState<SavedZipUploadResumeState | null>(null);
-  const [zipUploadPaused, setZipUploadPaused] = useState(false);
-
-  const zipControllerRef = useRef<FolderUploadControlHandle | null>(null);
-  const resumeZipSessionIdRef = useRef<string | undefined>(undefined);
+  const [clientZipProgress, setClientZipProgress] =
+    useState<ClientZipExtractionProgress | null>(null);
+  const [clientZipSummaries, setClientZipSummaries] = useState<ScannedZipArchiveInfo[]>([]);
   const scanAbortControllerRef = useRef<AbortController | null>(null);
   const activeWorkSignatureRef = useRef<string | null>(null);
   const lastScannedSignatureRef = useRef<string | null>(null);
@@ -339,48 +333,8 @@ export function FoxProAutoMigrationPanel({
       }
     }
 
-    const savedZip = loadSavedZipUploadResumeState();
-    if (savedZip) {
-      if (!isAdminSess) {
-        setSavedZipResumeSession(savedZip);
-      } else {
-        void (async () => {
-          try {
-            const resp = await fetch(
-              `/api/foxpro/upload-status?sessionId=${encodeURIComponent(savedZip.sessionId)}`,
-              { credentials: 'same-origin', headers: getErpAuthHeaders() }
-            );
-            if (!resp.ok) {
-              saveZipUploadResumeState(null);
-              setSavedZipResumeSession(null);
-              return;
-            }
-            const json = (await resp.json()) as {
-              ok?: boolean;
-              fileName?: string;
-              totalBytes?: number;
-              receivedBytes?: number;
-              lastModified?: number;
-            };
-            if (json.ok) {
-              const synced: SavedZipUploadResumeState = {
-                sessionId: savedZip.sessionId,
-                fileName: json.fileName || savedZip.fileName,
-                totalBytes: json.totalBytes ?? savedZip.totalBytes,
-                receivedBytes: json.receivedBytes ?? savedZip.receivedBytes,
-                lastModified: json.lastModified ?? savedZip.lastModified,
-                expectedSha256: savedZip.expectedSha256,
-                updatedAt: Date.now(),
-              };
-              saveZipUploadResumeState(synced);
-              setSavedZipResumeSession(synced);
-            }
-          } catch {
-            setSavedZipResumeSession(savedZip);
-          }
-        })();
-      }
-    }
+    // Clear any stale legacy server-chunked ZIP resume state; ZIPs now extract 100% client-side with JSZip
+    saveZipUploadResumeState(null);
   }, []);
 
   const forcedFyValue = targetFyChoice === 'AUTO' ? undefined : targetFyChoice;
@@ -438,7 +392,11 @@ export function FoxProAutoMigrationPanel({
 
   const runReadOnlyScanForSummary = async (
     summary: UploadBatchClassificationSummary,
-    options?: { forceRescan?: boolean; zipArchiveVerificationNote?: string }
+    options?: {
+      forceRescan?: boolean;
+      zipArchiveVerificationNote?: string;
+      clientZipSummariesOverride?: ScannedZipArchiveInfo[];
+    }
   ) => {
     const sig = buildFilesSignature(summary.supportedFiles, targetFyChoice);
     if (!options?.forceRescan) {
@@ -477,12 +435,14 @@ export function FoxProAutoMigrationPanel({
     });
 
     const preRunSnapshot = captureLiveErpSnapshot(allData);
+    const activeZipSummaries = options?.clientZipSummariesOverride ?? clientZipSummaries;
 
     try {
       if (summary.supportedFiles.length === 0) {
         const emptyResult = await scanFoxProSourcesInWorker({
           files: [],
           preRejectedEntries: summary.preRejectedEntries,
+          clientZipSummaries: activeZipSummaries,
           activeFy,
           forcedTargetFy: forcedFyValue ? normalizeFyLabel(forcedFyValue) : undefined,
           bankAccountName: company.bankName || 'PUNJAB NATIONAL BANK',
@@ -502,10 +462,10 @@ export function FoxProAutoMigrationPanel({
         setScanResult(null);
         setLiveErpVerification(verifyLiveDataUnchanged(preRunSnapshot, allData));
         setSelectedSourceLabel(
-          `${summary.totalSelected} file(s) scanned · 0 supported FoxPro data files`
+          `${summary.totalSelected} file(s) scanned · 0 recognized FoxPro files`
         );
         setErrorMessage(
-          `No supported .DBF, .FPT, .DBT, .ZIP, or spreadsheet files found (${summary.unsupportedOrSkippedCount} unsupported/skipped file(s) recorded in Scan Report). Zero records imported.`
+          `No recognized FoxPro files (.DBF, .FPT, .DBT, .CDX, .IDX, .MEM, .DBC, .DCT, .DCX, .BAK, .PRG, .FXP, .ZIP) found (${summary.unsupportedOrSkippedCount} unsupported/ignored file(s) recorded). Zero records imported.`
         );
         return;
       }
@@ -514,6 +474,7 @@ export function FoxProAutoMigrationPanel({
       const { pureScan, semanticRes: res } = await scanFoxProSourcesInWorker({
         files: summary.supportedFiles,
         preRejectedEntries: summary.preRejectedEntries,
+        clientZipSummaries: activeZipSummaries,
         activeFy,
         forcedTargetFy: normalizedForcedFy,
         bankAccountName: company.bankName || 'PUNJAB NATIONAL BANK',
@@ -582,226 +543,163 @@ export function FoxProAutoMigrationPanel({
     }
   };
 
-  const handleChunkedServerZipUpload = async (
-    file: File | null | undefined,
-    options?: { resumeSessionId?: string; forceRescan?: boolean }
-  ) => {
-    if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.zip')) {
-      setErrorMessage('Chunked Server Upload accepts a .ZIP archive.');
-      return;
-    }
+  const handleClientSideZipBatch = async (params: {
+    zipFiles: File[];
+    siblingLooseFiles?: File[];
+    folderSlotHint?: '0001' | '0002' | 'AUTO';
+    isFolderModeHint?: boolean;
+    forceRescan?: boolean;
+  }) => {
+    const { zipFiles, siblingLooseFiles = [], folderSlotHint = 'AUTO', isFolderModeHint = false } = params;
+    if (zipFiles.length === 0) return;
 
-    const zipSig = buildFilesSignature([file], targetFyChoice);
-    if (!options?.forceRescan && !options?.resumeSessionId) {
-      if (activeWorkSignatureRef.current === zipSig) {
-        setStatusMessage(
-          `ZIP upload/scan is already running for "${file.name}" (duplicate scan prevented).`
-        );
+    const batchInputSig = buildFilesSignature([...zipFiles, ...siblingLooseFiles], targetFyChoice);
+    if (!params.forceRescan) {
+      if (activeWorkSignatureRef.current === batchInputSig) {
+        setStatusMessage('Client-side JSZip extraction is already running for these exact files.');
         return;
       }
-      if (lastScannedSignatureRef.current === zipSig && scanResult) {
+      if (lastScannedSignatureRef.current === batchInputSig && scanResult) {
         setStatusMessage(
-          `Duplicate scan prevented: "${file.name}" (${(file.size / (1024 * 1024)).toFixed(
-            2
-          )} MB) is already scanned cleanly. Click Re-Scan to re-run.`
+          `Duplicate scan prevented: "${zipFiles[0].name}" is already extracted and scanned cleanly. Click Re-Scan to run again.`
         );
         return;
       }
     }
 
-    const sess = loadSavedErpSession();
-    if (!sess?.isMasterAdmin && !hasActiveAdminSessionToken()) {
-      setErrorMessage(
-        'Server chunked upload requires Master Admin session. Running single-pass Web Worker browser ZIP scan instead...'
-      );
-      const fallbackSummary = classifyAndMergeFoxProUploads({
-        incomingFiles: [file],
-        existingEntries: [],
-        folderSlotHint: 'AUTO',
-        isFolderModeHint: false,
-        replaceExisting: true,
-      });
-      await runReadOnlyScanForSummary(fallbackSummary, { forceRescan: options?.forceRescan });
-      return;
+    activeWorkSignatureRef.current = batchInputSig;
+    if (scanAbortControllerRef.current) {
+      scanAbortControllerRef.current.abort('superseded');
     }
+    const extractCtrl = new AbortController();
+    scanAbortControllerRef.current = extractCtrl;
 
-    activeWorkSignatureRef.current = zipSig;
-    const ctrl = new FolderUploadControlHandle((pausedNow) => {
-      setZipUploadPaused(pausedNow);
-    });
-    zipControllerRef.current = ctrl;
-    setZipUploadPaused(false);
+    saveZipUploadResumeState(null);
     setScanning(true);
     setErrorMessage(null);
     setStatusMessage(null);
 
-    const resumeSid =
-      options?.resumeSessionId ||
-      resumeZipSessionIdRef.current ||
-      (savedZipResumeSession &&
-      savedZipResumeSession.fileName === file.name &&
-      savedZipResumeSession.totalBytes === file.size
-        ? savedZipResumeSession.sessionId
-        : undefined);
-    resumeZipSessionIdRef.current = undefined;
-
-    let sessionIdToCleanOnSuccess = '';
-    let shouldCleanupOnExit = false;
-
     try {
-      const { sessionId, fileSha256, finalizeResult: finJson } = await uploadZipArchiveInChunks({
-        file,
-        resumeSessionId: resumeSid,
-        getAuthHeaders: getErpAuthHeaders,
-        controller: ctrl,
-        chunkBytes: 8 * 1024 * 1024,
-        maxRetries: FOXPRO_MAX_CHUNK_RETRIES,
-        sliceAndHashChunk: sliceAndHashChunkInWorker,
-        computeFileSha256: computeFileSha256InWorker,
-        onProgress: (p) => {
-          setZipUploadProgress(p);
-          setBatchProgressText(p.detailText);
-        },
-      });
+      const allExtractedFiles: File[] = [];
+      const allIgnoredEntries: ClassifiedUploadEntry[] = [];
+      const allZipSummaries: ScannedZipArchiveInfo[] = [...clientZipSummaries];
+      let total0001 = 0;
+      let total0002 = 0;
+      let totalDiscoveredEntries = 0;
+      let totalCheckedEntries = 0;
 
-      sessionIdToCleanOnSuccess = sessionId;
-      shouldCleanupOnExit = true;
-      setSavedZipResumeSession(null);
-
-      const dataExts = new Set(['.dbf', '.fpt', '.dbt', '.xlsx', '.xls', '.csv']);
-      const dataEntries = finJson.entries.filter((e) => dataExts.has(e.ext.toLowerCase()));
-      const nonDataPreRejected = finJson.entries
-        .filter((e) => !dataExts.has(e.ext.toLowerCase()) && e.kind !== 'nested_zip')
-        .map((e) => {
-          const folder = e.relativePath.includes('/')
-            ? e.relativePath.slice(0, e.relativePath.lastIndexOf('/'))
-            : 'ROOT';
-          return {
-            path: `${file.name} -> ${e.relativePath}`,
-            folder,
-            sizeBytes: e.sizeBytes || 0,
-            reason: `Non-DBF / companion file (${e.ext || 'no ext'}) inside archive`,
-            category: 'program_or_index' as const,
-          };
+      for (const zf of zipFiles) {
+        if (extractCtrl.signal.aborted) {
+          throw new DOMException('Cancelled by user', 'AbortError');
+        }
+        const extractedRes = await extractFoxProZipClientSide({
+          file: zf,
+          signal: extractCtrl.signal,
+          onProgress: (prog) => {
+            setClientZipProgress(prog);
+            setBatchProgressText(prog.detailText);
+          },
         });
 
-      for (const errItem of finJson.errors || []) {
-        nonDataPreRejected.push({
-          path: `${file.name} -> ${errItem.path}`,
+        for (const f of extractedRes.extractedFiles) {
+          const curRel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
+          if (
+            (folderSlotHint === '0001' || folderSlotHint === '0002') &&
+            !/(^|\/)(0001|0002)(\/|$)/i.test(curRel)
+          ) {
+            allExtractedFiles.push(withRelativePathOnFile(f, `${folderSlotHint}/${curRel}`));
+          } else {
+            allExtractedFiles.push(f);
+          }
+        }
+        allIgnoredEntries.push(...extractedRes.ignoredEntries);
+        total0001 += extractedRes.folder0001Count;
+        total0002 += extractedRes.folder0002Count;
+        totalDiscoveredEntries += extractedRes.totalEntriesDiscovered;
+        totalCheckedEntries += extractedRes.entriesChecked;
+
+        allZipSummaries.push({
+          zipPath: extractedRes.zipName,
           folder: 'ROOT',
-          sizeBytes: 0,
-          reason: errItem.reason,
-          category: 'program_or_index' as const,
+          sizeBytes: extractedRes.zipSizeBytes,
+          status: 'OK',
+          totalEntries: extractedRes.totalEntriesDiscovered,
+          entriesChecked: extractedRes.entriesChecked,
+          batchesProcessed: extractedRes.batchesProcessed,
+          nestedZipsProcessed: extractedRes.nestedZipsProcessed,
+          extractedDataFiles: extractedRes.extractedFiles.length,
         });
       }
 
-      const fetchedFiles: File[] = [];
-      const fetchBatchSize = 8;
-      for (let i = 0; i < dataEntries.length; i += fetchBatchSize) {
-        await ctrl.waitIfPausedOrThrowIfCancelled();
-        const batchSlice = dataEntries.slice(i, i + fetchBatchSize);
-        const bNum = Math.floor(i / fetchBatchSize) + 1;
-        const bTotal = Math.max(1, Math.ceil(dataEntries.length / fetchBatchSize));
-        const pct = Math.min(
-          82,
-          56 + Math.round(((i + batchSlice.length) / Math.max(1, dataEntries.length)) * 26)
-        );
-        const detail = `Streaming extracted tables batch ${bNum}/${bTotal} (${
-          i + batchSlice.length
-        }/${dataEntries.length} tables)...`;
-        setZipUploadProgress({
-          phase: 'loading_tables',
-          sessionId,
-          fileName: file.name,
-          totalBytes: file.size,
-          uploadedBytes: file.size,
-          percent: pct,
-          currentChunkIndex: bNum,
-          totalChunks: bTotal,
-          retryAttempt: 0,
-          maxRetries: FOXPRO_MAX_CHUNK_RETRIES,
-          detailText: detail,
-        });
-        const loaded = await Promise.all(
-          batchSlice.map(async (entry) => {
-            const resp = await fetch(
-              `/api/foxpro/session-file?sessionId=${encodeURIComponent(
-                sessionId
-              )}&relPath=${encodeURIComponent(entry.relativePath)}`,
-              {
-                credentials: 'same-origin',
-                signal: ctrl.createRequestSignal(),
-                headers: getErpAuthHeaders(),
-              }
-            );
-            if (!resp.ok) {
-              throw new Error(`Failed to fetch extracted file ${entry.relativePath}`);
-            }
-            const blob = await resp.blob();
-            const leaf = entry.relativePath.split('/').pop() || entry.relativePath;
-            const rawFile = new File([blob], leaf, { type: 'application/octet-stream' });
-            return withRelativePathOnFile(rawFile, entry.relativePath);
-          })
-        );
-        fetchedFiles.push(...loaded);
-      }
+      setClientZipProgress(null);
+      setClientZipSummaries(allZipSummaries);
 
-      setZipUploadProgress(null);
-      zipControllerRef.current = null;
-
+      // Merge newly extracted files (+ sibling loose files) into existing staged entries cleanly
       const summary = classifyAndMergeFoxProUploads({
-        incomingFiles: fetchedFiles,
-        existingEntries: [],
-        folderSlotHint: 'AUTO',
-        isFolderModeHint: true,
-        replaceExisting: true,
+        incomingFiles: [...allExtractedFiles, ...siblingLooseFiles],
+        existingEntries: stagedEntries,
+        folderSlotHint: siblingLooseFiles.length > 0 ? folderSlotHint : 'AUTO',
+        isFolderModeHint: isFolderModeHint || allExtractedFiles.length > 0,
+        replaceExisting: false,
       });
-      summary.preRejectedEntries.push(...nonDataPreRejected);
 
-      const archiveNote = `[ZIP CHUNKED & SHA-256 VERIFIED · ${(
-        (finJson.archiveBytes || file.size) /
-        (1024 * 1024)
-      ).toFixed(2)} MB · ${finJson.totalEntries} entries · SHA ${fileSha256.slice(0, 12)}...]`;
+      // Append ignored ZIP-internal files (e.g. __MACOSX, .DS_Store, unsupported) to Read-Only Staging report
+      if (allIgnoredEntries.length > 0) {
+        const existingIgnoredKeys = new Set(summary.allEntries.map((e) => e.relativePath.toLowerCase()));
+        for (const ign of allIgnoredEntries) {
+          const lk = ign.relativePath.toLowerCase();
+          if (existingIgnoredKeys.has(lk)) continue;
+          existingIgnoredKeys.add(lk);
+          summary.allEntries.push(ign);
+          summary.unsupportedAndSkipped.push(ign);
+          summary.totalSelected += 1;
+          summary.unsupportedOrSkippedCount += 1;
+          if (ign.category === 'OS_METADATA') summary.osMetadataCount += 1;
+          else if (ign.category === 'BLOCKED_UNSAFE') summary.blockedUnsafeCount += 1;
+          else summary.unsupportedFormatCount += 1;
+          if (ign.preRejectedEntry) {
+            summary.preRejectedEntries.push(ign.preRejectedEntry);
+          }
+        }
+      }
 
-      // Release activeWorkSignatureRef before delegating to worker scanner, then stamp ZIP signature too
+      setStagedEntries(summary.allEntries);
+
+      const totalArchiveMb = zipFiles.reduce((s, z) => s + (z.size || 0), 0) / (1024 * 1024);
+      const zipNote = `[JSZIP IN-BROWSER EXTRACTED · 0 SERVER CALLS · ${zipFiles
+        .map((z) => z.name)
+        .join(', ')} (${totalArchiveMb.toFixed(2)} MB) · ${allExtractedFiles.length} FoxPro file(s) (0001:${total0001}, 0002:${total0002}) · ${totalCheckedEntries}/${totalDiscoveredEntries} entries]`;
+
+      // Hand off to Section 2 / Section 3 single-pass worker scanner
       activeWorkSignatureRef.current = null;
       await runReadOnlyScanForSummary(summary, {
         forceRescan: true,
-        zipArchiveVerificationNote: archiveNote,
+        zipArchiveVerificationNote: zipNote,
+        clientZipSummariesOverride: allZipSummaries,
       });
-      lastScannedSignatureRef.current = zipSig;
+      lastScannedSignatureRef.current = batchInputSig;
     } catch (err) {
-      zipControllerRef.current = null;
-      setZipUploadPaused(false);
-      setZipUploadProgress(null);
+      setClientZipProgress(null);
       setBatchProgressText(null);
       setZipProgressState(null);
       setScanning(false);
 
-      if (ctrl.isCancelled || (err instanceof DOMException && err.name === 'AbortError')) {
-        shouldCleanupOnExit = Boolean(sessionIdToCleanOnSuccess);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setStatusMessage('Client-side JSZip extraction cancelled cleanly. Zero records imported.');
         return;
       }
 
-      setSavedZipResumeSession(loadSavedZipUploadResumeState());
       setErrorMessage(
         err instanceof Error
-          ? `${err.message} Saved 8 MB ZIP chunk offset preserved for Resume.`
-          : 'Chunked server ZIP upload interrupted. Saved chunk offset preserved for Resume.'
+          ? err.message
+          : 'Failed to extract ZIP archive inside browser with JSZip.'
       );
     } finally {
-      if (activeWorkSignatureRef.current === zipSig) {
+      if (activeWorkSignatureRef.current === batchInputSig) {
         activeWorkSignatureRef.current = null;
       }
-      zipControllerRef.current = null;
-      if (shouldCleanupOnExit && sessionIdToCleanOnSuccess) {
-        void fetch('/api/foxpro/cleanup-session', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
-          body: JSON.stringify({ sessionId: sessionIdToCleanOnSuccess }),
-        });
+      if (scanAbortControllerRef.current === extractCtrl) {
+        scanAbortControllerRef.current = null;
       }
     }
   };
@@ -867,65 +765,19 @@ export function FoxProAutoMigrationPanel({
     setStatusMessage('Raw folder upload cancelled and server staging directory cleaned up. Zero records imported.');
   };
 
-  const handlePauseOrResumeZipUpload = () => {
-    const ctrl = zipControllerRef.current;
-    if (!ctrl) return;
-    if (ctrl.isPaused) {
-      ctrl.resume();
-      setZipUploadPaused(false);
-      setZipUploadProgress((prev) =>
-        prev
-          ? {
-              ...prev,
-              phase: 'uploading',
-              detailText: `Resuming 8 MB ZIP chunk upload from ${(
-                prev.uploadedBytes /
-                (1024 * 1024)
-              ).toFixed(2)} MB...`,
-            }
-          : null
-      );
-    } else {
-      ctrl.pause();
-      setZipUploadPaused(true);
-      setZipUploadProgress((prev) =>
-        prev
-          ? {
-              ...prev,
-              phase: 'paused',
-              detailText: `ZIP upload paused at ${(prev.uploadedBytes / (1024 * 1024)).toFixed(
-                2
-              )} / ${(prev.totalBytes / (1024 * 1024)).toFixed(
-                2
-              )} MB. Click Resume to continue from saved chunk offset.`,
-            }
-          : null
-      );
-    }
-  };
-
   const handleCancelZipUpload = async () => {
-    if (zipControllerRef.current) {
-      zipControllerRef.current.cancel();
-      zipControllerRef.current = null;
-    }
     if (scanAbortControllerRef.current) {
       scanAbortControllerRef.current.abort('cancelled');
       scanAbortControllerRef.current = null;
     }
     terminateFoxproWorker();
     activeWorkSignatureRef.current = null;
-    const sid = zipUploadProgress?.sessionId || savedZipResumeSession?.sessionId;
-    resumeZipSessionIdRef.current = undefined;
     saveZipUploadResumeState(null);
-    setSavedZipResumeSession(null);
-    setZipUploadPaused(false);
-    setZipUploadProgress(null);
+    setClientZipProgress(null);
     setBatchProgressText(null);
     setZipProgressState(null);
-    await cleanupServerStagingSession(sid);
     setScanning(false);
-    setStatusMessage('ZIP upload/scan cancelled and staging cleaned up. Zero records imported.');
+    setStatusMessage('ZIP extraction / worker scan cancelled cleanly. Zero records imported.');
   };
 
   const handleFilesSelected = async (
@@ -944,18 +796,21 @@ export function FoxProAutoMigrationPanel({
         Boolean((f as File & { webkitRelativePath?: string }).webkitRelativePath)
       );
 
-    const sess = loadSavedErpSession();
-    const isAdminSess = Boolean(sess?.isMasterAdmin || hasActiveAdminSessionToken());
-
-    if (
-      !isFolderMode &&
-      rawFiles.length === 1 &&
-      rawFiles[0].name.toLowerCase().endsWith('.zip') &&
-      isAdminSess
-    ) {
-      await handleChunkedServerZipUpload(rawFiles[0]);
+    // 100% client-side in-browser JSZip extraction for ANY .ZIP selected or dropped in Section 1
+    const zipFiles = rawFiles.filter((f) => f.name.toLowerCase().endsWith('.zip'));
+    if (zipFiles.length > 0) {
+      const siblingLooseFiles = rawFiles.filter((f) => !f.name.toLowerCase().endsWith('.zip'));
+      await handleClientSideZipBatch({
+        zipFiles,
+        siblingLooseFiles,
+        folderSlotHint: options?.folderSlotHint || 'AUTO',
+        isFolderModeHint: isFolderMode,
+      });
       return;
     }
+
+    const sess = loadSavedErpSession();
+    const isAdminSess = Boolean(sess?.isMasterAdmin || hasActiveAdminSessionToken());
 
     const summary = classifyAndMergeFoxProUploads({
       incomingFiles: rawFiles,
@@ -1226,10 +1081,6 @@ export function FoxProAutoMigrationPanel({
       folderControllerRef.current.cancel();
       folderControllerRef.current = null;
     }
-    if (zipControllerRef.current) {
-      zipControllerRef.current.cancel();
-      zipControllerRef.current = null;
-    }
     if (scanAbortControllerRef.current) {
       scanAbortControllerRef.current.abort('reset');
       scanAbortControllerRef.current = null;
@@ -1242,22 +1093,16 @@ export function FoxProAutoMigrationPanel({
     if (sidToClean) {
       void cleanupServerStagingSession(sidToClean);
     }
-    const zipSidToClean = zipUploadProgress?.sessionId || savedZipResumeSession?.sessionId;
-    if (zipSidToClean) {
-      void cleanupServerStagingSession(zipSidToClean);
-    }
     saveFolderUploadResumeState(null);
     saveZipUploadResumeState(null);
     resumeTargetSessionIdRef.current = undefined;
-    resumeZipSessionIdRef.current = undefined;
     setSavedResumeSession(null);
-    setSavedZipResumeSession(null);
     setActiveFolderSessionId(null);
     setFolderUploadPaused(false);
     setFolderUploadProgress(null);
     setFolderVerificationResult(null);
-    setZipUploadPaused(false);
-    setZipUploadProgress(null);
+    setClientZipProgress(null);
+    setClientZipSummaries([]);
     setBatchProgressText(null);
     setZipProgressState(null);
     setStagedEntries([]);
@@ -1551,64 +1396,25 @@ export function FoxProAutoMigrationPanel({
         </div>
       )}
 
-      {/* Live Resumable 8 MB ZIP Upload Progress & Controls (Web Worker) */}
-      {zipUploadProgress && (
-        <div
-          className={`rounded-xl border p-3.5 shadow-xs space-y-2.5 ${
-            zipUploadProgress.phase === 'paused'
-              ? 'border-amber-300 bg-amber-50/90 text-amber-950'
-              : 'border-sky-300 bg-sky-50/90 text-sky-950'
-          }`}
-        >
+      {/* Live Client-Side In-Browser JSZip Extraction Progress */}
+      {clientZipProgress && (
+        <div className="rounded-xl border border-sky-300 bg-sky-50/90 text-sky-950 p-3.5 shadow-xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
             <span className="inline-flex items-center gap-2">
-              {zipUploadProgress.phase === 'paused' ? (
-                <Pause className="w-4 h-4 text-amber-700 shrink-0" />
-              ) : (
-                <RefreshCw className="w-4 h-4 text-sky-700 animate-spin shrink-0" />
-              )}
+              <RefreshCw className="w-4 h-4 text-sky-700 animate-spin shrink-0" />
               <span>
-                {zipUploadProgress.phase === 'hashing'
-                  ? `Worker SHA-256 Checksum: ${zipUploadProgress.fileName}`
-                  : zipUploadProgress.phase === 'paused'
-                  ? `Paused 8 MB ZIP Upload: ${zipUploadProgress.fileName}`
-                  : zipUploadProgress.phase === 'extracting'
-                  ? `Server ZIP Extraction: ${zipUploadProgress.fileName}`
-                  : zipUploadProgress.phase === 'loading_tables'
-                  ? `Streaming Tables to Worker: ${zipUploadProgress.fileName}`
-                  : `8 MB Chunked ZIP Upload: ${zipUploadProgress.fileName}`}
+                {clientZipProgress.phase === 'reading_archive'
+                  ? `In-Browser JSZip Reading Archive: ${clientZipProgress.fileName}`
+                  : clientZipProgress.phase === 'mapping_folders'
+                  ? `Mapping Folders 0001 & 0002: ${clientZipProgress.fileName}`
+                  : `In-Browser JSZip Extracting: ${clientZipProgress.fileName}`}
               </span>
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <span className="tabular-nums font-extrabold">
-                {zipUploadProgress.percent}% · Chunk {zipUploadProgress.currentChunkIndex}/
-                {zipUploadProgress.totalChunks} ·{' '}
-                {(zipUploadProgress.uploadedBytes / (1024 * 1024)).toFixed(2)} /{' '}
-                {(zipUploadProgress.totalBytes / (1024 * 1024)).toFixed(2)} MB
+                {clientZipProgress.percent}% · {clientZipProgress.entriesProcessed}/
+                {clientZipProgress.totalEntries || '?'} entries · 0001:{clientZipProgress.folder0001Count} · 0002:{clientZipProgress.folder0002Count}
               </span>
-              {zipUploadProgress.phase !== 'extracting' && zipUploadProgress.phase !== 'complete' && (
-                <button
-                  type="button"
-                  onClick={handlePauseOrResumeZipUpload}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-bold cursor-pointer ${
-                    zipUploadPaused || zipUploadProgress.phase === 'paused'
-                      ? 'bg-emerald-700 hover:bg-emerald-800 text-white'
-                      : 'bg-amber-600 hover:bg-amber-700 text-white'
-                  }`}
-                >
-                  {zipUploadPaused || zipUploadProgress.phase === 'paused' ? (
-                    <>
-                      <Play className="w-3 h-3" />
-                      Resume
-                    </>
-                  ) : (
-                    <>
-                      <Pause className="w-3 h-3" />
-                      Pause
-                    </>
-                  )}
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1624,66 +1430,22 @@ export function FoxProAutoMigrationPanel({
 
           <div className="w-full h-2.5 rounded-full bg-sky-200 overflow-hidden">
             <div
-              className={`h-full transition-all duration-150 ${
-                zipUploadProgress.phase === 'paused' ? 'bg-amber-500' : 'bg-sky-700'
-              }`}
-              style={{ width: `${zipUploadProgress.percent}%` }}
+              className="h-full bg-sky-700 transition-all duration-150"
+              style={{ width: `${clientZipProgress.percent}%` }}
             />
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="truncate font-mono">{zipUploadProgress.detailText}</span>
+            <span className="truncate font-mono">{clientZipProgress.detailText}</span>
             <span className="tabular-nums font-semibold">
-              Retries: {zipUploadProgress.retryAttempt}/{zipUploadProgress.maxRetries}
+              Extracted: {clientZipProgress.extractedFoxProCount} · Ignored: {clientZipProgress.ignoredCount}
             </span>
           </div>
         </div>
       )}
 
-      {/* Interrupted ZIP Upload Resume Prompt */}
-      {!zipUploadProgress && savedZipResumeSession && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50/90 text-amber-950 p-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5 text-xs">
-            <div className="font-extrabold flex items-center gap-1.5">
-              <RefreshCw className="w-3.5 h-3.5 text-amber-700" />
-              Interrupted ZIP Upload Saved ({savedZipResumeSession.fileName})
-            </div>
-            <div className="text-amber-900">
-              {(savedZipResumeSession.receivedBytes / (1024 * 1024)).toFixed(2)} /{' '}
-              {(savedZipResumeSession.totalBytes / (1024 * 1024)).toFixed(2)} MB uploaded on server.
-              Re-select the same ZIP archive to resume from the saved 8 MB chunk offset.
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={() => {
-                resumeZipSessionIdRef.current = savedZipResumeSession.sessionId;
-                chunkedServerZipInputRef.current?.click();
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5" />
-              Resume ZIP Upload
-            </button>
-            <button
-              type="button"
-              disabled={scanning}
-              onClick={() => {
-                void handleCancelZipUpload();
-              }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 text-xs font-bold disabled:opacity-50 cursor-pointer"
-            >
-              <XCircle className="w-3.5 h-3.5" />
-              Discard Session
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Live Web Worker Single-Pass Batch Extraction Progress Bar & Cancellation */}
-      {!zipUploadProgress && (zipProgressState || batchProgressText) && (
+      {!clientZipProgress && (zipProgressState || batchProgressText) && (
         <div className="rounded-xl border border-blue-300 bg-blue-50/90 text-blue-950 p-3.5 shadow-xs space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
             <span className="inline-flex items-center gap-2">
@@ -1752,7 +1514,7 @@ export function FoxProAutoMigrationPanel({
                 Section 1 · File Upload (Read-Only Staging — Do Not Import)
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Supports FoxPro <code>.DBF</code>, <code>.FPT</code>, <code>.DBT</code> files and <code>.ZIP</code> archives, plus selecting or dropping folders <code>0001</code> &amp; <code>0002</code>. Unsupported files are reported clearly without importing data.
+                Supports all FoxPro / Visual FoxPro formats (<code>.DBF</code>, <code>.FPT</code>, <code>.DBT</code>, <code>.CDX</code>, <code>.IDX</code>, <code>.MEM</code>, <code>.DBC</code>, <code>.DCT</code>, <code>.DCX</code>, <code>.BAK</code>, <code>.PRG</code>, <code>.FXP</code>) and <code>.ZIP</code> archives (extracted 100% in-browser via JSZip), plus selecting or dropping folders <code>0001</code> &amp; <code>0002</code>.
               </p>
             </div>
             <div className="text-xs text-slate-600 font-semibold bg-slate-100 px-2.5 py-1 rounded border border-slate-200">
@@ -1829,7 +1591,7 @@ export function FoxProAutoMigrationPanel({
             type="file"
             className="hidden"
             multiple
-            accept=".zip,.dbf,.fpt,.dbt,.ZIP,.DBF,.FPT,.DBT,.xlsx,.xls,.csv,application/zip,application/x-zip-compressed,application/x-zip,multipart/x-zip,application/x-dbf,application/dbf,application/octet-stream,*/*"
+            accept=".zip,.dbf,.fpt,.dbt,.cdx,.idx,.mem,.dbc,.dct,.dcx,.bak,.prg,.fxp,.ZIP,.DBF,.FPT,.DBT,.CDX,.IDX,.MEM,.DBC,.DCT,.DCX,.BAK,.PRG,.FXP,.xlsx,.xls,.csv,application/zip,application/x-zip-compressed,application/x-zip,multipart/x-zip,application/x-dbf,application/dbf,application/octet-stream,*/*"
             onChange={(e) => {
               void handleFilesSelected(e.target.files, { folderSlotHint: 'AUTO', isFolderModeHint: false });
               e.target.value = '';
@@ -1841,11 +1603,25 @@ export function FoxProAutoMigrationPanel({
             data-testid="foxpro-chunked-zip-input"
             type="file"
             className="hidden"
+            multiple
             accept=".zip,.ZIP,application/zip,application/x-zip-compressed,application/x-zip,multipart/x-zip,application/octet-stream,*/*"
             onChange={(e) => {
-              const f = e.target.files?.[0];
+              const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
               e.target.value = '';
-              void handleChunkedServerZipUpload(f);
+              if (selectedFiles.length > 0) {
+                const zipFiles = selectedFiles.filter((f) => f.name.trim().toLowerCase().endsWith('.zip'));
+                const siblingLooseFiles = selectedFiles.filter((f) => !f.name.trim().toLowerCase().endsWith('.zip'));
+                if (zipFiles.length > 0) {
+                  void handleClientSideZipBatch({
+                    zipFiles,
+                    siblingLooseFiles,
+                    folderSlotHint: 'AUTO',
+                    isFolderModeHint: false,
+                  });
+                } else {
+                  void handleFilesSelected(selectedFiles, { folderSlotHint: 'AUTO', isFolderModeHint: false });
+                }
+              }
             }}
           />
 
@@ -1911,14 +1687,14 @@ export function FoxProAutoMigrationPanel({
               </div>
             </div>
 
-            {/* Direct .DBF, .FPT, .DBT & Complete Large .ZIP File Picker */}
+            {/* Direct .ZIP / .DBF / Companion FoxPro File Picker */}
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col justify-between gap-2">
               <div>
                 <div className="text-xs font-extrabold text-slate-900">
-                  Upload Complete .ZIP (Up to {FOXPRO_ARCHIVE_MAX_MB} MB) or .DBF/.FPT/.DBT
+                  Upload Complete .ZIP (Up to {FOXPRO_ARCHIVE_MAX_MB} MB) or FoxPro Files
                 </div>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  Automatically extracts complete 450–500+ MB FoxPro <code>.ZIP</code> archives in internal batches (covering all folders incl. <code>0001</code> &amp; <code>0002</code>). No manual splitting needed.
+                  Extracts complete <code>.ZIP</code> archives 100% client-side in-browser with <strong>JSZip</strong> — auto-mapping folders <code>0001</code> &amp; <code>0002</code> and recognizing all <code>.DBF/.FPT/.DBT/.CDX/.IDX/.MEM/.DBC/.DCT/.DCX/.BAK/.PRG/.FXP</code> files without server sessions.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -1929,17 +1705,17 @@ export function FoxProAutoMigrationPanel({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" />
-                  {scanning ? 'Scanning Batches...' : 'Select Complete .ZIP / .DBF'}
+                  {scanning ? 'Extracting / Scanning...' : 'Select Complete .ZIP / .DBF'}
                 </button>
                 <button
                   type="button"
                   disabled={scanning}
                   onClick={() => chunkedServerZipInputRef.current?.click()}
-                  title="Alternative upload method: streams huge 450-500+ MB ZIP archives in 8 MB batches to read-only server staging"
+                  title="Extracts .ZIP archives 100% client-side in your browser using JSZip (no server upload required)"
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  Chunked Server ZIP (8 MB)
+                  Extract .ZIP (JSZip)
                 </button>
                 {stagedSummary.supportedCount > 0 && (
                   <button
@@ -2059,7 +1835,7 @@ export function FoxProAutoMigrationPanel({
 
           {/* Staged Format Inventory Strip */}
           {stagedSummary.totalSelected > 0 && (
-            <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
               <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-2">
                 <div className="text-blue-700 font-semibold">.DBF Tables</div>
                 <div className="text-base font-extrabold text-blue-950 tabular-nums">{stagedSummary.dbfCount}</div>
@@ -2072,40 +1848,59 @@ export function FoxProAutoMigrationPanel({
                 <div className="text-purple-700 font-semibold">.DBT Memos</div>
                 <div className="text-base font-extrabold text-purple-950 tabular-nums">{stagedSummary.dbtCount}</div>
               </div>
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2">
-                <div className="text-emerald-700 font-semibold">.ZIP Archives</div>
-                <div className="text-base font-extrabold text-emerald-950 tabular-nums">{stagedSummary.zipCount}</div>
+              <div className="rounded-lg border border-cyan-200 bg-cyan-50/70 p-2">
+                <div className="text-cyan-800 font-semibold">.CDX / .IDX</div>
+                <div className="text-base font-extrabold text-cyan-950 tabular-nums">{stagedSummary.indexCount}</div>
+              </div>
+              <div className="rounded-lg border border-teal-200 bg-teal-50/70 p-2">
+                <div className="text-teal-800 font-semibold">.DBC / .DCT / .DCX</div>
+                <div className="text-base font-extrabold text-teal-950 tabular-nums">{stagedSummary.containerCount}</div>
+              </div>
+              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2">
+                <div className="text-amber-800 font-semibold">.MEM / .BAK / .PRG</div>
+                <div className="text-base font-extrabold text-amber-950 tabular-nums">
+                  {stagedSummary.memoryCount + stagedSummary.backupCount + stagedSummary.programCount}
+                </div>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-2">
-                <div className="text-slate-600 font-semibold">Excel / CSV</div>
-                <div className="text-base font-extrabold text-slate-900 tabular-nums">{stagedSummary.spreadsheetCount}</div>
+                <div className="text-slate-600 font-semibold">ZIPs / Sheets</div>
+                <div className="text-base font-extrabold text-slate-900 tabular-nums">
+                  {clientZipSummaries.length + stagedSummary.zipCount} / {stagedSummary.spreadsheetCount}
+                </div>
               </div>
               <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2">
-                <div className="text-rose-700 font-semibold">Unsupported / Skipped</div>
+                <div className="text-rose-700 font-semibold">Ignored / Skipped</div>
                 <div className="text-base font-extrabold text-rose-950 tabular-nums">
-                  {stagedSummary.unsupportedOrSkippedCount + (scanResult?.sourceAudit?.nonDataFiles?.length || 0)}
+                  {stagedSummary.unsupportedOrSkippedCount +
+                    (scanResult?.sourceAudit?.nonDataFiles?.filter(
+                      (nd) => !isRecognizedFoxProExtension(nd.ext)
+                    ).length || 0)}
                 </div>
               </div>
             </div>
           )}
 
-          {/* Clear Unsupported & Skipped Files Report */}
+          {/* Clear Unsupported, Ignored & Skipped Files Report */}
           {(stagedSummary.unsupportedAndSkipped.length > 0 ||
-            (scanResult?.sourceAudit?.nonDataFiles?.length || 0) > 0 ||
+            (scanResult?.sourceAudit?.nonDataFiles?.filter(
+              (nd) => !isRecognizedFoxProExtension(nd.ext)
+            ).length || 0) > 0 ||
             (scanResult?.sourceAudit?.unreadableFiles?.length || 0) > 0) && (
             <div className="rounded-lg border border-amber-300 bg-amber-50/50 p-3.5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
                     <FileWarning className="w-4 h-4 text-amber-700" />
-                    Unsupported, Blocked &amp; Skipped Files Report (
+                    Unsupported, Ignored &amp; Skipped Files Report (
                     {stagedSummary.unsupportedAndSkipped.length +
-                      (scanResult?.sourceAudit?.nonDataFiles?.length || 0) +
+                      (scanResult?.sourceAudit?.nonDataFiles?.filter(
+                        (nd) => !isRecognizedFoxProExtension(nd.ext)
+                      ).length || 0) +
                       (scanResult?.sourceAudit?.unreadableFiles?.length || 0)}
                     )
                   </div>
                   <p className="text-[11px] text-amber-900">
-                    Valid .DBF/.FPT/.DBT/.ZIP files are staged read-only above; unsupported, unsafe, or non-data entries are excluded and reported here.
+                    All recognized FoxPro files are staged read-only above; OS metadata (e.g. __MACOSX, .DS_Store) and unsupported entries are safely ignored here.
                   </p>
                 </div>
                 {stagedSummary.unsupportedAndSkipped.length > 0 && (
@@ -2157,7 +1952,9 @@ export function FoxProAutoMigrationPanel({
                         <td className="px-2.5 py-1.5 text-slate-700">{item.reason}</td>
                       </tr>
                     ))}
-                    {(scanResult?.sourceAudit?.nonDataFiles || []).map((nd, i) => (
+                    {(scanResult?.sourceAudit?.nonDataFiles || [])
+                      .filter((nd) => !isRecognizedFoxProExtension(nd.ext))
+                      .map((nd, i) => (
                       <tr key={`zip_nd_${nd.path}_${i}`} className="hover:bg-amber-50/40">
                         <td className="px-2.5 py-1.5 font-mono text-slate-900">{nd.path}</td>
                         <td className="px-2.5 py-1.5 font-mono font-bold text-slate-700">{nd.ext}</td>

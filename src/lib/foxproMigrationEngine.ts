@@ -950,8 +950,8 @@ export async function executeFoxProMigrationEngine(params: {
     });
   }
 
-  // 3. Execute atomic chunked transactions with continuous rollback manifest logging
-  const chunkSize = Math.max(1, Math.min(250, params.chunkSize ?? 50));
+  // 3. Execute atomic chunked transactions (batches of 500) with continuous rollback manifest logging & UI yield
+  const chunkSize = Math.max(1, Math.min(500, params.chunkSize ?? 500));
   const rollbackManifest: MigrationRollbackManifest = {
     ...emptyManifest,
     committedChunks: [],
@@ -981,6 +981,9 @@ export async function executeFoxProMigrationEngine(params: {
         committedByCollection[col] += slice.length;
         totalCommitted += slice.length;
         rollbackManifest.totalCreatedDocs += slice.length;
+        if (i + chunkSize < queue.length) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
       }
     }
   } catch (err) {

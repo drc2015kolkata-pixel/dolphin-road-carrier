@@ -189,6 +189,15 @@ function classifyExtCategoryLabel(extLower: string, fileNameLower: string): stri
   if (extLower === 'dbf') return 'FoxPro Table (.DBF)';
   if (extLower === 'fpt') return 'Visual FoxPro Memo (.FPT)';
   if (extLower === 'dbt') return 'dBase Memo (.DBT)';
+  if (extLower === 'cdx') return 'FoxPro Compound Index (.CDX)';
+  if (extLower === 'idx') return 'FoxPro Index (.IDX)';
+  if (extLower === 'dbc') return 'Visual FoxPro Database Container (.DBC)';
+  if (extLower === 'dct') return 'Visual FoxPro Container Memo (.DCT)';
+  if (extLower === 'dcx') return 'Visual FoxPro Container Index (.DCX)';
+  if (extLower === 'mem') return 'FoxPro Memory Variables (.MEM)';
+  if (extLower === 'bak') return 'FoxPro Backup File (.BAK)';
+  if (extLower === 'prg') return 'FoxPro Program Source (.PRG)';
+  if (extLower === 'fxp') return 'FoxPro Compiled Program (.FXP)';
   if (extLower === 'zip') return 'ZIP Archive (.ZIP)';
   if (['xlsx', 'xls', 'csv'].includes(extLower)) return 'Spreadsheet (.XLSX/.XLS/.CSV)';
   if (isFoxProProgramOrIndexFile(fileNameLower)) return 'FoxPro Program / Index / Runtime';
@@ -784,7 +793,10 @@ export async function scanUploadedFoxProFiles(params: {
       continue;
     }
     if (item.ext !== 'dbf') {
-      if (isFoxProProgramOrIndexFile(item.leafLower)) {
+      if (
+        isFoxProProgramOrIndexFile(item.leafLower) ||
+        ['cdx', 'idx', 'mem', 'dbc', 'dct', 'dcx', 'bak', 'prg', 'fxp'].includes(item.ext)
+      ) {
         fStat.programOrIndexCount += 1;
       } else {
         fStat.otherOrUnsupportedCount += 1;

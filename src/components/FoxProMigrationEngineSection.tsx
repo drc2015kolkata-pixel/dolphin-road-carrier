@@ -190,7 +190,7 @@ export function FoxProMigrationEngineSection({
         backupProof: sandboxBackup,
         approvalProof,
         enforcePreFlightGate: false,
-        chunkSize: simulateCrashForRollback ? 1 : 50,
+        chunkSize: simulateCrashForRollback ? 1 : 500,
       });
       setEngineResult(res);
       setActiveLogTab(simulateCrashForRollback ? 'rollback' : 'summary');

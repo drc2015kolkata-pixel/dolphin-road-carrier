@@ -1,18 +1,53 @@
+import JSZip from 'jszip';
 import {
   getFileExtLower,
-  isFoxProProgramOrIndexFile,
   isScratchFoxProFileName,
   PreRejectedSourceEntry,
 } from './foxproDbfImport';
 import { isBlockedDangerousFileName, validateSafeUploadFile } from './gstinValidator';
+import {
+  makeVirtualSliceFile,
+  sanitizeArchiveRelPath,
+  streamZipArchiveInBatches,
+} from './zipBatchReader';
 
 export const FOXPRO_ARCHIVE_MAX_MB = 1536;
 export const FOXPRO_SINGLE_FILE_MAX_MB = 512;
+
+export const RECOGNIZED_FOXPRO_EXTENSIONS = [
+  'dbf',
+  'fpt',
+  'dbt',
+  'cdx',
+  'idx',
+  'mem',
+  'dbc',
+  'dct',
+  'dcx',
+  'bak',
+  'prg',
+  'fxp',
+] as const;
+
+const RECOGNIZED_FOXPRO_EXT_SET = new Set<string>(RECOGNIZED_FOXPRO_EXTENSIONS);
+
+export function isRecognizedFoxProExtension(extOrPath: string): boolean {
+  const cleaned = String(extOrPath || '').trim().toLowerCase().replace(/^\./, '');
+  if (!cleaned) return false;
+  if (RECOGNIZED_FOXPRO_EXT_SET.has(cleaned)) return true;
+  const ext = getFileExtLower(cleaned);
+  return RECOGNIZED_FOXPRO_EXT_SET.has(ext);
+}
 
 export type UploadFileCategory =
   | 'SUPPORTED_DBF'
   | 'SUPPORTED_FPT'
   | 'SUPPORTED_DBT'
+  | 'SUPPORTED_INDEX'
+  | 'SUPPORTED_CONTAINER'
+  | 'SUPPORTED_MEMORY'
+  | 'SUPPORTED_BACKUP'
+  | 'SUPPORTED_PROGRAM'
   | 'SUPPORTED_ZIP'
   | 'SUPPORTED_SPREADSHEET'
   | 'UNSUPPORTED_FORMAT'
@@ -44,6 +79,11 @@ export interface UploadBatchClassificationSummary {
   dbfCount: number;
   fptCount: number;
   dbtCount: number;
+  indexCount: number;
+  containerCount: number;
+  memoryCount: number;
+  backupCount: number;
+  programCount: number;
   zipCount: number;
   spreadsheetCount: number;
   unsupportedFormatCount: number;
@@ -63,12 +103,12 @@ export interface UploadBatchClassificationSummary {
 export function detectFolderSlotFromPath(relPath: string): '0001' | '0002' | 'OTHER' {
   const norm = relPath.replace(/\\/g, '/').trim();
   const segments = norm.split('/').filter(Boolean);
-  // Inspect folder segments (exclude leaf filename)
+  // Inspect folder segments from innermost to outermost (exclude leaf filename)
   const dirSegments = segments.length > 1 ? segments.slice(0, -1) : [];
   for (let i = dirSegments.length - 1; i >= 0; i -= 1) {
     const seg = dirSegments[i].trim().toLowerCase();
-    if (seg === '0001' || /(^|[^0-9])0001$/.test(seg)) return '0001';
-    if (seg === '0002' || /(^|[^0-9])0002$/.test(seg)) return '0002';
+    if (seg === '0001' || /(^|[^0-9])0001($|[^0-9])/.test(seg)) return '0001';
+    if (seg === '0002' || /(^|[^0-9])0002($|[^0-9])/.test(seg)) return '0002';
   }
   return 'OTHER';
 }
@@ -162,59 +202,13 @@ export function classifySingleUploadFile(
       sizeBytes: rawFile.size || 0,
       supported: false,
       category: 'OS_METADATA',
-      reason: 'OS metadata / Finder / Windows thumbnail file (skipped cleanly).',
+      reason: 'OS metadata / Finder / Windows thumbnail file (ignored cleanly).',
       preRejectedEntry: {
         path: effectiveRel,
         folder,
         sizeBytes: rawFile.size || 0,
         reason: 'OS metadata / Finder / Windows thumbnail file',
         category: 'os_metadata',
-      },
-    };
-  }
-
-  if (isFolderSelection && isFoxProProgramOrIndexFile(leafLower)) {
-    return {
-      key,
-      file: fileWithPath,
-      fileName: leaf,
-      relativePath: effectiveRel,
-      folder,
-      folderSlot,
-      ext: extLabel,
-      sizeBytes: rawFile.size || 0,
-      supported: false,
-      category: 'FOXPRO_PROGRAM_OR_INDEX',
-      reason: `FoxPro program / index / runtime file (${extLabel}) skipped automatically.`,
-      preRejectedEntry: {
-        path: effectiveRel,
-        folder,
-        sizeBytes: rawFile.size || 0,
-        reason: `FoxPro program / index / runtime file (${extLabel})`,
-        category: 'program_or_index',
-      },
-    };
-  }
-
-  if (isScratchFoxProFileName(leafLower)) {
-    return {
-      key,
-      file: fileWithPath,
-      fileName: leaf,
-      relativePath: effectiveRel,
-      folder,
-      folderSlot,
-      ext: extLabel,
-      sizeBytes: rawFile.size || 0,
-      supported: false,
-      category: 'SCRATCH_OR_TEMP',
-      reason: `FoxPro scratch / temp / backup file (${extLabel}) skipped automatically.`,
-      preRejectedEntry: {
-        path: effectiveRel,
-        folder,
-        sizeBytes: rawFile.size || 0,
-        reason: `FoxPro scratch / temporary / backup file (${extLabel})`,
-        category: 'scratch_temp',
       },
     };
   }
@@ -245,13 +239,87 @@ export function classifySingleUploadFile(
     };
   }
 
+  const isRecognizedFoxProExt = RECOGNIZED_FOXPRO_EXT_SET.has(ext);
+  const isRecognizedArchiveOrSheet = ['zip', 'xlsx', 'xls', 'csv'].includes(ext);
+
+  if (!isRecognizedFoxProExt && !isRecognizedArchiveOrSheet) {
+    if (isScratchFoxProFileName(leafLower)) {
+      return {
+        key,
+        file: fileWithPath,
+        fileName: leaf,
+        relativePath: effectiveRel,
+        folder,
+        folderSlot,
+        ext: extLabel,
+        sizeBytes: rawFile.size || 0,
+        supported: false,
+        category: 'SCRATCH_OR_TEMP',
+        reason: `Temporary / scratch file (${extLabel}) ignored cleanly.`,
+        preRejectedEntry: {
+          path: effectiveRel,
+          folder,
+          sizeBytes: rawFile.size || 0,
+          reason: `Temporary / scratch file (${extLabel})`,
+          category: 'scratch_temp',
+        },
+      };
+    }
+
+    const unsupportedReason = `Unsupported file "${leaf}" (${extLabel}) ignored cleanly. Recognized FoxPro formats: .DBF, .FPT, .DBT, .CDX, .IDX, .MEM, .DBC, .DCT, .DCX, .BAK, .PRG, .FXP, .ZIP.`;
+    return {
+      key,
+      file: fileWithPath,
+      fileName: leaf,
+      relativePath: effectiveRel,
+      folder,
+      folderSlot,
+      ext: extLabel,
+      sizeBytes: rawFile.size || 0,
+      supported: false,
+      category: 'UNSUPPORTED_FORMAT',
+      reason: unsupportedReason,
+      preRejectedEntry: {
+        path: effectiveRel,
+        folder,
+        sizeBytes: rawFile.size || 0,
+        reason: unsupportedReason,
+        category: 'os_metadata',
+      },
+    };
+  }
+
+  // Note: ignore temporary/prefix scratch rules ONLY for recognized extensions unless file is a ~$ lock file
+  if (leafLower.startsWith('~$') || leafLower.endsWith('~')) {
+    return {
+      key,
+      file: fileWithPath,
+      fileName: leaf,
+      relativePath: effectiveRel,
+      folder,
+      folderSlot,
+      ext: extLabel,
+      sizeBytes: rawFile.size || 0,
+      supported: false,
+      category: 'SCRATCH_OR_TEMP',
+      reason: `Lock / temp file "${leaf}" ignored cleanly.`,
+      preRejectedEntry: {
+        path: effectiveRel,
+        folder,
+        sizeBytes: rawFile.size || 0,
+        reason: `Lock / temp file "${leaf}"`,
+        category: 'scratch_temp',
+      },
+    };
+  }
+
   const maxLimitMb = ext === 'zip' ? FOXPRO_ARCHIVE_MAX_MB : FOXPRO_SINGLE_FILE_MAX_MB;
   const safetyCheck = validateSafeUploadFile(fileWithPath, 'foxpro_batch', maxLimitMb);
   if (!safetyCheck.valid) {
     const isOversized = Boolean(safetyCheck.reason && safetyCheck.reason.includes('safety limit'));
     const reason =
       safetyCheck.reason ||
-      `Unsupported file "${leaf}" (${extLabel}). Supported: .DBF, .FPT, .DBT, .ZIP, .XLSX, .XLS, .CSV.`;
+      `Unsupported file "${leaf}" (${extLabel}).`;
     return {
       key,
       file: fileWithPath,
@@ -281,6 +349,16 @@ export function classifySingleUploadFile(
       ? 'SUPPORTED_FPT'
       : ext === 'dbt'
       ? 'SUPPORTED_DBT'
+      : ext === 'cdx' || ext === 'idx'
+      ? 'SUPPORTED_INDEX'
+      : ext === 'dbc' || ext === 'dct' || ext === 'dcx'
+      ? 'SUPPORTED_CONTAINER'
+      : ext === 'mem'
+      ? 'SUPPORTED_MEMORY'
+      : ext === 'bak'
+      ? 'SUPPORTED_BACKUP'
+      : ext === 'prg' || ext === 'fxp'
+      ? 'SUPPORTED_PROGRAM'
       : ext === 'zip'
       ? 'SUPPORTED_ZIP'
       : 'SUPPORTED_SPREADSHEET';
@@ -298,8 +376,10 @@ export function classifySingleUploadFile(
     category,
     reason:
       category === 'SUPPORTED_ZIP'
-        ? 'ZIP archive ready for safe read-only unpacking (.DBF/.FPT/.DBT)'
-        : `Valid ${extLabel.toUpperCase()} data file ready for read-only scan`,
+        ? 'ZIP archive ready for client-side JSZip extraction'
+        : `Recognized FoxPro ${extLabel.toUpperCase()} file (${
+            isFolderSelection ? `slot ${folderSlot}` : folderSlot
+          }) ready for read-only scan`,
   };
 }
 
@@ -335,6 +415,11 @@ export function classifyAndMergeFoxProUploads(params: {
   let dbfCount = 0;
   let fptCount = 0;
   let dbtCount = 0;
+  let indexCount = 0;
+  let containerCount = 0;
+  let memoryCount = 0;
+  let backupCount = 0;
+  let programCount = 0;
   let zipCount = 0;
   let spreadsheetCount = 0;
   let unsupportedFormatCount = 0;
@@ -347,14 +432,19 @@ export function classifyAndMergeFoxProUploads(params: {
   let folder0002Count = 0;
 
   for (const item of allEntries) {
-    if (item.folderSlot === '0001') folder0001Count += 1;
-    else if (item.folderSlot === '0002') folder0002Count += 1;
-
     if (item.supported) {
+      if (item.folderSlot === '0001') folder0001Count += 1;
+      else if (item.folderSlot === '0002') folder0002Count += 1;
+
       supportedFiles.push(item.file);
       if (item.category === 'SUPPORTED_DBF') dbfCount += 1;
       else if (item.category === 'SUPPORTED_FPT') fptCount += 1;
       else if (item.category === 'SUPPORTED_DBT') dbtCount += 1;
+      else if (item.category === 'SUPPORTED_INDEX') indexCount += 1;
+      else if (item.category === 'SUPPORTED_CONTAINER') containerCount += 1;
+      else if (item.category === 'SUPPORTED_MEMORY') memoryCount += 1;
+      else if (item.category === 'SUPPORTED_BACKUP') backupCount += 1;
+      else if (item.category === 'SUPPORTED_PROGRAM') programCount += 1;
       else if (item.category === 'SUPPORTED_ZIP') zipCount += 1;
       else if (item.category === 'SUPPORTED_SPREADSHEET') spreadsheetCount += 1;
     } else {
@@ -378,6 +468,11 @@ export function classifyAndMergeFoxProUploads(params: {
     dbfCount,
     fptCount,
     dbtCount,
+    indexCount,
+    containerCount,
+    memoryCount,
+    backupCount,
+    programCount,
     zipCount,
     spreadsheetCount,
     unsupportedFormatCount,
@@ -1624,5 +1719,551 @@ export async function uploadZipArchiveInChunks(params: {
     finalizeResult: finJson,
   };
 }
+
+// ============================================================================
+// 100% Client-Side In-Browser JSZip Extractor (95 MB up to 1536 MB — Zero Server Session)
+// ============================================================================
+
+export interface ClientZipExtractionProgress {
+  phase: 'reading_archive' | 'extracting_files' | 'mapping_folders' | 'complete';
+  fileName: string;
+  totalBytes: number;
+  percent: number;
+  entriesProcessed: number;
+  totalEntries: number;
+  extractedFoxProCount: number;
+  folder0001Count: number;
+  folder0002Count: number;
+  ignoredCount: number;
+  currentEntryPath: string;
+  detailText: string;
+  usedStreamingFallback?: boolean;
+}
+
+export interface ClientZipExtractionResult {
+  zipName: string;
+  zipSizeBytes: number;
+  totalEntriesDiscovered: number;
+  entriesChecked: number;
+  batchesProcessed: number;
+  nestedZipsProcessed: number;
+  extractedFiles: File[];
+  ignoredEntries: ClassifiedUploadEntry[];
+  preRejectedEntries: PreRejectedSourceEntry[];
+  folder0001Count: number;
+  folder0002Count: number;
+  otherFolderCount: number;
+  recognizedExtensionCounts: Record<string, number>;
+  usedStreamingFallback: boolean;
+  warnings: string[];
+}
+
+const CLIENT_EXTRACTABLE_EXT_SET = new Set<string>([
+  ...RECOGNIZED_FOXPRO_EXTENSIONS,
+  'xlsx',
+  'xls',
+  'csv',
+]);
+
+function yieldForUiFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+function makeIgnoredUploadEntry(params: {
+  relPath: string;
+  leaf: string;
+  extLabel: string;
+  sizeBytes: number;
+  category: UploadFileCategory;
+  reason: string;
+  auditCategory: PreRejectedSourceEntry['category'];
+  sourceZip: string;
+}): { entry: ClassifiedUploadEntry; pre: PreRejectedSourceEntry } {
+  const folder = params.relPath.includes('/')
+    ? params.relPath.slice(0, params.relPath.lastIndexOf('/'))
+    : 'ROOT';
+  const folderSlot = detectFolderSlotFromPath(params.relPath);
+  const dummyFile = makeVirtualSliceFile(params.relPath, new Uint8Array(0));
+  const pre: PreRejectedSourceEntry = {
+    path: `${params.sourceZip} -> ${params.relPath}`,
+    folder,
+    sizeBytes: params.sizeBytes,
+    reason: params.reason,
+    category: params.auditCategory,
+  };
+  const entry: ClassifiedUploadEntry = {
+    key: `${params.relPath.toLowerCase()}::${params.sizeBytes}`,
+    file: dummyFile,
+    fileName: params.leaf,
+    relativePath: params.relPath,
+    folder,
+    folderSlot,
+    ext: params.extLabel,
+    sizeBytes: params.sizeBytes,
+    supported: false,
+    category: params.category,
+    reason: params.reason,
+    preRejectedEntry: pre,
+  };
+  return { entry, pre };
+}
+
+export async function extractFoxProZipClientSide(params: {
+  file: File;
+  signal?: AbortSignal;
+  onProgress?: (progress: ClientZipExtractionProgress) => void;
+}): Promise<ClientZipExtractionResult> {
+  const { file, signal, onProgress } = params;
+  const totalBytes = file.size || 0;
+  const maxBytes = FOXPRO_ARCHIVE_MAX_MB * 1024 * 1024;
+
+  // Clear any legacy server-chunked resume marker so old banners never persist
+  saveZipUploadResumeState(null);
+
+  if (totalBytes <= 0) {
+    throw new Error(`ZIP archive "${file.name}" is empty (0 bytes).`);
+  }
+  if (totalBytes > maxBytes) {
+    throw new Error(
+      `ZIP archive "${file.name}" (${(totalBytes / (1024 * 1024)).toFixed(
+        1
+      )} MB) exceeds the ${FOXPRO_ARCHIVE_MAX_MB} MB browser limit.`
+    );
+  }
+
+  const assertNotAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException('ZIP extraction cancelled by user', 'AbortError');
+    }
+  };
+
+  assertNotAborted();
+
+  onProgress?.({
+    phase: 'reading_archive',
+    fileName: file.name,
+    totalBytes,
+    percent: 4,
+    entriesProcessed: 0,
+    totalEntries: 0,
+    extractedFoxProCount: 0,
+    folder0001Count: 0,
+    folder0002Count: 0,
+    ignoredCount: 0,
+    currentEntryPath: file.name,
+    detailText: `Reading ${file.name} (${(totalBytes / (1024 * 1024)).toFixed(
+      2
+    )} MB) locally in browser with JSZip...`,
+  });
+  await yieldForUiFrame();
+  assertNotAborted();
+
+  const extractedFiles: File[] = [];
+  const ignoredEntries: ClassifiedUploadEntry[] = [];
+  const preRejectedEntries: PreRejectedSourceEntry[] = [];
+  const warnings: string[] = [];
+  const seenScopedKeys = new Set<string>();
+  const recognizedExtensionCounts: Record<string, number> = {};
+
+  let totalEntriesDiscovered = 0;
+  let entriesChecked = 0;
+  let nestedZipsProcessed = 0;
+  let folder0001Count = 0;
+  let folder0002Count = 0;
+  let otherFolderCount = 0;
+  let usedStreamingFallback = false;
+
+  const bumpExtCount = (extLower: string) => {
+    const key = `.${extLower.toUpperCase()}`;
+    recognizedExtensionCounts[key] = (recognizedExtensionCounts[key] || 0) + 1;
+  };
+
+  const trackRecognizedFile = (extractedFile: File, relPath: string, extLower: string) => {
+    const folder = relPath.includes('/') ? relPath.slice(0, relPath.lastIndexOf('/')) : 'ROOT';
+    const leafLower = (relPath.split('/').pop() || extractedFile.name).toLowerCase();
+    const scopedKey = `${folder.toLowerCase()}::${leafLower}`;
+    if (seenScopedKeys.has(scopedKey)) return;
+    seenScopedKeys.add(scopedKey);
+
+    extractedFiles.push(extractedFile);
+    bumpExtCount(extLower);
+    const slot = detectFolderSlotFromPath(relPath);
+    if (slot === '0001') folder0001Count += 1;
+    else if (slot === '0002') folder0002Count += 1;
+    else otherFolderCount += 1;
+  };
+
+  const handleNonExtractableEntry = (paramsEntry: {
+    safeRel: string;
+    sizeBytes: number;
+    sourceZip: string;
+  }) => {
+    const { safeRel, sizeBytes, sourceZip } = paramsEntry;
+    const leaf = safeRel.split('/').pop() || safeRel;
+    const leafLower = leaf.toLowerCase();
+    const ext = getFileExtLower(leafLower);
+    const extLabel = ext ? `.${ext}` : '(no ext)';
+
+    if (isOsMetadataFilePath(safeRel, leafLower)) {
+      const { entry, pre } = makeIgnoredUploadEntry({
+        relPath: safeRel,
+        leaf,
+        extLabel,
+        sizeBytes,
+        category: 'OS_METADATA',
+        reason: 'OS metadata / Finder / Windows system file ignored cleanly',
+        auditCategory: 'os_metadata',
+        sourceZip,
+      });
+      ignoredEntries.push(entry);
+      preRejectedEntries.push(pre);
+      return;
+    }
+
+    if (isBlockedDangerousFileName(leaf)) {
+      const { entry, pre } = makeIgnoredUploadEntry({
+        relPath: safeRel,
+        leaf,
+        extLabel,
+        sizeBytes,
+        category: 'BLOCKED_UNSAFE',
+        reason: `Blocked executable/script "${leaf}" ignored by upload safety policy`,
+        auditCategory: 'blocked_or_unsupported',
+        sourceZip,
+      });
+      ignoredEntries.push(entry);
+      preRejectedEntries.push(pre);
+      return;
+    }
+
+    const { entry, pre } = makeIgnoredUploadEntry({
+      relPath: safeRel,
+      leaf,
+      extLabel,
+      sizeBytes,
+      category: 'UNSUPPORTED_FORMAT',
+      reason: `Unsupported file "${leaf}" (${extLabel}) ignored cleanly`,
+      auditCategory: 'os_metadata',
+      sourceZip,
+    });
+    ignoredEntries.push(entry);
+    preRejectedEntries.push(pre);
+  };
+
+  const unpackWithJsZipRecursive = async (
+    zipData: File | ArrayBuffer | Uint8Array,
+    zipDisplayName: string,
+    folderPrefix: string,
+    nestedDepth: number
+  ): Promise<void> => {
+    assertNotAborted();
+    let payloadForJsZip: File | ArrayBuffer | Uint8Array = zipData;
+    if (
+      typeof FileReader === 'undefined' &&
+      typeof Blob !== 'undefined' &&
+      zipData instanceof Blob
+    ) {
+      payloadForJsZip = await zipData.arrayBuffer();
+    }
+
+    const zip = await JSZip.loadAsync(payloadForJsZip);
+    const entries = Object.values(zip.files)
+      .filter((e) => !e.dir)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    if (nestedDepth === 0) {
+      totalEntriesDiscovered = entries.length;
+    } else {
+      totalEntriesDiscovered += entries.length;
+    }
+
+    let bytesSinceYield = 0;
+    let itemsSinceYield = 0;
+
+    for (let i = 0; i < entries.length; i += 1) {
+      assertNotAborted();
+      const entry = entries[i];
+      const safeRel = sanitizeArchiveRelPath(entry.name, zipDisplayName, folderPrefix);
+      if (!safeRel) {
+        entriesChecked += 1;
+        warnings.push(`${zipDisplayName}: Ignored invalid/unsafe entry path "${entry.name}".`);
+        continue;
+      }
+
+      const leaf = safeRel.split('/').pop() || safeRel;
+      const leafLower = leaf.toLowerCase();
+      const ext = getFileExtLower(leafLower);
+      const rawDataSize = (entry as unknown as { _data?: { uncompressedSize?: number } })._data
+        ?.uncompressedSize;
+      const estSize = typeof rawDataSize === 'number' && rawDataSize >= 0 ? rawDataSize : 0;
+
+      // OS metadata files (e.g. __MACOSX, ._*, .DS_Store, Thumbs.db) — ignore immediately without inflating
+      if (isOsMetadataFilePath(safeRel, leafLower)) {
+        handleNonExtractableEntry({ safeRel, sizeBytes: estSize, sourceZip: zipDisplayName });
+        entriesChecked += 1;
+      } else if (ext === 'zip' && nestedDepth < 2) {
+        entriesChecked += 1;
+        try {
+          const nestedBytes = await entry.async('uint8array');
+          const nestedFolder = safeRel.includes('/')
+            ? safeRel.slice(0, safeRel.lastIndexOf('/'))
+            : '';
+          nestedZipsProcessed += 1;
+          await unpackWithJsZipRecursive(
+            nestedBytes,
+            `${zipDisplayName} -> ${safeRel}`,
+            nestedFolder,
+            nestedDepth + 1
+          );
+        } catch (nestedErr) {
+          const reason =
+            nestedErr instanceof Error ? nestedErr.message : 'Failed extracting nested ZIP entry';
+          warnings.push(`${zipDisplayName} -> ${safeRel}: ${reason}`);
+          const { entry: ign, pre } = makeIgnoredUploadEntry({
+            relPath: safeRel,
+            leaf,
+            extLabel: '.zip',
+            sizeBytes: estSize,
+            category: 'UNSUPPORTED_FORMAT',
+            reason,
+            auditCategory: 'unreadable',
+            sourceZip: zipDisplayName,
+          });
+          ignoredEntries.push(ign);
+          preRejectedEntries.push(pre);
+        }
+      } else if (
+        leafLower.startsWith('~$') ||
+        leafLower.endsWith('~') ||
+        isBlockedDangerousFileName(leaf) ||
+        !CLIENT_EXTRACTABLE_EXT_SET.has(ext)
+      ) {
+        handleNonExtractableEntry({ safeRel, sizeBytes: estSize, sourceZip: zipDisplayName });
+        entriesChecked += 1;
+      } else {
+        try {
+          const bytes = await entry.async('uint8array');
+          const vFile = makeVirtualSliceFile(safeRel, bytes);
+          trackRecognizedFile(vFile, safeRel, ext);
+          bytesSinceYield += bytes.byteLength;
+        } catch (entryErr) {
+          const reason =
+            entryErr instanceof Error ? entryErr.message : 'Failed to extract entry from ZIP';
+          warnings.push(`${zipDisplayName} -> ${safeRel}: ${reason}`);
+          const { entry: ign, pre } = makeIgnoredUploadEntry({
+            relPath: safeRel,
+            leaf,
+            extLabel: ext ? `.${ext}` : '(no ext)',
+            sizeBytes: estSize,
+            category: 'UNSUPPORTED_FORMAT',
+            reason,
+            auditCategory: 'unreadable',
+            sourceZip: zipDisplayName,
+          });
+          ignoredEntries.push(ign);
+          preRejectedEntries.push(pre);
+        }
+        entriesChecked += 1;
+      }
+
+      itemsSinceYield += 1;
+      if (itemsSinceYield >= 6 || bytesSinceYield >= 4 * 1024 * 1024 || i === entries.length - 1) {
+        const pct = Math.min(
+          94,
+          Math.max(8, 8 + Math.round((entriesChecked / Math.max(1, totalEntriesDiscovered)) * 86))
+        );
+        onProgress?.({
+          phase: 'extracting_files',
+          fileName: file.name,
+          totalBytes,
+          percent: pct,
+          entriesProcessed: entriesChecked,
+          totalEntries: totalEntriesDiscovered,
+          extractedFoxProCount: extractedFiles.length,
+          folder0001Count,
+          folder0002Count,
+          ignoredCount: ignoredEntries.length,
+          currentEntryPath: safeRel,
+          detailText: `JSZip extracting ${entriesChecked}/${totalEntriesDiscovered}: ${safeRel} (0001: ${folder0001Count}, 0002: ${folder0002Count})`,
+        });
+        itemsSinceYield = 0;
+        bytesSinceYield = 0;
+        await yieldForUiFrame();
+      }
+    }
+  };
+
+  try {
+    await unpackWithJsZipRecursive(file, file.name, '', 0);
+  } catch (jszipErr) {
+    if (jszipErr instanceof DOMException && jszipErr.name === 'AbortError') {
+      throw jszipErr;
+    }
+    const errMsg = jszipErr instanceof Error ? jszipErr.message : String(jszipErr);
+    const isLikelyMemoryOrHugeArchiveError =
+      totalBytes > 128 * 1024 * 1024 ||
+      /memory|rangeerror|array buffer allocation|string length|offset is out of bounds/i.test(
+        errMsg
+      );
+
+    if (!isLikelyMemoryOrHugeArchiveError) {
+      throw new Error(`Failed to extract ZIP archive "${file.name}" in browser: ${errMsg}`);
+    }
+
+    // Client-side streaming fallback using Blob.slice + DecompressionStream (0 server calls)
+    usedStreamingFallback = true;
+    extractedFiles.length = 0;
+    ignoredEntries.length = 0;
+    preRejectedEntries.length = 0;
+    seenScopedKeys.clear();
+    folder0001Count = 0;
+    folder0002Count = 0;
+    otherFolderCount = 0;
+    entriesChecked = 0;
+    totalEntriesDiscovered = 0;
+    nestedZipsProcessed = 0;
+
+    const streamRes = await streamZipArchiveInBatches({
+      zipBlob: file,
+      zipDisplayPath: file.name,
+      zipFolderPrefix: '',
+      maxBatchFiles: 24,
+      maxBatchBytes: 24 * 1024 * 1024,
+      shouldExtractPayload: (_entry, safeRel) => {
+        const leaf = (safeRel.split('/').pop() || '').toLowerCase();
+        const ext = getFileExtLower(leaf);
+        return (
+          !isOsMetadataFilePath(safeRel, leaf) &&
+          !leaf.startsWith('~$') &&
+          !leaf.endsWith('~') &&
+          !isBlockedDangerousFileName(leaf) &&
+          CLIENT_EXTRACTABLE_EXT_SET.has(ext)
+        );
+      },
+      onProgress: (zp) => {
+        if (signal?.aborted) return;
+        totalEntriesDiscovered = Math.max(totalEntriesDiscovered, zp.totalEntries);
+        entriesChecked = zp.entriesChecked;
+        const pct = Math.min(
+          94,
+          Math.max(8, 8 + Math.round((zp.entriesChecked / Math.max(1, zp.totalEntries)) * 86))
+        );
+        onProgress?.({
+          phase: 'extracting_files',
+          fileName: file.name,
+          totalBytes,
+          percent: pct,
+          entriesProcessed: zp.entriesChecked,
+          totalEntries: zp.totalEntries,
+          extractedFoxProCount: extractedFiles.length,
+          folder0001Count,
+          folder0002Count,
+          ignoredCount: ignoredEntries.length,
+          currentEntryPath: zp.currentEntry || file.name,
+          detailText: `Streaming browser ZIP extraction ${zp.entriesChecked}/${zp.totalEntries}: ${
+            zp.currentEntry || file.name
+          } (0001: ${folder0001Count}, 0002: ${folder0002Count})`,
+          usedStreamingFallback: true,
+        });
+      },
+      onBatch: async (items) => {
+        assertNotAborted();
+        for (const item of items) {
+          if (item.error) {
+            warnings.push(`${file.name} -> ${item.relativePath}: ${item.error}`);
+            const leaf = item.relativePath.split('/').pop() || item.relativePath;
+            const { entry, pre } = makeIgnoredUploadEntry({
+              relPath: item.relativePath,
+              leaf,
+              extLabel: item.ext ? `.${item.ext}` : '(no ext)',
+              sizeBytes: item.sizeBytes,
+              category: 'UNSUPPORTED_FORMAT',
+              reason: item.error,
+              auditCategory: 'unreadable',
+              sourceZip: file.name,
+            });
+            ignoredEntries.push(entry);
+            preRejectedEntries.push(pre);
+            continue;
+          }
+          if (item.file && CLIENT_EXTRACTABLE_EXT_SET.has(item.ext)) {
+            trackRecognizedFile(item.file, item.relativePath, item.ext);
+          } else {
+            handleNonExtractableEntry({
+              safeRel: item.relativePath,
+              sizeBytes: item.sizeBytes,
+              sourceZip: file.name,
+            });
+          }
+        }
+      },
+    });
+
+    totalEntriesDiscovered = streamRes.totalEntriesDiscovered;
+    entriesChecked = streamRes.entriesChecked;
+    nestedZipsProcessed = streamRes.nestedZipsProcessed;
+    if (streamRes.status === 'CORRUPT_OR_UNREADABLE') {
+      throw new Error(
+        streamRes.error || `Corrupt or password-protected ZIP archive "${file.name}".`
+      );
+    }
+  }
+
+  assertNotAborted();
+
+  onProgress?.({
+    phase: 'mapping_folders',
+    fileName: file.name,
+    totalBytes,
+    percent: 98,
+    entriesProcessed: entriesChecked,
+    totalEntries: totalEntriesDiscovered,
+    extractedFoxProCount: extractedFiles.length,
+    folder0001Count,
+    folder0002Count,
+    ignoredCount: ignoredEntries.length,
+    currentEntryPath: '',
+    detailText: `Mapping folders 0001 (${folder0001Count} files) and 0002 (${folder0002Count} files)...`,
+    usedStreamingFallback,
+  });
+  await yieldForUiFrame();
+
+  onProgress?.({
+    phase: 'complete',
+    fileName: file.name,
+    totalBytes,
+    percent: 100,
+    entriesProcessed: entriesChecked,
+    totalEntries: totalEntriesDiscovered,
+    extractedFoxProCount: extractedFiles.length,
+    folder0001Count,
+    folder0002Count,
+    ignoredCount: ignoredEntries.length,
+    currentEntryPath: '',
+    detailText: `Extracted ${extractedFiles.length} FoxPro file(s) from ${file.name} (0001: ${folder0001Count}, 0002: ${folder0002Count}, Ignored: ${ignoredEntries.length}).`,
+    usedStreamingFallback,
+  });
+
+  return {
+    zipName: file.name,
+    zipSizeBytes: totalBytes,
+    totalEntriesDiscovered,
+    entriesChecked,
+    batchesProcessed: Math.max(1, Math.ceil(totalEntriesDiscovered / 24)),
+    nestedZipsProcessed,
+    extractedFiles,
+    ignoredEntries,
+    preRejectedEntries,
+    folder0001Count,
+    folder0002Count,
+    otherFolderCount,
+    recognizedExtensionCounts,
+    usedStreamingFallback,
+    warnings,
+  };
+}
+
 
 
